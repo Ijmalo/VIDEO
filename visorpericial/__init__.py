@@ -2,4 +2,4 @@
 
 APP_NAME = "Visor Pericial"
 APP_ID = "VisorPericial"
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.5.0"

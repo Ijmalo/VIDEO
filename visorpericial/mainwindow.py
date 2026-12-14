@@ -1,6 +1,7 @@
 """Ventana principal."""
 from __future__ import annotations
 
+import re
 import shutil
 import tempfile
 from datetime import datetime
@@ -17,7 +18,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDoc
 from . import APP_NAME, APP_VERSION, jobs, media, operations as ops, tools
 from .custody import CaseFolder
 from .dialogs.info_dialog import InfoDialog
-from .dialogs.ops_dialogs import (CutDialog, EncodeDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
+from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
                                   run_with_progress)
 from .dialogs.tools_dialogs import BatchEncodeDialog, ExportFrameDialog, JoinDialog, RotateDialog
 from .hashing import file_hashes
@@ -356,6 +357,7 @@ class MainWindow(QMainWindow):
         self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
         self.a_frame.setShortcut("Ctrl+E")
         self.a_seq = m_exp.addAction(theme.icon("images"), "Tramo como imágenes…", self.export_sequence)
+        self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
         self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Anotar fotograma o foto…", self.annotate)
         self.a_annot.setShortcut("Ctrl+Shift+E")
         m_exp.addSeparator()
@@ -372,11 +374,14 @@ class MainWindow(QMainWindow):
         self.a_cut = m_ed.addAction(theme.icon("scissors"), "Recortar tramo sin pérdida…", self.cut)
         self.a_cut.setShortcut("Ctrl+K")
         self.a_remux = m_ed.addAction(theme.icon("repeat-2"), "Cambiar formato sin recodificar…", self.remux)
-        self.a_enc = m_ed.addAction(theme.icon("cpu"), "Recodificar…", self.encode)
+        self.a_enc = m_ed.addAction(theme.icon("cpu"), "Recodificar y procesar…", self.encode)
+        self.a_enc.setToolTip("Cambiar de códec, recortar, estabilizar, reducir ruido, cámara lenta, "
+                              "incrustar hora y nº de fotograma…")
         m_ed.addAction(theme.icon("rotate-cw"), "Girar sin recodificar…", self.rotate)
         m_ed.addSeparator()
         m_ed.addAction(theme.icon("film"), "Unir vídeos…", self.join_videos)
         m_ed.addAction(theme.icon("cpu"), "Recodificar varios archivos…", self.batch_encode)
+        m_ed.addAction(theme.icon("images"), "Crear vídeo a partir de imágenes…", self.images_to_video)
         self.edit_btn = _tb("Editar vídeo  ▾", "film", "Recortar, cambiar de contenedor o recodificar")
         self.edit_btn.setMenu(m_ed)
         self.edit_btn.setPopupMode(QToolButton.InstantPopup)
@@ -1559,7 +1564,81 @@ class MainWindow(QMainWindow):
         if r:
             idx = self.state.index
             rng = (idx.times[r[0]], idx.times[r[1]] + idx.duration_of(r[1]))
-        EncodeDialog(self.state, self.case, rng, self.view_eq(), self).exec()
+            rng = rng + (r[0],)
+        from .dialogs.process_dialog import ProcessDialog
+        ProcessDialog(self.state, self.case, rng, self.view_filter_chain(), self.view.visible_video_rect(),
+                      self.tmp, self).exec()
+
+    def view_filter_chain(self) -> list[str]:
+        """Ajustes de imagen del visor traducidos a filtros de FFmpeg, en el mismo orden."""
+        out = []
+        eq = ops.eq_filter(*self.view_eq())
+        if eq:
+            out.append(eq)
+        if self.histeq.isChecked():
+            out.append("histeq=strength=0.25")
+        if self.sharpen.value():
+            out.append(f"unsharp=5:5:{self.sharpen.value() / 10.0:.2f}:5:5:0")
+        if self.gray.isChecked():
+            out.append("hue=s=0")
+        lv = levels_filter(self.lv_black.value(), self.lv_white.value())
+        if lv:
+            out.append(lv)
+        if self.curve.currentData():
+            out.append(self.curve.currentData())
+        return out
+
+    def export_gif(self):
+        if not self._need_video():
+            return
+        r = self._need_range("GIF animado")
+        if not r:
+            return
+        idx = self.state.index
+        a, b = idx.times[r[0]], idx.times[r[1]] + idx.duration_of(r[1])
+        if b - a > 60 and QMessageBox.question(self, "GIF animado", f"El tramo dura {b - a:.0f} s y el GIF será muy "
+                                                                    "grande. ¿Continuar?") != QMessageBox.Yes:
+            return
+        fps, ok = QInputDialog.getInt(self, "GIF animado", "Fotogramas por segundo:", 10, 1, 30)
+        if not ok:
+            return
+        width, ok = QInputDialog.getInt(self, "GIF animado", "Ancho máximo (px):", 640, 120, 1920, 40)
+        if not ok:
+            return
+        out = ops.unique_path(self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{r[0]:06d}-f{r[1]:06d}.gif")
+        vf = self.view_filter_chain()
+        run_with_progress(self, "GIF animado", ops.make_gif, self.state.path, out, a, b, fps, width, vf,
+                          on_done=lambda res: finish(self, self.case, self.state, "GIF animado", res,
+                                                     {"tramo": list(r), "fps": fps, "ancho": width, "ajustes": vf}))
+
+    def images_to_video(self):
+        from PySide6.QtWidgets import QFileDialog
+        files, _ = QFileDialog.getOpenFileNames(self, "Imágenes para el vídeo", str(self.case.root),
+                                                "Imágenes (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp)")
+        if not files:
+            return
+        files = sorted(files, key=lambda f: [int(t) if t.isdigit() else t.lower()
+                                             for t in re.split(r"(\d+)", Path(f).name)])
+        fps, ok = QInputDialog.getDouble(self, "Imágenes a vídeo", f"{len(files)} imágenes. Fotogramas por segundo:",
+                                         25.0, 0.1, 240.0, 3)
+        if not ok:
+            return
+        presets = ops.available_presets()
+        preset, ok = QInputDialog.getItem(self, "Imágenes a vídeo", "Perfil:", presets, 0, False)
+        if not ok:
+            return
+        out = ops.unique_path(self.case.sub("recodificados") / (Path(files[0]).stem + "_secuencia"
+                                                                + ops.ENCODE_PRESETS[preset]["ext"]))
+
+        def done(res):
+            from .hashing import sha256
+            self.case.log("Vídeo a partir de imágenes", entrada=None, entrada_sha256=None,
+                          salidas=ops.outputs_with_hash(res.outputs), comando=res.command,
+                          detalles={"imagenes": [{"archivo": f, "sha256": sha256(f)} for f in files], "fps": fps,
+                                    "perfil": preset})
+            toast(self, "Vídeo creado", Path(out).name, folder=str(out.parent))
+
+        run_with_progress(self, "Imágenes a vídeo", ops.images_to_video, files, out, fps, preset, on_done=done)
 
     def photos(self):
         initial = [self.state.path] if self.state.is_image and self.state.path else []

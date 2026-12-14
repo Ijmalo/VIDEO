@@ -307,6 +307,21 @@ class MpvWidget(QOpenGLWidget):
             return int(u * vs[0]), int(v * vs[1])
         return None
 
+    def visible_video_rect(self) -> tuple[int, int, int, int] | None:
+        """Zona del vídeo (ancho, alto, x, y en píxeles) que se ve ahora en pantalla, o None sin zoom."""
+        r = self._scaled_rect()
+        vs = self._video_size()
+        if not r or not vs or self._zoom <= 0:
+            return None
+        x, y, sw, sh = r
+        u0, v0 = max(0.0, -x / sw), max(0.0, -y / sh)
+        u1, v1 = min(1.0, (self.width() - x) / sw), min(1.0, (self.height() - y) / sh)
+        if u1 <= u0 or v1 <= v0:
+            return None
+        X, Y = int(u0 * vs[0]) // 2 * 2, int(v0 * vs[1]) // 2 * 2
+        W, H = int((u1 - u0) * vs[0]) // 2 * 2, int((v1 - v0) * vs[1]) // 2 * 2
+        return W, H, X, Y
+
     def _apply_view(self):
         try:
             self.player.video_zoom = self._zoom

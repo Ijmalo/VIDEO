@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.4 (prototipo)
+VISOR PERICIAL 0.5 (prototipo)
 ==============================
 
 Windows
@@ -46,6 +46,12 @@ Uso básico
   y medidas en píxeles sobre el fotograma. Se guarda el fotograma limpio y una copia anotada.
 - FOTOS RAW de cámara (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2…): se abren y se convierten a
   JPG/PNG/TIFF conservando los metadatos.
+- RECODIFICAR Y PROCESAR (Editar vídeo): además de cambiar de códec (H.264, H.265, AV1, VP9,
+  ProRes, DNxHR, FFV1…) permite recortar la imagen (también la zona ampliada en el visor),
+  estabilizar, reducir ruido, aplicar los ajustes de imagen del visor, cámara lenta o rápida,
+  cambiar los fps, invertir, e incrustar el tiempo del original, el nº de fotograma, el nombre del
+  archivo y un texto libre.
+- GIF animado de un tramo (Exportar) y vídeo a partir de una serie de imágenes (Editar vídeo).
 - Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
   registro_custodia.jsonl.
 

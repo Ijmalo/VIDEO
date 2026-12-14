@@ -1,0 +1,203 @@
+"""Recodificar y procesar: perfil, alcance, imagen (recorte, estabilizar, ruido, ajustes), tiempo
+(velocidad, fps, invertir) y datos incrustados. Genera siempre un archivo derivado."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+                               QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget,
+                               QVBoxLayout, QWidget)
+
+from .. import media, operations as ops
+from ..media import human_time
+from .ops_dialogs import finish, run_with_progress
+
+
+def _form_page() -> tuple[QWidget, QFormLayout]:
+    w = QWidget()
+    f = QFormLayout(w)
+    return w, f
+
+
+class ProcessDialog(QDialog):
+    def __init__(self, state, case, rng: tuple[float, float, int] | None, view_filters: list[str],
+                 visible_rect: tuple[int, int, int, int] | None, tmp_dir: Path, parent=None):
+        super().__init__(parent)
+        self.state, self.case, self.rng = state, case, rng
+        self.view_filters, self.visible_rect, self.tmp_dir = view_filters, visible_rect, tmp_dir
+        self.setWindowTitle("Recodificar y procesar")
+        self.resize(620, 520)
+        vs = media.main_video_stream(state.info or {}) or {}
+        self.vw, self.vh = int(vs.get("width") or 0), int(vs.get("height") or 0)
+        lay = QVBoxLayout(self)
+        lbl = QLabel("Crea un archivo nuevo (derivado). El original no se modifica y todos los parámetros quedan "
+                     "en el registro de custodia.")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        # ---------------------------------------------------------------- general
+        w, f = _form_page()
+        self.preset = QComboBox()
+        ops.register_hw_presets()
+        self.preset.addItems(ops.available_presets())
+        f.addRow("Perfil:", self.preset)
+        self.range = QComboBox()
+        self.range.addItem("Vídeo completo", False)
+        if rng:
+            self.range.addItem(f"Solo el tramo marcado ({human_time(rng[0])} – {human_time(rng[1])})", True)
+            self.range.setCurrentIndex(1)
+        f.addRow("Alcance:", self.range)
+        self.scale = QComboBox()
+        self.scale.addItems(list(ops.SCALES))
+        f.addRow("Tamaño:", self.scale)
+        self.audio = QComboBox()
+        self.audio.addItem("Según el perfil", "preset")
+        self.audio.addItem("Copiar sin recodificar (si no se cambia la velocidad)", "copy")
+        self.audio.addItem("Sin audio", "none")
+        f.addRow("Audio:", self.audio)
+        tabs.addTab(w, "General")
+
+        # ---------------------------------------------------------------- imagen
+        w, f = _form_page()
+        self.deint = QCheckBox("Desentrelazar (cámaras analógicas, DVR)")
+        f.addRow(self.deint)
+        self.crop_on = QCheckBox("Recortar la imagen")
+        f.addRow(self.crop_on)
+        grid = QGridLayout()
+        self.crop_sp = []
+        for i, (name, mx, val) in enumerate((("Ancho", self.vw, self.vw), ("Alto", self.vh, self.vh),
+                                             ("X", self.vw, 0), ("Y", self.vh, 0))):
+            sp = QSpinBox()
+            sp.setRange(0 if i >= 2 else 16, max(16, mx))
+            sp.setValue(val)
+            sp.setSuffix(" px")
+            grid.addWidget(QLabel(name), i // 2, (i % 2) * 2)
+            grid.addWidget(sp, i // 2, (i % 2) * 2 + 1)
+            self.crop_sp.append(sp)
+        cw = QWidget()
+        cw.setLayout(grid)
+        f.addRow(cw)
+        use_zoom = QPushButton("Usar la zona ampliada en el visor")
+        use_zoom.setEnabled(visible_rect is not None)
+        use_zoom.setToolTip("Recorta exactamente lo que se ve ahora en pantalla con el zoom")
+        use_zoom.clicked.connect(self.use_visible)
+        f.addRow(use_zoom)
+        self.stab = QComboBox()
+        self.stab.addItems(list(ops.STABILIZE))
+        f.addRow("Estabilizar:", self.stab)
+        self.denoise = QComboBox()
+        self.denoise.addItems(list(ops.DENOISE))
+        f.addRow("Reducir ruido:", self.denoise)
+        self.apply_view = QCheckBox("Aplicar los ajustes de imagen del visor (brillo, niveles, curva, nitidez…)")
+        self.apply_view.setEnabled(bool(view_filters))
+        self.apply_view.setChecked(False)
+        f.addRow(self.apply_view)
+        tabs.addTab(w, "Imagen")
+
+        # ---------------------------------------------------------------- tiempo
+        w, f = _form_page()
+        self.speed = QComboBox()
+        self.speed.addItems(list(ops.SPEEDS))
+        f.addRow("Velocidad:", self.speed)
+        self.fps_mode = QComboBox()
+        for k, v in ops.FPS_MODES.items():
+            self.fps_mode.addItem(k, v)
+        f.addRow("Fotogramas por segundo:", self.fps_mode)
+        self.fps = QDoubleSpinBox()
+        self.fps.setRange(1, 240)
+        self.fps.setDecimals(3)
+        nominal = media.parse_rate(vs.get("avg_frame_rate")) or 25.0
+        self.fps.setValue(round(nominal, 3))
+        self.fps.setEnabled(False)
+        self.fps_mode.currentIndexChanged.connect(lambda _: self.fps.setEnabled(bool(self.fps_mode.currentData())))
+        f.addRow("Nueva frecuencia:", self.fps)
+        self.reverse = QCheckBox("Invertir (reproducir hacia atrás). Úselo solo con tramos cortos.")
+        f.addRow(self.reverse)
+        note = QLabel("La cámara lenta no inventa información: repite o mezcla los fotogramas existentes. "
+                      "La interpolación crea fotogramas que no existían y no debe usarse como prueba.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        f.addRow(note)
+        tabs.addTab(w, "Tiempo")
+
+        # ---------------------------------------------------------------- datos incrustados
+        w, f = _form_page()
+        self.ov = {}
+        for key, label in (("tiempo", "Tiempo del original (hh:mm:ss.mmm)"), ("fotograma", "Número de fotograma"),
+                           ("archivo", "Nombre del archivo original"), ("texto", "Texto libre")):
+            cb = QCheckBox(label)
+            self.ov[key] = cb
+            f.addRow(cb)
+        self.ov_text = QLineEdit()
+        self.ov_text.setPlaceholderText("p. ej. Atestado 123/2026 · Cámara 2")
+        self.ov_text.textChanged.connect(lambda t: self.ov["texto"].setChecked(bool(t.strip())))
+        f.addRow("Texto:", self.ov_text)
+        self.ov_pos = QComboBox()
+        self.ov_pos.addItems(list(ops.OVERLAY_POS))
+        f.addRow("Posición:", self.ov_pos)
+        self.ov_size = QSpinBox()
+        self.ov_size.setRange(0, 200)
+        self.ov_size.setSpecialValueText("Automático")
+        f.addRow("Tamaño de letra:", self.ov_size)
+        tabs.addTab(w, "Datos incrustados")
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Procesar")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        row = QHBoxLayout()
+        row.addStretch(1)
+        row.addWidget(bb)
+        lay.addLayout(row)
+
+    def use_visible(self):
+        if not self.visible_rect:
+            return
+        w, h, x, y = self.visible_rect
+        for sp, v in zip(self.crop_sp, (w, h, x, y)):
+            sp.setValue(v)
+        self.crop_on.setChecked(True)
+
+    def processing(self, start: float | None, start_frame: int) -> ops.Processing:
+        crop = None
+        if self.crop_on.isChecked():
+            w, h, x, y = (sp.value() for sp in self.crop_sp)
+            w, h = min(w, self.vw - x) // 2 * 2, min(h, self.vh - y) // 2 * 2
+            if w >= 16 and h >= 16 and (w, h) != (self.vw, self.vh):
+                crop = (w, h, x, y)
+        return ops.Processing(
+            deinterlace=self.deint.isChecked(), crop=crop, scale=self.scale.currentText(),
+            stabilize=self.stab.currentText(), denoise=self.denoise.currentText(),
+            view_filters=list(self.view_filters) if self.apply_view.isChecked() else None,
+            speed=ops.SPEEDS[self.speed.currentText()],
+            fps=self.fps.value() if self.fps_mode.currentData() else None, fps_mode=self.fps_mode.currentData(),
+            reverse=self.reverse.isChecked(),
+            overlay=[k for k, cb in self.ov.items() if cb.isChecked()] or None,
+            overlay_text=self.ov_text.text(), overlay_pos=self.ov_pos.currentText(), overlay_size=self.ov_size.value(),
+            start_offset=start or 0.0, start_frame=start_frame, file_name=Path(self.state.path).name)
+
+    def go(self):
+        preset = self.preset.currentText()
+        p = ops.ENCODE_PRESETS[preset]
+        use_rng = bool(self.range.currentData() and self.rng)
+        start, end = (self.rng[0], self.rng[1]) if use_rng else (None, None)
+        start_frame = self.rng[2] if use_rng else 0
+        if self.reverse.isChecked() and not use_rng:
+            from PySide6.QtWidgets import QMessageBox
+            if QMessageBox.question(self, "Invertir", "Invertir el vídeo completo necesita mucha memoria. "
+                                                      "¿Continuar igualmente?") != QMessageBox.Yes:
+                return
+        pr = self.processing(start, start_frame)
+        tag = preset.split(" ")[0].replace(".", "").replace("/", "").lower()
+        extra = "_procesado" if pr.describe().keys() - {"scale", "start_offset", "start_frame", "file_name"} else ""
+        out = ops.unique_path(self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{extra}{p['ext']}")
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        details = {"perfil": preset, "tramo": [start, end] if use_rng else None, "audio": self.audio.currentData(),
+                   "procesado": pr.describe()}
+        parent, case, state = self.parent(), self.case, self.state
+        self.accept()
+        run_with_progress(parent, "Procesar vídeo", ops.encode, state.path, out, preset, start, end,
+                          audio=self.audio.currentData(), duration=dur, processing=pr, tmp_dir=self.tmp_dir,
+                          on_done=lambda r: finish(parent, case, state, "Recodificación (derivado)", r, details))

@@ -136,7 +136,41 @@ ENCODE_PRESETS: dict[str, dict] = {
         "a": ["-c:a", "aac", "-b:a", "192k"]},
     "MPEG-4 compatible con programas antiguos (AVI)": {
         "ext": ".avi", "v": ["-c:v", "mpeg4", "-q:v", "2", "-vtag", "xvid"], "a": ["-c:a", "libmp3lame", "-q:a", "2"]},
+    "DNxHR HQ para edición (MOV)": {
+        "ext": ".mov", "v": ["-c:v", "dnxhd", "-profile:v", "dnxhr_hq", "-pix_fmt", "yuv422p"],
+        "a": ["-c:a", "pcm_s16le"], "needs": "dnxhd"},
+    "AV1 (MKV, el más compacto; lento)": {
+        "ext": ".mkv", "v": ["-c:v", "libsvtav1", "-preset", "6", "-crf", "28", "-pix_fmt", "yuv420p"],
+        "a": ["-c:a", "libopus", "-b:a", "160k"], "needs": "libsvtav1"},
+    "VP9 (WebM, para navegadores)": {
+        "ext": ".webm", "v": ["-c:v", "libvpx-vp9", "-crf", "30", "-b:v", "0", "-row-mt", "1"],
+        "a": ["-c:a", "libopus", "-b:a", "160k"], "needs": "libvpx-vp9"},
 }
+
+_CAPS: dict[str, str] = {}
+
+
+def ffmpeg_caps(kind: str) -> str:
+    """Salida (en caché) de `ffmpeg -encoders` o `ffmpeg -filters`."""
+    if kind not in _CAPS:
+        try:
+            _CAPS[kind] = tools.run([tools.ffmpeg(), "-hide_banner", f"-{kind}"], timeout=30).stdout.decode(
+                "utf-8", "replace")
+        except Exception:
+            _CAPS[kind] = ""
+    return _CAPS[kind]
+
+
+def has_encoder(name: str) -> bool:
+    return f" {name} " in ffmpeg_caps("encoders")
+
+
+def has_filter(name: str) -> bool:
+    return f" {name} " in ffmpeg_caps("filters")
+
+
+def available_presets() -> list[str]:
+    return [k for k, v in ENCODE_PRESETS.items() if not v.get("needs") or has_encoder(v["needs"])]
 
 SCALES = {"Original": None, "1920 px de ancho": 1920, "1280 px de ancho": 1280, "960 px de ancho": 960,
           "50 %": 0.5}
@@ -175,37 +209,239 @@ def eq_filter(brightness: int, contrast: int, gamma: int, saturation: int) -> st
     return f"eq=brightness={b:.3f}:contrast={c:.3f}:gamma={g:.3f}:saturation={s:.3f}"
 
 
+DENOISE = {"No": None, "Suave (rápido)": "hqdn3d=2:1.5:3:2.25", "Medio": "hqdn3d=4:3:6:4.5",
+           "Fuerte (lento, mejor calidad)": "nlmeans=s=4:p=7:r=15"}
+STABILIZE = {"No": None, "Normal": 10, "Fuerte": 20}
+SPEEDS = {"Normal": 1.0, "×0,1 (cámara superlenta)": 0.1, "×0,25": 0.25, "×0,5": 0.5, "×2": 2.0, "×4": 4.0}
+FPS_MODES = {"Mantener la original": None, "Duplicar o quitar fotogramas": "fps",
+             "Interpolar movimiento (lento, crea fotogramas nuevos)": "minterpolate"}
+OVERLAY_POS = {"Arriba a la izquierda": "x=10:y=10", "Arriba a la derecha": "x=w-tw-10:y=10",
+               "Abajo a la izquierda": "x=10:y=h-th-10", "Abajo a la derecha": "x=w-tw-10:y=h-th-10"}
+
+
+@dataclass
+class Processing:
+    """Opciones de procesado de vídeo (todas opcionales)."""
+    deinterlace: bool = False
+    crop: tuple[int, int, int, int] | None = None   # ancho, alto, x, y en píxeles del original
+    scale: str = "Original"
+    stabilize: str = "No"
+    denoise: str = "No"
+    view_filters: list[str] | None = None            # ajustes de imagen de la vista
+    speed: float = 1.0
+    fps: float | None = None
+    fps_mode: str | None = None                      # "fps" | "minterpolate"
+    reverse: bool = False
+    overlay: list[str] | None = None                 # campos: "tiempo", "fotograma", "archivo", "texto"
+    overlay_text: str = ""
+    overlay_pos: str = "Arriba a la izquierda"
+    overlay_size: int = 0                            # 0 = automático (según la altura)
+    start_offset: float = 0.0                        # tiempo del primer fotograma procesado
+    start_frame: int = 0
+    file_name: str = ""
+
+    def describe(self) -> dict:
+        from dataclasses import asdict, fields
+        defaults = {f.name: f.default for f in fields(self)}
+        return {k: v for k, v in asdict(self).items() if v != defaults.get(k) and v not in (None, [])}
+
+
+def find_font() -> str | None:
+    cands = [r"C:/Windows/Fonts/arialbd.ttf", r"C:/Windows/Fonts/arial.ttf", r"C:/Windows/Fonts/segoeui.ttf",
+             "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+             "/Library/Fonts/Arial.ttf", "/System/Library/Fonts/Helvetica.ttc",
+             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]
+    windir = os.environ.get("WINDIR")
+    if windir:
+        cands.insert(0, str(Path(windir) / "Fonts" / "arialbd.ttf"))
+    for c in cands:
+        if Path(c).exists():
+            return c
+    return None
+
+
+def _ff_path(p: str) -> str:
+    """Ruta escapada para usarla como valor de opción dentro de un filtro."""
+    return "'" + str(p).replace("\\", "/").replace("'", r"'\''").replace(":", r"\:") + "'"
+
+
+def _overlay_filter(pr: Processing, tmp_dir: Path) -> str | None:
+    if not pr.overlay:
+        return None
+    lines = []
+    if "archivo" in pr.overlay and pr.file_name:
+        lines.append(pr.file_name.replace("%", "%%"))
+    if "tiempo" in pr.overlay:
+        lines.append(f"%{{pts:hms:{pr.start_offset:.6f}}}")
+    if "fotograma" in pr.overlay:
+        lines.append(f"Fotograma %{{eif:n+{pr.start_frame}:d}}")
+    if "texto" in pr.overlay and pr.overlay_text.strip():
+        lines.append(pr.overlay_text.strip().replace("%", "%%"))
+    if not lines:
+        return None
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    txt = tmp_dir / f"rotulo_{os.getpid()}_{id(pr)}.txt"
+    txt.write_text("\n".join(lines), encoding="utf-8")
+    size = pr.overlay_size or "max(14\\,h/28)"
+    opts = [f"textfile={_ff_path(str(txt))}", "expansion=normal", f"fontsize={size}", "fontcolor=white",
+            "box=1", "boxcolor=black@0.6", "boxborderw=6", "line_spacing=4", OVERLAY_POS.get(pr.overlay_pos, "x=10:y=10")]
+    font = find_font()
+    if font:
+        opts.insert(0, f"fontfile={_ff_path(font)}")
+    return "drawtext=" + ":".join(opts)
+
+
+def _atempo_chain(speed: float) -> str:
+    parts, f = [], speed
+    while f < 0.5:
+        parts.append("atempo=0.5")
+        f /= 0.5
+    while f > 2.0:
+        parts.append("atempo=2.0")
+        f /= 2.0
+    parts.append(f"atempo={f:.6f}")
+    return ",".join(parts)
+
+
+def stabilize_detect(src: str, trf: Path, shakiness: int, pre: list[str], post: list[str], crop: str | None,
+                     total: float | None, progress: Progress, cancelled: Cancelled) -> list[str]:
+    vf = ([crop] if crop else []) + [f"vidstabdetect=shakiness={min(10, shakiness // 2)}:accuracy=15:"
+                                     f"result={_ff_path(str(trf))}"]
+    return run_ffmpeg(pre + ["-i", src] + post + ["-map", "0:v:0", "-vf", ",".join(vf), "-f", "null", "-"],
+                      total, progress, cancelled)
+
+
+def build_filters(pr: Processing, tmp_dir: Path, trf: Path | None = None) -> tuple[list[str], list[str]]:
+    """Cadena de filtros de vídeo y de audio. El rótulo se dibuja antes de cambiar la velocidad
+    para que muestre el tiempo y el fotograma del original."""
+    v: list[str] = []
+    a: list[str] = []
+    if pr.deinterlace:
+        v.append("bwdif=mode=send_frame")
+    if pr.crop:
+        w, h, x, y = pr.crop
+        v.append(f"crop={w}:{h}:{x}:{y}")
+    st = STABILIZE.get(pr.stabilize)
+    if st:
+        if trf is not None:
+            v.append(f"vidstabtransform=input={_ff_path(str(trf))}:smoothing={st}:zoom=0:optzoom=1,unsharp=5:5:0.6")
+        else:
+            v.append("deshake=rx=32:ry=32")
+    dn = DENOISE.get(pr.denoise)
+    if dn:
+        v.append(dn)
+    v.extend(pr.view_filters or [])
+    sc = SCALES.get(pr.scale)
+    if isinstance(sc, int):
+        v.append(f"scale='min({sc},iw)':-2:flags=lanczos")
+    elif isinstance(sc, float):
+        v.append(f"scale=trunc(iw*{sc}/2)*2:-2:flags=lanczos")
+    ov = _overlay_filter(pr, tmp_dir)
+    if ov:
+        v.append(ov)
+    if pr.reverse:
+        v.append("reverse")
+        a.append("areverse")
+    if pr.speed and abs(pr.speed - 1.0) > 1e-6:
+        v.append(f"setpts=PTS/{pr.speed:.6f}")
+        a.append(_atempo_chain(pr.speed))
+    if pr.fps and pr.fps_mode == "minterpolate":
+        v.append(f"minterpolate=fps={pr.fps:g}:mi_mode=mci:mc_mode=aobmc:vsbmc=1")
+    elif pr.fps and pr.fps_mode == "fps":
+        v.append(f"fps={pr.fps:g}")
+    return v, a
+
+
 def encode(src: str, out: Path, preset: str, start: float | None = None, end: float | None = None,
            scale: str = "Original", deinterlace: bool = False, eq: str | None = None,
            audio: str = "preset", progress: Progress = None, cancelled: Cancelled = None,
-           duration: float | None = None) -> Result:
+           duration: float | None = None, processing: Processing | None = None,
+           tmp_dir: Path | None = None) -> Result:
     p = ENCODE_PRESETS[preset]
+    pr = processing or Processing()
+    if processing is None:
+        pr.deinterlace, pr.scale = deinterlace, scale
+        pr.view_filters = [eq] if eq else None
     pre, post = [], []
     total = duration
     if start is not None and end is not None:
-        pre = ["-ss", fmt_t(start)]
-        post = ["-t", fmt_t(end - start)]
+        # -t como opción de entrada: limita lo que se lee del original, no la duración de la salida
+        # (que cambia con la velocidad).
+        pre = ["-ss", fmt_t(start), "-t", fmt_t(end - start)]
         total = end - start
-    filters = []
-    if deinterlace:
-        filters.append("bwdif=mode=send_frame")
-    sc = SCALES.get(scale)
-    if isinstance(sc, int):
-        filters.append(f"scale={sc}:-2:flags=lanczos")
-    elif isinstance(sc, float):
-        filters.append(f"scale=trunc(iw*{sc}/2)*2:-2:flags=lanczos")
-    if eq:
-        filters.append(eq)
-    vf = ["-vf", ",".join(filters)] if filters else []
-    if audio == "none":
+    tmp = tmp_dir or out.parent
+    trf = None
+    cmds: list[str] = []
+    stab = STABILIZE.get(pr.stabilize)
+    if stab and has_filter("vidstabdetect"):
+        trf = tmp / f".estabilizar_{os.getpid()}_{id(pr)}.trf"
+        half = (lambda v: progress(v * 0.4)) if progress else None
+        crop = f"crop={pr.crop[0]}:{pr.crop[1]}:{pr.crop[2]}:{pr.crop[3]}" if pr.crop else None
+        if pr.deinterlace:
+            crop = "bwdif=mode=send_frame" + ("," + crop if crop else "")
+        cmds.append(" ".join(stabilize_detect(src, trf, stab, pre, post, crop, total, half, cancelled)))
+        progress = (lambda v, _p=progress: _p(0.4 + v * 0.6)) if progress else None
+    vf, af = build_filters(pr, tmp, trf)
+    speed = pr.speed or 1.0
+    if total:
+        total = total / speed
+    if audio == "none" or pr.speed < 0.25:
         a = ["-an"]
-    elif audio == "copy":
+    elif audio == "copy" and not af:
         a = ["-c:a", "copy"]
     else:
-        a = p["a"]
-    args = pre + ["-i", src] + post + ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0"] + vf + p["v"] + a + [
-        "-fps_mode", "passthrough", str(out)]
-    cmd = run_ffmpeg(args, total, progress, cancelled)
+        a = p["a"] + (["-af", ",".join(af)] if af else [])
+    rate = ["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode else ["-fps_mode", "passthrough"]
+    args = (pre + ["-i", src] + post + ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0"]
+            + (["-vf", ",".join(vf)] if vf else []) + p["v"] + a + rate + [str(out)])
+    try:
+        cmd = run_ffmpeg(args, total, progress, cancelled)
+    finally:
+        if trf is not None:
+            trf.unlink(missing_ok=True)
+        for f in tmp.glob(f"rotulo_{os.getpid()}_{id(pr)}.txt"):
+            f.unlink(missing_ok=True)
+    notes = []
+    if pr.speed < 0.25 and audio != "none":
+        notes.append("A esa velocidad se quita el audio (no sería inteligible).")
+    if stab and trf is None:
+        notes.append("Este FFmpeg no incluye vid.stab: se ha usado el estabilizador sencillo (deshake).")
+    if cmds:
+        return Result([str(out)], " ; ".join(cmds + [" ".join(cmd)]), "\n".join(notes))
+    return Result([str(out)], cmd, "\n".join(notes))
+
+
+def make_gif(src: str, out: Path, start: float, end: float, fps: float = 10, width: int = 640,
+             view_filters: list[str] | None = None, progress: Progress = None, cancelled: Cancelled = None) -> Result:
+    """GIF animado de un tramo con paleta optimizada (dos fases en un solo comando)."""
+    chain = ",".join((view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
+    graph = f"[0:v]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+    cmd = run_ffmpeg(["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
+                      "-loop", "0", str(out)], end - start, progress, cancelled)
+    return Result([str(out)], cmd)
+
+
+def images_to_video(files: list[str], out: Path, fps: float, preset: str, progress: Progress = None,
+                    cancelled: Cancelled = None) -> Result:
+    """Une una serie de imágenes (en el orden dado) en un vídeo de frecuencia constante."""
+    if not files:
+        raise RuntimeError("No hay imágenes")
+    p = ENCODE_PRESETS[preset]
+    lst = out.with_suffix(".imagenes.txt")
+    d = 1.0 / fps
+    with open(lst, "w", encoding="utf-8") as f:
+        f.write("ffconcat version 1.0\n")
+        for x in files:
+            f.write(f"file '{_concat_escape(x)}'\nduration {d:.6f}\n")
+        f.write(f"file '{_concat_escape(files[-1])}'\n")
+    vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" if "-pix_fmt" in p["v"] or "libx264" in p["v"] else \
+        "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    try:
+        cmd = run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-vf", vf] + p["v"]
+                         + ["-fps_mode", "cfr", "-r", f"{fps:g}", "-frames:v", str(len(files)), "-an", str(out)],
+                         len(files) * d, progress, cancelled)
+    finally:
+        lst.unlink(missing_ok=True)
     return Result([str(out)], cmd)
 
 
@@ -382,6 +618,10 @@ def outputs_with_hash(paths: list[str]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- versión 0.3
+
+def _concat_escape(p: str) -> str:
+    return str(Path(p).resolve()).replace("\\", "/").replace("'", "'\\''")
+
 
 def _concat_list(files: list[str], dest: Path) -> Path:
     lst = dest.with_suffix(".concat.txt")
