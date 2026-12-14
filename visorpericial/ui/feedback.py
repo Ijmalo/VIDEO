@@ -28,11 +28,13 @@ class Toast(QFrame):
         lay.addWidget(dot, 0, Qt.AlignTop)
         col = QVBoxLayout()
         col.setSpacing(2)
-        t = QLabel(f"<b>{title}</b>")
+        import html
+        t = QLabel(f"<b>{html.escape(str(title))}</b>")
         t.setWordWrap(True)
         col.addWidget(t)
         if text:
             m = QLabel(text)
+            m.setTextFormat(Qt.PlainText)  # nombres de archivo con < o & se ven tal cual
             m.setObjectName("muted")
             m.setWordWrap(True)
             col.addWidget(m)
@@ -58,12 +60,20 @@ class Toast(QFrame):
             QTimer.singleShot(timeout_ms, self.close_toast)
 
     def close_toast(self):
-        p = self.parentWidget()
-        st = _stack(p)
-        if self in st:
-            st.remove(self)
+        try:
+            p = self.parentWidget()
+        except RuntimeError:  # ya cerrado
+            return
+        if p is not None:
+            st = _stack(p)
+            if self in st:
+                st.remove(self)
         self.deleteLater()
-        _relayout(p)
+        if p is not None:
+            try:
+                _relayout(p)
+            except RuntimeError:
+                pass
 
 
 def _stack(parent) -> list:

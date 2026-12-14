@@ -68,9 +68,20 @@ class _Base(QDialog):
 
 
 def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: dict | None = None):
-    case.log(action, entrada=" | ".join(inputs),
-             entrada_sha256=" | ".join(sha256(f) for f in inputs),
-             salidas=ops.outputs_with_hash(res.outputs), comando=res.command, detalles=details)
+    """Las huellas de los originales (pueden ser varios GB) se calculan en segundo plano y la
+    entrada del registro se escribe al terminar, sin congelar la ventana."""
+    from .. import jobs
+    known = getattr(res, "hashes", None) or {}
+
+    def work(progress=None, cancelled=None):
+        return ([sha256(f) for f in inputs],
+                [{"archivo": p, "sha256": known.get(p) or sha256(p)} for p in res.outputs])
+
+    def write(r):
+        shas, outs = r
+        case.log(action, entrada=" | ".join(inputs), entrada_sha256=" | ".join(shas), salidas=outs,
+                 comando=res.command, detalles=details)
+    jobs.start(work, on_done=write)
 
 
 class JoinDialog(_Base):
@@ -98,7 +109,12 @@ class JoinDialog(_Base):
             return
         lossless = self.lossless.isChecked()
         if lossless:
-            why = ops.check_concat_compatible(files)
+            from PySide6.QtWidgets import QApplication
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                why = ops.check_concat_compatible(files)
+            finally:
+                QApplication.restoreOverrideCursor()
             if why:
                 if QMessageBox.question(self, "Unir vídeos", why + "\n\n¿Recodificar a H.264?") != QMessageBox.Yes:
                     return
@@ -108,8 +124,12 @@ class JoinDialog(_Base):
                        "Guardar vídeo unido", files)
         if out is None:
             return
-        dur = sum(media.fnum(media.probe(f).get("format", {}).get("duration"), 0.0) or 0.0 for f in files)
-        fn = ops.concat_lossless if lossless else ops.concat_reencode
+        base = ops.concat_lossless if lossless else ops.concat_reencode
+
+        def fn(files, out, progress=None, cancelled=None):
+            # la duración total (para la barra de progreso) se mide ya en segundo plano
+            dur = sum(media.fnum(media.probe(f).get("format", {}).get("duration"), 0.0) or 0.0 for f in files)
+            return base(files, out, progress=progress, cancelled=cancelled, duration=dur)
         parent, case = self.parent(), self.case
         self.accept()
 
@@ -118,7 +138,7 @@ class JoinDialog(_Base):
             from ..ui.feedback import toast
             toast(parent, "Vídeos unidos", Path(res.outputs[0]).name, folder=str(out.parent))
 
-        run_with_progress(parent, "Uniendo vídeos", fn, files, out, duration=dur, on_done=done)
+        run_with_progress(parent, "Uniendo vídeos", fn, files, out, on_done=done)
 
 
 class RotateDialog(_Base):
@@ -149,7 +169,7 @@ class RotateDialog(_Base):
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         self.accept()
         run_with_progress(self.parent(), "Girando", ops.rotate_lossless, self.state.path, out, deg, duration=dur,
-                          on_done=lambda r: finish(self.parent(), self.case, self.state, "Giro sin recodificar", r,
+                          on_done=lambda r, _s=self.state.source(): finish(self.parent(), self.case, _s, "Giro sin recodificar", r,
                                                    {"giro": self.rot.currentText()}))
 
 
@@ -166,7 +186,7 @@ class BatchEncodeDialog(_Base):
         lay.addLayout(self.files, 1)
         form = QFormLayout()
         self.preset = QComboBox()
-        self.preset.addItems(list(ops.ENCODE_PRESETS))
+        self.preset.addItems(ops.available_presets())
         form.addRow("Perfil:", self.preset)
         self.scale = QComboBox()
         self.scale.addItems(list(ops.SCALES))

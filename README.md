@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.1**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.8.4**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -13,11 +13,11 @@ de custodia.
 | Función | Cómo |
 | --- | --- |
 | Ver cualquier formato que abra FFmpeg (MP4, MOV, MKV, AVI, TS/MTS, WMV, FLV, 3GP, MXF, flujos `.264/.265` de DVR, `.dav` de Dahua cuando FFmpeg lo reconoce…) e imágenes, incluidas HEIC/HEIF/AVIF | libmpv (FFmpeg dentro) + Pillow/libheif |
-| **Ficha técnica** (botón azul, tecla F): contenedor, códecs, perfiles, resolución, aspecto, color, bitrate, pistas, etiquetas, EXIF/XMP/QuickTime/GPS (exiftool), huellas | ffprobe + exiftool |
+| **Ficha técnica** (botón azul, Ctrl/Cmd+I): contenedor, códecs, perfiles, resolución, aspecto, color, bitrate, pistas, etiquetas, EXIF/XMP/QuickTime/GPS (exiftool), huellas | ffprobe + exiftool |
 | Análisis de cadencia: frecuencia declarada frente a real, CFR/VFR, intervalos, fotogramas idénticos (suma de control) y sin cambios (mpdecimate), saltos/perdidos, tipos I/P/B y GOP, con semáforo y tabla por fotograma exportable | una pasada de FFmpeg (`showinfo` + `mpdecimate`) |
 | Avance/retroceso fotograma a fotograma con nº de fotograma exacto, tiempo, PTS, duración y tipo; también en vídeos VFR | índice de tiempos reales de cada fotograma |
 | Zoom con la rueda hacia el puntero, arrastrar, Mayús+arrastrar para ampliar una zona; coordenadas del píxel | `video-zoom` / `video-pan` de mpv |
-| Brillo, contraste, gamma, saturación, nitidez, ecualización, desentrelazado, grises y giro, solo en pantalla | propiedades y filtros de mpv |
+| Brillo, contraste, gamma, saturación, nitidez, niveles, curvas, ecualización, desentrelazado, grises y giro, solo en pantalla y por archivo | sombreador GLSL en la tarjeta gráfica (filtros de mpv si no hay GPU) |
 | Recorte de tramos sin pérdida (con aviso del fotograma clave) | `ffmpeg -c copy` |
 | Cambio de contenedor sin recodificar (MP4, MKV, MOV, TS, AVI, M4V, WebM); frecuencia manual para flujos sin contenedor | `ffmpeg -map 0 -c copy` |
 | Recodificación con perfiles (H.264, H.264 sin pérdida, H.265, FFV1, ProRes, todo-intra, MPEG-4 AVI), tramo, escala, desentrelazado y opción de aplicar los ajustes de imagen | FFmpeg, `-fps_mode passthrough` para no alterar la cadencia |

@@ -341,10 +341,13 @@ def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | No
         if not m:
             continue
         which, _n, pts, pts_time, iskey, ftype, checksum = m.groups()
+        t_frame = fnum(pts_time)
+        if t_frame is None:  # «N/A» en flujos dañados: el fotograma no tiene tiempo, no se puede situar
+            continue
         if which == "all":
-            all_frames.append((int(pts), float(pts_time), iskey == "1", ftype, checksum))
+            all_frames.append((int(pts), t_frame, iskey == "1", ftype, checksum))
             if progress and duration and len(all_frames) % 25 == 0:
-                progress(min(1.0, float(pts_time) / duration))
+                progress(min(1.0, t_frame / duration))
         else:
             uniq_pts.add(int(pts))
         if cancelled and cancelled():

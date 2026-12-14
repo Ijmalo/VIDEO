@@ -8,7 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-                               QProgressDialog, QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem,
+                               QProgressDialog, QPushButton, QSlider, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
 from .. import jobs, media, operations as ops, report
@@ -16,8 +16,20 @@ from .save import ask_dir, ask_file
 from ..media import human_time
 
 
+def _hashing(fn):
+    """Envuelve la operación para que la huella SHA-256 de los archivos creados se calcule también en
+    segundo plano (con vídeos de varios GB, calcularla al terminar congelaba la ventana)."""
+    def wrapped(*a, **k):
+        res = fn(*a, **k)
+        if isinstance(res, ops.Result):
+            res.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(res.outputs)}
+        return res
+    return wrapped
+
+
 def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
     """Ejecuta en segundo plano mostrando el progreso en la barra de estado de la ventana principal."""
+    fn = _hashing(fn)
     win = parent.window() if parent else None
     tasks = getattr(win, "tasks", None)
     if tasks is not None:
@@ -48,8 +60,17 @@ def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
 
 def finish(parent, case, state, action: str, res: ops.Result, details: dict | None = None):
     from ..ui.feedback import folder_of, toast
-    outs = ops.outputs_with_hash(res.outputs)
-    case.log(action, entrada=state.path, entrada_sha256=state.sha256, salidas=outs, comando=res.command,
+    known = getattr(res, "hashes", None) or {}
+    outs = [{"archivo": p, "sha256": known[p]} if p in known else ops.outputs_with_hash([p])[0]
+            for p in res.outputs]  # solo se calculan aquí los añadidos al final (textos pequeños)
+    if hasattr(state, "source"):  # nunca debería llegar el estado vivo; por si acaso, se fija aquí
+        state = state.source()
+    sha = state.sha256
+    if not sha:
+        # la huella aún se estaba calculando al lanzar la operación: se busca la de ese mismo archivo
+        win = parent.window() if parent else None
+        sha = win.sha_of(state.path) if win is not None and hasattr(win, "sha_of") else None
+    case.log(action, entrada=state.path, entrada_sha256=sha, salidas=outs, comando=res.command,
              detalles=details)
     names = ", ".join(Path(o["archivo"]).name for o in outs[:3]) + (f" y {len(outs) - 3} más" if len(outs) > 3 else "")
     text = names + (f"\n{res.notes}" if res.notes else "")
@@ -159,7 +180,7 @@ class CutDialog(QDialog):
         self.accept()
         run_with_progress(self.parent(), "Recortar sin pérdida", ops.cut_lossless, self.state.path, out, start, end,
                           True, expected_frames=self.out_f - start_f + 1, streams=streams,
-                          on_done=lambda r: finish(self.parent(), self.case, self.state, "Recorte sin pérdida", r,
+                          on_done=lambda r, _s=self.state.source(): finish(self.parent(), self.case, _s, "Recorte sin pérdida", r,
                                                    details))
 
 
@@ -185,12 +206,19 @@ class CutDialog(QDialog):
         details = {"fotograma_inicio": a, "fotograma_fin": b, "fotograma_clave_siguiente": k,
                    "recodificados_inicio": max(0, min(k, b + 1) - a), "recodificados_final": n_tail,
                    "corte_inteligente": True}
+        try:
+            streams = self.tracks.selected()
+        except ValueError as e:
+            QMessageBox.warning(self, "Pistas", str(e))
+            return
+        details["pistas"] = streams or "todas"
+        vidx = (media.main_video_stream(self.state.info or {}) or {}).get("index")
         parent, case, state = self.parent(), self.case, self.state
         self.accept()
         run_with_progress(parent, "Corte inteligente", ops.smart_cut, state.path, out, idx.times[a], min(k, b + 1) - a,
                           idx.times[min(k, b)] if k <= b else t_end, t_end, self.codec, self.pix_fmt,
-                          t_tail=t_tail, n_tail=n_tail,
-                          on_done=lambda r: finish(parent, case, state, "Corte inteligente", r, details))
+                          t_tail=t_tail, n_tail=n_tail, streams=streams, video_index=vidx,
+                          on_done=lambda r, _s=state.source(): finish(parent, case, _s, "Corte inteligente", r, details))
 
 
 class RemuxDialog(QDialog):
@@ -251,74 +279,11 @@ class RemuxDialog(QDialog):
         self.accept()
         run_with_progress(self.parent(), "Cambiar formato", ops.remux, self.state.path, out,
                           True, fps, duration=dur, streams=streams, fix_timestamps=fix,
-                          on_done=lambda r: finish(self.parent(), self.case, self.state,
+                          on_done=lambda r, _s=self.state.source(): finish(self.parent(), self.case, _s,
                                                    "Cambio de contenedor sin recodificar", r,
                                                    {"formato": ext, "fps_entrada": fps, "pistas": streams or "todas",
                                                     "reparar_marcas_de_tiempo": fix}))
 
-
-class EncodeDialog(QDialog):
-    """Recodificación con perfiles."""
-
-    def __init__(self, state, case, rng: tuple[float, float] | None, view_eq: tuple[int, int, int, int],
-                 parent=None):
-        super().__init__(parent)
-        self.state, self.case, self.rng, self.view_eq = state, case, rng, view_eq
-        self.setWindowTitle("Recodificar vídeo")
-        lay = QVBoxLayout(self)
-        lbl = QLabel("Genera un archivo nuevo (derivado) con otro códec. El original no se modifica y la operación "
-                     "queda anotada en el registro con todos sus parámetros.")
-        lbl.setWordWrap(True)
-        lay.addWidget(lbl)
-        form = QFormLayout()
-        self.preset = QComboBox()
-        self.preset.addItems(list(ops.ENCODE_PRESETS))
-        form.addRow("Perfil:", self.preset)
-        self.range = QComboBox()
-        self.range.addItem("Vídeo completo", False)
-        if rng:
-            self.range.addItem(f"Solo el tramo marcado ({human_time(rng[0])} – {human_time(rng[1])})", True)
-            self.range.setCurrentIndex(1)
-        form.addRow("Alcance:", self.range)
-        self.scale = QComboBox()
-        self.scale.addItems(list(ops.SCALES))
-        form.addRow("Tamaño:", self.scale)
-        self.deint = QCheckBox("Desentrelazar (vídeo de cámaras analógicas / DVR entrelazado)")
-        form.addRow(self.deint)
-        self.apply_eq = QCheckBox("Aplicar los ajustes de imagen actuales (brillo, contraste, gamma, saturación)")
-        self.apply_eq.setEnabled(any(view_eq))
-        form.addRow(self.apply_eq)
-        self.audio = QComboBox()
-        self.audio.addItem("Según el perfil", "preset")
-        self.audio.addItem("Copiar sin recodificar", "copy")
-        self.audio.addItem("Sin audio", "none")
-        form.addRow("Audio:", self.audio)
-        lay.addLayout(form)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Recodificar")
-        bb.accepted.connect(self.go)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def go(self):
-        preset = self.preset.currentText()
-        p = ops.ENCODE_PRESETS[preset]
-        use_rng = self.range.currentData() and self.rng
-        start, end = (self.rng if use_rng else (None, None))
-        eq = ops.eq_filter(*self.view_eq) if self.apply_eq.isChecked() else None
-        tag = preset.split(" ")[0].replace(".", "").replace("/", "").lower()
-        out = ask_file(self, self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{p['ext']}",
-                       "Guardar vídeo recodificado", [self.state.path])
-        if out is None:
-            return
-        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
-        details = {"perfil": preset, "tramo": [start, end] if use_rng else None, "escala": self.scale.currentText(),
-                   "desentrelazado": self.deint.isChecked(), "filtro_imagen": eq, "audio": self.audio.currentData()}
-        self.accept()
-        run_with_progress(self.parent(), "Recodificar", ops.encode, self.state.path, out, preset, start, end,
-                          self.scale.currentText(), self.deint.isChecked(), eq, self.audio.currentData(), duration=dur,
-                          on_done=lambda r: finish(self.parent(), self.case, self.state, "Recodificación (derivado)",
-                                                   r, details))
 
 
 class PhotoDialog(QDialog):
@@ -497,16 +462,3 @@ class LogDialog(QDialog):
         report.write_pdf("\n".join(body), dest, "Registro de cadena de custodia")
 
 
-class GotoDialog(QDialog):
-    def __init__(self, total: int, current: int, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Ir a fotograma")
-        lay = QFormLayout(self)
-        self.spin = QSpinBox()
-        self.spin.setRange(0, max(0, total - 1))
-        self.spin.setValue(max(0, current))
-        lay.addRow(f"Fotograma (0 – {total - 1}):", self.spin)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.accepted.connect(self.accept)
-        bb.rejected.connect(self.reject)
-        lay.addRow(bb)

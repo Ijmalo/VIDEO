@@ -104,6 +104,7 @@ def stylesheet() -> str:
     QToolButton#play {{ min-width: {PLAY}px; max-width: {PLAY}px; min-height: {PLAY}px; max-height: {PLAY}px;
                        border-radius: {PLAY // 2}px; background: {c['accent']}; padding: 0; }}
     QToolButton#play:hover {{ background: {c['accent_hover']}; }}
+    QToolButton#play:disabled {{ background: {c['panel2']}; }}
     QToolButton#small {{ min-height: {SMALL}px; max-height: {SMALL}px; min-width: {SMALL}px; padding: 0 4px;
                         border-radius: 4px; }}
     QPushButton {{ min-height: {CTRL}px; padding: 0 12px; border: 1px solid {c['border']}; border-radius: 6px;
@@ -111,6 +112,8 @@ def stylesheet() -> str:
     QPushButton:hover {{ background: {c['hover']}; }}
     QPushButton:default {{ border-color: {c['accent']}; }}
     QPushButton#primary {{ background: {c['accent']}; color: white; border: none; font-weight: 600; }}
+    QPushButton#primary:hover {{ background: {c['accent_hover']}; }}
+    QPushButton#primary:disabled {{ background: {c['panel2']}; color: {c['muted']}; }}
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{ min-height: {SMALL + 4}px; padding: 0 6px;
         border: 1px solid {c['border']}; border-radius: 6px; background: {c['panel2']}; }}
     QComboBox:hover, QSpinBox:hover, QLineEdit:hover {{ border-color: {c['muted']}; }}

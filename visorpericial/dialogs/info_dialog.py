@@ -4,10 +4,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
-                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
+                               QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableView, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import geo, media, report
@@ -38,6 +38,42 @@ def _table(headers: list[str]) -> QTableWidget:
     t.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
     t.horizontalHeader().setStretchLastSection(True)
     return t
+
+
+class _FramesModel(QAbstractTableModel):
+    """Tabla de fotogramas como modelo: Qt solo pide las filas que se ven, así que es instantánea
+    aunque el vídeo tenga cientos de miles de fotogramas (antes se cortaba en 20 000)."""
+    HEADERS = ["Nº", "Tiempo (s)", "Intervalo (s)", "Tipo", "Clave", "Idéntico al anterior", "Sin cambios (≈)",
+               "Suma de control"]
+
+    def __init__(self):
+        super().__init__()
+        self.rows: list[tuple] = []
+
+    def set_rows(self, rows: list[tuple]):
+        self.beginResetModel()
+        self.rows = rows
+        self.endResetModel()
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def columnCount(self, parent=QModelIndex()):
+        return len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if role == Qt.DisplayRole and orientation == Qt.Horizontal:
+            return self.HEADERS[section]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        row = self.rows[index.row()]
+        if role == Qt.DisplayRole:
+            v = row[index.column()] if index.column() < len(row) else None
+            return "" if v is None else str(v)
+        if role == Qt.BackgroundRole and len(row) > 6 and row[6]:
+            return QColor(214, 69, 69, 70)
+        return None
 
 
 def _fill(t: QTableWidget, rows: list[tuple], help_col: int | None = None):
@@ -96,8 +132,15 @@ class InfoDialog(QDialog):
         self.t_analysis = _table(["Medida", "Valor"])
         wl.addWidget(self.t_analysis, 2)
         wl.addWidget(QLabel("Tabla de fotogramas (orden de presentación):"))
-        self.t_frames = _table(["Nº", "Tiempo (s)", "Intervalo (s)", "Tipo", "Clave", "Idéntico al anterior",
-                                "Sin cambios (≈)", "Suma de control"])
+        self.frames_model = _FramesModel()
+        self.t_frames = QTableView()
+        self.t_frames.setModel(self.frames_model)
+        self.t_frames.verticalHeader().setVisible(False)
+        self.t_frames.setSelectionBehavior(QTableView.SelectRows)
+        self.t_frames.setAlternatingRowColors(True)
+        self.t_frames.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.t_frames.horizontalHeader().setStretchLastSection(True)
+        self.t_frames.verticalHeader().setDefaultSectionSize(22)
         wl.addWidget(self.t_frames, 3)
         self.tabs.addTab(w, "Fotogramas (CFR/VFR, duplicados)")
         # Metadatos
@@ -467,12 +510,11 @@ class InfoDialog(QDialog):
             self.progress.show()
         _fill(self.t_summary, self.summary_rows(), 1)
         _fill(self.t_analysis, self.analysis_rows(), 0)
-        fr = self.frame_rows()
-        _fill(self.t_frames, fr[:20000])
-        for r, row in enumerate(fr[:20000]):
-            if row[6]:
-                for c in range(self.t_frames.columnCount()):
-                    self.t_frames.item(r, c).setBackground(QColor(214, 69, 69, 70))
+        key = (id(s.analysis), id(s.index), len(s.index))
+        if key != getattr(self, "_frames_key", None):  # solo se rehace si cambió el análisis
+            self._frames_key = key
+            self.frames_model.set_rows(self.frame_rows())
+            self.t_frames.resizeColumnsToContents()
         self._meta = self.meta_rows()
         self._filter_meta(self.filter.text())
         self.raw.setPlainText(json.dumps(s.info or {}, indent=2, ensure_ascii=False))

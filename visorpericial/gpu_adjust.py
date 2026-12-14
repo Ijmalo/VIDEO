@@ -67,14 +67,22 @@ def curve_function(spec: str):
     return _spline(pts)
 
 
+def _bw(black: int, white: int) -> tuple[float, float]:
+    """Punto negro y blanco con al menos un 5 % de separación (nunca se cruzan ni dividen por cero)."""
+    b = min(0.95, max(0.0, black / 100.0))
+    w = min(1.0, max(0.05, white / 100.0))
+    if w - b < 0.05:
+        w = min(1.0, b + 0.05)
+        b = w - 0.05
+    return b, w
+
+
 def lut(black: int = 0, white: int = 100, curve: str = "") -> list[float] | None:
     """Tabla de niveles y curva. None si no hace nada."""
     cf = curve_function(curve)
     if black <= 0 and white >= 100 and cf is None:
         return None
-    b, w = black / 100.0, white / 100.0
-    if w - b < 0.05:
-        w = min(1.0, b + 0.05)
+    b, w = _bw(black, white)
     out = []
     for i in range(LUT_SIZE):
         x = i / (LUT_SIZE - 1)
@@ -188,9 +196,7 @@ def live_params(brightness: int = 0, contrast: int = 0, gamma: int = 0, saturati
                 black: int = 0, white: int = 100, gray: bool = False, sharpen: int = 0) -> dict[str, float]:
     """Valores de los parámetros a partir de los controles (misma escala que operations.eq_filter)."""
     import math
-    b, w = black / 100.0, white / 100.0
-    if w - b < 0.05:
-        w = min(1.0, b + 0.05)
+    b, w = _bw(black, white)
     return {"vp_bri": brightness / 100.0, "vp_con": max(0.0, 1.0 + contrast / 100.0),
             "vp_gam": math.exp(math.log(8.0) * gamma / 100.0), "vp_sat": max(0.0, 1.0 + saturation / 100.0),
             "vp_blk": b, "vp_wht": w, "vp_gray": 1.0 if gray else 0.0, "vp_sharp": sharpen / 10.0}

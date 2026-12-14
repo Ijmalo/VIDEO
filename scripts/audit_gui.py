@@ -118,6 +118,9 @@ PRE = {}
 QDialog.exec = dexec
 sys.excepthook = lambda t, v, tb: problem("EXCEPCIÓN " + "".join(traceback.format_exception(t, v, tb))[-800:])
 
+CUST = {}
+
+
 def run(W):
     steps = []
     def S(name, fn, wait=True, timeout=120):
@@ -356,6 +359,25 @@ def run(W):
         if W.doc_tabs.count() < n: problem("el botón + no abre")
     S("botón + de pestañas", plus, timeout=30)
     S("cerrar pestaña", lambda: W.close_doc(), timeout=10)
+    # ---------------- cadena de custodia al cambiar de pestaña con una tarea en marcha
+    def cust_open():
+        W.open_file(str(A / "v1.mp4"), new_tab=True)
+    S("custodia: abrir vídeo en pestaña nueva", cust_open, timeout=60)
+    def cust_go():
+        CUST["src"], CUST["sha"] = W.state.path, W.state.sha256
+        CUST["n"] = len(W.case.entries())
+        W.goto_frame(10)
+        W.export_frame()
+        # el usuario cambia de pestaña mientras se exporta
+        W.doc_tabs.setCurrentIndex(0 if W.doc_tabs.currentIndex() != 0 else 1)
+    S("custodia: exportar y cambiar de pestaña", cust_go, timeout=60)
+    def cust_chk():
+        new = W.case.entries()[CUST["n"]:]
+        if not new: problem("custodia: la exportación no quedó registrada"); return
+        e = new[-1]
+        if e.get("entrada") != CUST["src"]: problem(f"custodia: origen equivocado {e.get('entrada')}")
+        if CUST["sha"] and e.get("entrada_sha256") != CUST["sha"]: problem("custodia: huella del origen equivocada")
+    S("custodia: comprobar origen registrado", cust_chk, wait=False)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)
     S("fin", end, wait=False)

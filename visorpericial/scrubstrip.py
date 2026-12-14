@@ -7,7 +7,7 @@ tiene como máximo MAX_FRAMES miniaturas pequeñas y solo se guardan las de las 
 from __future__ import annotations
 
 import bisect
-import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -90,7 +90,7 @@ class Strip:
             cmd += ["-skip_frame", "nokey"]
         if start > 0:
             cmd += ["-ss", f"{start:.3f}"]
-        cmd += ["-i", self.path, "-map", "0:v:0", "-an", "-sn", "-dn",
+        cmd += ["-i", self.path, "-map", "0:V:0", "-an", "-sn", "-dn",
                 "-vf", f"fps={self.rate:.6f},scale=-2:'min({HEIGHT},ih)'",
                 "-c:v", "mjpeg", "-q:v", "6", "-threads", "2", "-f", "image2pipe", "pipe:1"]
         return cmd
@@ -106,8 +106,10 @@ class Strip:
             proc = subprocess.Popen(self.command(start), stdin=subprocess.DEVNULL,
                                     creationflags=tools.NO_WINDOW | _BELOW_NORMAL, **kw)
         else:
-            proc = subprocess.Popen(self.command(start), stdin=subprocess.DEVNULL,
-                                    preexec_fn=lambda: os.nice(10), **kw)
+            # prioridad baja con «nice» delante (no preexec_fn, que no es seguro con varios hilos)
+            nice = shutil.which("nice")
+            pre = [nice, "-n", "10"] if nice else []
+            proc = subprocess.Popen(pre + self.command(start), stdin=subprocess.DEVNULL, **kw)
         buf = b""
         n = 0
         try:

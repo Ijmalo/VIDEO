@@ -89,6 +89,7 @@ class WatchDialog(QDialog):
             self.log.addItem(f"Vigilando {self.folder}")
         else:
             self.timer.stop()
+            self.out_dir = None  # al volver a empezar se pregunta otra vez dónde guardar
             self.log.addItem("Vigilancia detenida")
 
     def scan(self):

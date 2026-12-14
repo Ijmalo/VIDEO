@@ -63,19 +63,19 @@ def _without_hw(args: list[str]) -> list[str]:
 
 
 def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
-               cancelled: Cancelled = None) -> list[str]:
+               cancelled: Cancelled = None, stderr_tail: list[str] | None = None) -> list[str]:
     """Ejecuta ffmpeg informando del progreso. Devuelve el comando completo. Si falla con
     decodificación por hardware (driver raro, formato no admitido), se repite por software."""
     try:
-        return _run_ffmpeg(args, total, progress, cancelled)
+        return _run_ffmpeg(args, total, progress, cancelled, stderr_tail)
     except RuntimeError as e:
         if "-hwaccel" not in args or "cancelada" in str(e) or (cancelled and cancelled()):
             raise
-        return _run_ffmpeg(_without_hw(args), total, progress, cancelled)
+        return _run_ffmpeg(_without_hw(args), total, progress, cancelled, stderr_tail)
 
 
 def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
-                cancelled: Cancelled = None) -> list[str]:
+                cancelled: Cancelled = None, stderr_tail: list[str] | None = None) -> list[str]:
     cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + args
     proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     import threading
@@ -103,6 +103,8 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
             raise RuntimeError("Operación cancelada")
     proc.wait()
     th.join(timeout=2)
+    if stderr_tail is not None:
+        stderr_tail[:] = err_lines
     if proc.returncode != 0:
         raise RuntimeError("FFmpeg devolvió un error:\n" + "\n".join(err_lines[-12:]))
     if progress:
@@ -253,9 +255,8 @@ def levels_filter(black: int, white: int) -> str | None:
     quede por encima del blanco pasa a blanco; el resto se estira."""
     if black <= 0 and white >= 100:
         return None
-    b, w = black / 100.0, white / 100.0
-    if w - b < 0.05:
-        w = min(1.0, b + 0.05)
+    from .gpu_adjust import _bw
+    b, w = _bw(black, white)
     return (f"colorlevels=rimin={b:.3f}:gimin={b:.3f}:bimin={b:.3f}"
             f":rimax={w:.3f}:gimax={w:.3f}:bimax={w:.3f}")
 
@@ -375,7 +376,7 @@ def stabilize_detect(src: str, trf: Path, shakiness: int, pre: list[str], post: 
                      total: float | None, progress: Progress, cancelled: Cancelled) -> list[str]:
     vf = ([crop] if crop else []) + [f"vidstabdetect=shakiness={min(10, shakiness // 2)}:accuracy=15:"
                                      f"result={_ff_path(str(trf))}"]
-    return run_ffmpeg(hw_in() + pre + ["-i", src] + post + ["-map", "0:v:0", "-vf", ",".join(vf), "-f", "null", "-"],
+    return run_ffmpeg(hw_in() + pre + ["-i", src] + post + ["-map", "0:V:0", "-vf", ",".join(vf), "-f", "null", "-"],
                       total, progress, cancelled)
 
 
@@ -460,7 +461,7 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
     else:
         a = p["a"] + (["-af", ",".join(af)] if af else [])
     rate = ["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode else ["-fps_mode", "passthrough"]
-    args = (hw_in() + pre + ["-i", src] + post + ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0"]
+    args = (hw_in() + pre + ["-i", src] + post + ["-map", "0:V:0", "-map", "0:a?", "-map_metadata", "0"]
             + (["-vf", ",".join(vf)] if vf else []) + p["v"] + a + rate + [str(out)])
     try:
         cmd = run_ffmpeg(args, total, progress, cancelled)
@@ -483,7 +484,7 @@ def make_gif(src: str, out: Path, start: float, end: float, fps: float = 10, wid
              view_filters: list[str] | None = None, progress: Progress = None, cancelled: Cancelled = None) -> Result:
     """GIF animado de un tramo con paleta optimizada (dos fases en un solo comando)."""
     chain = ",".join((view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
-    graph = f"[0:v]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+    graph = f"[0:V:0]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
     cmd = run_ffmpeg(hw_in() + ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
                       "-loop", "0", str(out)], end - start, progress, cancelled)
     return Result([str(out)], cmd)
@@ -519,7 +520,7 @@ IMAGE_FORMATS = {"PNG (sin pérdida)": ".png", "TIFF (sin pérdida)": ".tiff", "
 def export_frame(src: str, out: Path, t: float, frame_dur: float, stream_index: int | None = None) -> Result:
     """Extrae el fotograma con tiempo de presentación t (relativo al inicio), sin filtros de vista."""
     ss = max(0.0, t - frame_dur * 0.25)
-    vmap = ["-map", f"0:{stream_index}"] if stream_index is not None else ["-map", "0:v:0"]
+    vmap = ["-map", f"0:{stream_index}"] if stream_index is not None else ["-map", "0:V:0"]
     q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
     args = ["-ss", fmt_t(ss), "-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + q + [
         "-update", "1", str(out)]
@@ -536,7 +537,7 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
     dur = end_t - ss + frame_dur * 0.5
     tmp_pattern = out_dir / f".tmp_{prefix}_%08d{ext}"
     q = ["-q:v", "1"] if ext in (".jpg", ".jpeg") else []
-    args = ["-ss", fmt_t(ss), "-i", src, "-t", fmt_t(dur), "-map", "0:v:0", "-fps_mode", "passthrough"] + q + [
+    args = ["-ss", fmt_t(ss), "-i", src, "-t", fmt_t(dur), "-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
         str(tmp_pattern)]
     cmd = run_ffmpeg(args, dur, progress, cancelled)
     files = sorted(out_dir.glob(f".tmp_{prefix}_*{ext}"))
@@ -776,6 +777,11 @@ def image_view(src: str, tmp_dir: Path, max_side: int = VIEW_MAX_SIDE,
     return str(out), _LAST_REDUCED.pop(str(out), None)
 
 
+def full_res_view(src: str, tmp_dir: Path) -> str:
+    """Copia temporal a resolución completa (sin reducir) para exportar o anotar fotos enormes."""
+    return str(image_to_temp_png(src, tmp_dir, max_side=10**9, max_pixels=10**15))
+
+
 def image_view_needs_work(src: str, max_side: int = VIEW_MAX_SIDE, max_pixels: int = VIEW_MAX_PIXELS) -> bool:
     """True si hay que preparar una copia para el visor (se hace en segundo plano)."""
     from .media import MPV_IMAGE_EXTS
@@ -999,7 +1005,7 @@ SCENE_RE = __import__("re").compile(r"pts_time:\s*([0-9.]+)")
 def detect_scenes(src: str, threshold: float = 0.3, progress: Progress = None,
                   cancelled: Cancelled = None, duration: float | None = None) -> list[float]:
     """Tiempos (relativos al inicio) donde la imagen cambia bruscamente."""
-    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-i", src, "-map", "0:v:0", "-an",
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-i", src, "-map", "0:V:0", "-an",
            "-vf", f"scale=w='min(480,iw)':h=-2,select='gt(scene,{threshold})',showinfo", "-fps_mode", "passthrough",
            "-f", "null", "-"]
     proc = tools.popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -1212,10 +1218,12 @@ def normalize_audio(src: str, out: Path, target: float = -16.0, progress: Progre
                     cancelled: Cancelled = None, duration: float | None = None) -> Result:
     """Normaliza la sonoridad (EBU R128, loudnorm en dos pasadas). El vídeo se copia."""
     import json as _json
-    first = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-i", src, "-map", "0:a:0", "-af",
-             f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"]
-    res = tools.run(first, timeout=None)
-    err = res.stderr.decode("utf-8", "replace")
+    tail: list[str] = []
+    # primera pasada (medir): también se puede cancelar y muestra progreso
+    first = run_ffmpeg(["-i", src, "-map", "0:a:0", "-af", f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json",
+                        "-f", "null", "-"], duration, (lambda v: progress(0.4 * v)) if progress else None,
+                       cancelled, tail)
+    err = "\n".join(tail)
     j = err[err.rfind("{"):err.rfind("}") + 1]
     m = _json.loads(j)
     if progress:
@@ -1319,10 +1327,10 @@ def detect_events(src: str, kind: str, start_time: float = 0.0, progress: Progre
         ev = _detect(src, ["-map", "0:a:0", "-af", "silencedetect=noise=-50dB:d=0.5", "-vn"], "silence_start",
                      "silence_end", progress, cancelled, duration)
     elif kind == "black":
-        ev = _detect(src, ["-map", "0:v:0", "-vf", "blackdetect=d=0.2:pix_th=0.10", "-an"], "black_start",
+        ev = _detect(src, ["-map", "0:V:0", "-vf", "blackdetect=d=0.2:pix_th=0.10", "-an"], "black_start",
                      "black_end", progress, cancelled, duration)
     elif kind == "freeze":
-        ev = _detect(src, ["-map", "0:v:0", "-vf", "freezedetect=n=0.001:d=0.5", "-an"],
+        ev = _detect(src, ["-map", "0:V:0", "-vf", "freezedetect=n=0.001:d=0.5", "-an"],
                      "lavfi.freezedetect.freeze_start", "lavfi.freezedetect.freeze_end", progress, cancelled,
                      duration)
     else:
@@ -1339,13 +1347,32 @@ SMART_CODECS = {"h264": (["-c:v", "libx264", "-preset", "medium", "-crf", "10"],
 
 def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end: float, codec: str,
               pix_fmt: str | None = None, tmp_dir: Path | None = None, progress: Progress = None,
-              cancelled: Cancelled = None, t_tail: float | None = None, n_tail: int = 0) -> Result:
+              cancelled: Cancelled = None, t_tail: float | None = None, n_tail: int = 0,
+              streams: list[int] | None = None, video_index: int | None = None) -> Result:
     """Corte inteligente: recodifica solo los `n_head` fotogramas desde la entrada hasta el siguiente
     fotograma clave (`t_key`) y, si se indica, los `n_tail` del final desde el último fotograma clave
     (`t_tail`); copia sin tocar todo lo demás. El audio se copia."""
     if codec not in SMART_CODECS:
         raise RuntimeError(f"El corte inteligente admite H.264 y H.265; este vídeo es {codec}.")
     enc, bsf = SMART_CODECS[codec]
+    # El filtro mp4toannexb solo hace falta si el original está en MP4/MOV/MKV (en .ts/.264 ya viene así)
+    try:
+        from . import media
+        fmt = (media.probe(src).get("format", {}).get("format_name") or "")
+    except Exception:
+        fmt = ""
+    bsf_args = [] if any(k in fmt for k in ("mpegts", "h264", "hevc")) else ["-bsf:v", bsf]
+    vmap = f"0:{video_index}" if video_index is not None else "0:V:0"
+    # Pistas que acompañan al vídeo: las elegidas en el diálogo (o todo el audio si no se eligió)
+    if streams is None:
+        extra = ["-map", "1:a?"] + (["-map", "1:s?"] if out.suffix.lower() in (".mkv", ".mp4", ".mov", ".m4v")
+                                     else [])
+    else:
+        extra = []
+        for i in streams:
+            if i != video_index:
+                extra += ["-map", f"1:{i}"]
+    sub_codec = _sub_codec_for(src, out)
     tmp = tmp_dir or out.parent
     tag = f"{os.getpid()}_{id(out)}"
     head, tail, video = tmp / f".sc_head_{tag}.ts", tmp / f".sc_tail_{tag}.ts", tmp / f".sc_video_{tag}.ts"
@@ -1357,7 +1384,7 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
     try:
         parts = []
         if n_head > 0:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_in - 0.001)), "-i", src, "-map", "0:v:0", "-an", "-sn",
+            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_in - 0.001)), "-i", src, "-map", vmap, "-an", "-sn",
                                     "-frames:v", str(n_head)] + enc + pf + ["-fps_mode", "passthrough",
                                                                              "-f", "mpegts", str(head)],
                                    None, None, cancelled))
@@ -1365,12 +1392,12 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
         if progress:
             progress(0.3)
         if copy_to > t_key + 1e-6:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(copy_to - t_key), "-map", "0:v:0",
-                                    "-c:v", "copy", "-bsf:v", bsf, "-f", "mpegts", str(tail)], None, None,
+            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(copy_to - t_key), "-map", vmap,
+                                    "-c:v", "copy", *bsf_args, "-f", "mpegts", str(tail)], None, None,
                                    cancelled))
             parts.append(tail)
         if t_tail is not None and n_tail > 0:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_tail - 0.001)), "-i", src, "-map", "0:v:0", "-an", "-sn",
+            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_tail - 0.001)), "-i", src, "-map", vmap, "-an", "-sn",
                                     "-frames:v", str(n_tail)] + enc + pf + ["-fps_mode", "passthrough",
                                                                              "-f", "mpegts", str(end)],
                                    None, None, cancelled))
@@ -1383,7 +1410,7 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
         cmds.append(run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-f", "mpegts",
                                 str(video)], None, None, cancelled))
         cmds.append(run_ffmpeg(["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src,
-                                "-map", "0:v:0", "-map", "1:a?", "-c", "copy", "-map_metadata", "1",
+                                "-map", "0:V:0", *extra, "-c", "copy", *sub_codec, "-map_metadata", "1",
                                 "-ignore_unknown", str(out)], None, None, cancelled))
     finally:
         for f_ in (head, tail, end, video, lst):
@@ -1475,7 +1502,7 @@ def export_image_view(src: str, out: Path, filters: list[str], rotate: int = 0,
         vf.append(f"crop=trunc(iw*{u1 - u0:.6f}/2)*2:trunc(ih*{v1 - v0:.6f}/2)*2:"
                   f"trunc(iw*{u0:.6f}):trunc(ih*{v0:.6f})")
     q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
-    args = ["-i", src, "-map", "0:v:0", "-frames:v", "1"]
+    args = ["-i", src, "-map", "0:V:0", "-frames:v", "1"]
     if vf:
         args += ["-vf", ",".join(vf)]
     if out.suffix.lower() in (".jpg", ".jpeg"):

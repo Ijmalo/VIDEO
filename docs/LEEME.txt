@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.3 (prototipo)
+VISOR PERICIAL 0.8.4 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,26 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.8.4 (correcciones de la auditoría externa)
+------------------------------------------------------------
+- CADENA DE CUSTODIA: si se cambia de pestaña mientras una exportación o un proceso trabaja, el
+  registro anota siempre el archivo de origen correcto y su huella. Las huellas de los archivos
+  creados se calculan en segundo plano (la ventana ya no se congela con archivos grandes).
+- FOTOS MUY GRANDES: anotar y «Exportar vista» usan la resolución completa, no la vista reducida.
+- CADA PESTAÑA guarda también su velocidad, retardo de audio y subtítulos y distancia de medición.
+- CORTE INTELIGENTE: respeta las pistas elegidas y conserva subtítulos; ya no falla con .ts.
+- Las carátulas incrustadas (MP3/MP4 con portada) ya no se confunden con la pista de vídeo.
+- GIRO: coordenadas, medidas y lupa correctas en vídeos grabados en vertical; la lupa no se
+  deforma en los bordes.
+- Arrastrar varios archivos a la vez abre todos (hasta 20) en pestañas.
+- Negro y Blanco ya no pueden cruzarse; la normalización de audio se puede cancelar.
+- Tabla por fotograma de la ficha técnica sin límite de filas y mucho más rápida.
+- Panel lateral con desplazamiento en pantallas bajas; menús desactivados si no hay archivo;
+  salir de pantalla completa con el botón verde de macOS restaura el panel; las teclas escritas en
+  una casilla ya no marcan el tramo; atajos completos en la ayuda (?).
+- Línea de tiempo: el asa más cercana gana, el clic sin arrastrar no salta, desplazamiento
+  horizontal con el trackpad y hora al pasar el ratón.
 
 Novedades de la 0.8.3
 ---------------------

@@ -148,6 +148,14 @@ class ProcessDialog(QDialog):
         self.ov_size.setSpecialValueText("Automático")
         f.addRow("Tamaño de letra:", self.ov_size)
         w.setToolTip(explain("Datos incrustados"))
+        if not ops.has_filter("drawtext"):
+            # este FFmpeg no puede escribir texto en el vídeo: la pestaña queda desactivada y se explica
+            for wdg in list(self.ov.values()) + [self.ov_text, self.ov_pos, self.ov_size]:
+                wdg.setEnabled(False)
+            miss = QLabel("El FFmpeg incluido en este equipo no tiene el filtro de texto (drawtext), así que no "
+                          "puede incrustar datos en el vídeo.")
+            miss.setWordWrap(True)
+            f.addRow(miss)
         tabs.addTab(w, "Datos incrustados")
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -210,4 +218,4 @@ class ProcessDialog(QDialog):
         self.accept()
         run_with_progress(parent, "Procesar vídeo", ops.encode, state.path, out, preset, start, end,
                           audio=self.audio.currentData(), duration=dur, processing=pr, tmp_dir=self.tmp_dir,
-                          on_done=lambda r: finish(parent, case, state, "Recodificación (derivado)", r, details))
+                          on_done=lambda r, _s=state.source(): finish(parent, case, _s, "Recodificación (derivado)", r, details))

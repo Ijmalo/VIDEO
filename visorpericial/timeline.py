@@ -79,7 +79,9 @@ class Timeline(QWidget):
 
     def set_wave(self, peaks: list[float], step: float):
         self.wave, self.wave_step = peaks, step
-        self.setMinimumHeight(68 if peaks else 56)
+        h = 68 if peaks else 56
+        self.setMinimumHeight(h)
+        self.setMaximumHeight(h)
         self.update()
 
     def set_events(self, events: list[tuple[float, float, str]]):
@@ -225,6 +227,18 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor(c["muted"]), 1, Qt.DashLine))
             hx = self._x(self._hover)
             p.drawLine(QPointF(hx, 22), QPointF(hx, self.height() - 4))
+            # tiempo bajo el puntero
+            txt = human_time(self._hover)
+            f = QFont(p.font())
+            f.setPointSizeF(max(7.0, f.pointSizeF() * 0.85))
+            p.setFont(f)
+            tw = p.fontMetrics().horizontalAdvance(txt) + 8
+            tx = min(max(0.0, hx + 6), self.width() - tw)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 170))
+            p.drawRoundedRect(QRectF(tx, 24, tw, 16), 3, 3)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(QRectF(tx, 24, tw, 16), Qt.AlignCenter, txt)
         # indicador de zoom
         if self.view1 - self.view0 < self.duration - 1e-6:
             p.setClipping(False)
@@ -237,16 +251,23 @@ class Timeline(QWidget):
 
     # ------------------------------------------------------------------ ratón
     def _handle_at(self, x: float) -> str | None:
+        """Asa bajo el puntero; si las dos están juntas gana la más cercana (y, empatadas, la de salida
+        cuando se pulsa a la derecha), así siempre se puede agarrar cualquiera de las dos."""
+        best, best_d = None, 7.0
         for name, t in (("in", self.in_t), ("out", self.out_t)):
-            if t is not None and abs(self._x(t) - x) <= 6:
-                return name
-        return None
+            if t is None:
+                continue
+            d = abs(self._x(t) - x)
+            if d < best_d or (d == best_d and name == "out" and x >= self._x(t)):
+                best, best_d = name, d
+        return best
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton or not self.duration:
             return
         h = self._handle_at(e.position().x())
         self._drag = h or "seek"
+        self._moved = False
         if self._drag == "seek":
             self.position = self._t(e.position().x())
             self.seekRequested.emit(self.position)
@@ -259,6 +280,7 @@ class Timeline(QWidget):
         if self._drag == "seek":
             t = self._t(x)
             if t != self.position:
+                self._moved = True
                 self.position = t
                 self.scrubRequested.emit(t)
         elif self._drag == "in":
@@ -280,8 +302,8 @@ class Timeline(QWidget):
             self.last_handle = drag
             self.rangeEdited.emit(self.in_t, self.out_t)
             # Al soltar, la ventana principal ajusta el asa a un fotograma y va a ese fotograma exacto.
-        elif drag == "seek":
-            self.seekRequested.emit(self.position)  # al soltar: fotograma exacto
+        elif drag == "seek" and getattr(self, "_moved", False):
+            self.seekRequested.emit(self.position)  # al soltar tras arrastrar: fotograma exacto
         self.update()
 
     def leaveEvent(self, e):
@@ -302,7 +324,9 @@ class Timeline(QWidget):
             self.update()
             e.accept()
         elif self.view1 - self.view0 < self.duration:
-            d = -e.angleDelta().y() / 120.0 * self._span() * 0.1
+            ad = e.angleDelta()
+            delta = ad.x() if abs(ad.x()) > abs(ad.y()) else -ad.y()  # trackpad horizontal o rueda
+            d = delta / 120.0 * self._span() * 0.1
             span = self._span()
             self.view0 = max(0.0, min(self.duration - span, self.view0 + d))
             self.view1 = self.view0 + span

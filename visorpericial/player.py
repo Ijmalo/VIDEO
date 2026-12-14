@@ -251,9 +251,17 @@ class MpvWidget(QOpenGLWidget):
             return
         size = 240
         n = max(3, size // self._mag_px)  # píxeles del vídeo que caben en la lupa
-        cx, cy = min(img.width() - 1, int(u * img.width())), min(img.height() - 1, int(v * img.height()))
+        iw, ih = img.width(), img.height()
+        vs = self._video_size()
+        if vs:  # la captura girada puede traer columnas de relleno: se usa el tamaño real
+            ew, eh = (vs[1], vs[0]) if self._rotation() in (90, 270) else vs
+            iw, ih = min(iw, ew), min(ih, eh)
+        cx, cy = min(iw - 1, int(u * iw)), min(ih - 1, int(v * ih))
         src = QRect(cx - n // 2, cy - n // 2, n, n)
         box = n * self._mag_px
+        # cerca de los bordes solo se dibuja la parte que existe, sin estirarla: el recuadro central
+        # sigue marcando exactamente el píxel bajo el puntero
+        vis = src.intersected(QRect(0, 0, iw, ih))
         # Se coloca arriba a la derecha del puntero, o al otro lado si no cabe.
         bx = pos.x() + 24 if pos.x() + 24 + box < self.width() else pos.x() - 24 - box
         by = pos.y() - 24 - box if pos.y() - 24 - box > 0 else pos.y() + 24
@@ -261,7 +269,10 @@ class MpvWidget(QOpenGLWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.SmoothPixmapTransform, False)
         p.fillRect(target, QColor(0, 0, 0))
-        p.drawImage(target, img, QRectF(src))
+        if not vis.isEmpty():
+            cell0 = self._mag_px
+            p.drawImage(QRectF(bx + (vis.x() - src.x()) * cell0, by + (vis.y() - src.y()) * cell0,
+                               vis.width() * cell0, vis.height() * cell0), img, QRectF(vis))
         cell = self._mag_px
         mid = QRectF(bx + (n // 2) * cell, by + (n // 2) * cell, cell, cell)
         if cell >= 6:
@@ -277,7 +288,8 @@ class MpvWidget(QOpenGLWidget):
             p.drawRect(target)
         if 0 <= cx < img.width() and 0 <= cy < img.height():
             c = img.pixelColor(cx, cy)
-            label = f" x {cx}  y {cy}   RGB {c.red()},{c.green()},{c.blue()}   ×{cell} "
+            sp = self.widget_to_video(pos) or (cx, cy)  # coordenadas del fotograma original
+            label = f" x {sp[0]}  y {sp[1]}   RGB {c.red()},{c.green()},{c.blue()}   ×{cell} "
             f = QFont(self.font())
             f.setPointSizeF(max(8.0, f.pointSizeF() - 1))
             p.setFont(f)
@@ -346,7 +358,26 @@ class MpvWidget(QOpenGLWidget):
         y = H / 2 - sh / 2 + self._pan[1] * sh
         return x, y, sw, sh
 
+    def _rotation(self) -> int:
+        """Giro total con el que se ve el vídeo (metadatos + giro de la vista), en grados."""
+        try:
+            return int((self.player.video_params or {}).get("rotate") or 0) % 360
+        except Exception:
+            return 0
+
+    def _to_source(self, u: float, v: float) -> tuple[float, float]:
+        """Fracciones (u, v) de la imagen tal como se ve -> fracciones del fotograma original."""
+        r = self._rotation()
+        if r == 90:
+            return v, 1.0 - u
+        if r == 180:
+            return 1.0 - u, 1.0 - v
+        if r == 270:
+            return 1.0 - v, u
+        return u, v
+
     def widget_to_video(self, pt: QPointF):
+        """Píxel del fotograma ORIGINAL bajo el punto (también con el vídeo girado)."""
         r = self._scaled_rect()
         vs = self._video_size()
         if not r or not vs:
@@ -354,7 +385,8 @@ class MpvWidget(QOpenGLWidget):
         x, y, sw, sh = r
         u, v = (pt.x() - x) / sw, (pt.y() - y) / sh
         if 0 <= u <= 1 and 0 <= v <= 1:
-            return int(u * vs[0]), int(v * vs[1])
+            a, b = self._to_source(u, v)
+            return min(vs[0] - 1, int(a * vs[0])), min(vs[1] - 1, int(b * vs[1]))
         return None
 
     def visible_fraction(self) -> tuple[float, float, float, float] | None:
@@ -380,8 +412,12 @@ class MpvWidget(QOpenGLWidget):
         u1, v1 = min(1.0, (self.width() - x) / sw), min(1.0, (self.height() - y) / sh)
         if u1 <= u0 or v1 <= v0:
             return None
-        X, Y = int(u0 * vs[0]) // 2 * 2, int(v0 * vs[1]) // 2 * 2
-        W, H = int((u1 - u0) * vs[0]) // 2 * 2, int((v1 - v0) * vs[1]) // 2 * 2
+        # esquinas de la zona visible pasadas al fotograma original (si está girado, se giran también)
+        pa, pb = self._to_source(u0, v0), self._to_source(u1, v1)
+        a0, a1 = sorted((pa[0], pb[0]))
+        b0, b1 = sorted((pa[1], pb[1]))
+        X, Y = int(a0 * vs[0]) // 2 * 2, int(b0 * vs[1]) // 2 * 2
+        W, H = int((a1 - a0) * vs[0]) // 2 * 2, int((b1 - b0) * vs[1]) // 2 * 2
         return W, H, X, Y
 
     def _apply_view(self):
@@ -485,7 +521,8 @@ class MpvWidget(QOpenGLWidget):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e):
-        self.reset_view()
+        if e.button() == Qt.LeftButton:
+            self.reset_view()
 
     # ------------------------------------------------------------------ arrastrar archivos
     def dragEnterEvent(self, e):
@@ -493,6 +530,5 @@ class MpvWidget(QOpenGLWidget):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        urls = e.mimeData().urls()
-        if urls:
-            self.fileDropped.emit(urls[0].toLocalFile())
+        for u in e.mimeData().urls():  # todos: la ventana abre cada uno en su pestaña
+            self.fileDropped.emit(u.toLocalFile())

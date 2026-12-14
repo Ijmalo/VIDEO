@@ -3,6 +3,7 @@ medidas en píxeles. El original no se toca: se guarda una copia anotada."""
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, QSize, Qt
@@ -172,7 +173,7 @@ class AnnotateDialog(QDialog):
         self.font_spin.setValue(max(12, base * 8))
         bar.addWidget(self.font_spin)
         bar.addStretch(1)
-        for ico, tip, slot in (("undo-2", "Deshacer la última anotación (Ctrl+Z)", self.undo),
+        for ico, tip, slot in (("undo-2", "Deshacer la última anotación (Cmd+Z)" if sys.platform == "darwin" else "Deshacer la última anotación (Ctrl+Z)", self.undo),
                                ("trash-2", "Borrar todas las anotaciones", self.clear),
                                ("scan", "Ver la imagen completa", lambda: self.view.fit())):
             b = QToolButton()

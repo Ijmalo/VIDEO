@@ -1,9 +1,19 @@
 """Estado del archivo abierto, compartido entre la ventana principal y los diálogos."""
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from PySide6.QtCore import QObject, Signal
 
 from .media import FrameAnalysis, FrameIndex
+
+
+@dataclass(frozen=True)
+class SourceRef:
+    """Archivo de origen fijado al lanzar una operación: aunque luego se cambie de pestaña, el
+    registro de custodia anota siempre el archivo (y su huella) sobre el que se trabajó."""
+    path: str | None
+    sha256: str | None
 
 
 class MediaState(QObject):
@@ -34,3 +44,6 @@ class MediaState(QObject):
     @property
     def sha256(self) -> str | None:
         return self.hashes.get("sha256") if self.hashes else None
+
+    def source(self) -> SourceRef:
+        return SourceRef(self.path, self.sha256)
