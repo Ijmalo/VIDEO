@@ -3,7 +3,7 @@ import os
 import pytest
 
 from visorpericial import media, operations as ops, tools
-from visorpericial.mainwindow import CURVES, levels_filter
+from visorpericial.operations import CURVES, levels_filter
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 

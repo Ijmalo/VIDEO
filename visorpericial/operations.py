@@ -142,6 +142,27 @@ SCALES = {"Original": None, "1920 px de ancho": 1920, "1280 px de ancho": 1280, 
           "50 %": 0.5}
 
 
+# Ajustes de vista (solo en pantalla)
+CURVES = [("Ninguna", ""),
+          ("Aclarar sombras", "curves=all='0/0 0.12/0.28 0.35/0.55 1/1'"),
+          ("Oscurecer luces", "curves=all='0/0 0.65/0.45 0.88/0.72 1/1'"),
+          ("Más contraste (S)", "curves=all='0/0 0.25/0.15 0.75/0.85 1/1'"),
+          ("Menos contraste", "curves=all='0/0.08 0.5/0.5 1/0.92'"),
+          ("Negativo", "negate")]
+
+
+def levels_filter(black: int, white: int) -> str | None:
+    """Niveles de entrada (0-100): todo lo que quede por debajo del negro pasa a negro y lo que
+    quede por encima del blanco pasa a blanco; el resto se estira."""
+    if black <= 0 and white >= 100:
+        return None
+    b, w = black / 100.0, white / 100.0
+    if w - b < 0.05:
+        w = min(1.0, b + 0.05)
+    return (f"colorlevels=rimin={b:.3f}:gimin={b:.3f}:bimin={b:.3f}"
+            f":rimax={w:.3f}:gimax={w:.3f}:bimax={w:.3f}")
+
+
 def eq_filter(brightness: int, contrast: int, gamma: int, saturation: int) -> str | None:
     """Traduce los ajustes de la vista (escala de mpv, -100..100) al filtro eq de FFmpeg (aproximado)."""
     if not any((brightness, contrast, gamma, saturation)):
