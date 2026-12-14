@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-import time
 import shutil
 import tempfile
 from datetime import datetime
@@ -180,6 +179,7 @@ class MainWindow(QMainWindow):
         self._step_target: float | None = None  # fotograma al que llega el frame-step en curso
         self._steps_pending = 0
         self._step_retry = 0
+        self._seek_inflight = None
         self._seek_guard = QTimer(self)
         self._seek_guard.setSingleShot(True)
         self._seek_guard.timeout.connect(self._seek_timeout)
@@ -187,9 +187,7 @@ class MainWindow(QMainWindow):
         self._step_poll.setInterval(4)
         self._step_poll.timeout.connect(self._step_check)
         self.view.seekSettled.connect(self._seek_settled, Qt.QueuedConnection)
-        self._seek_t0 = 0.0
-        self._seek_cost = 0.0  # media de lo que tarda un salto exacto en este vídeo (s)
-        self.timeline.seekRequested.connect(self.seek_abs)
+        self.timeline.seekRequested.connect(self.seek_now)
         self.timeline.scrubRequested.connect(self._scrub)
         self.timeline.rangeEdited.connect(self._range_dragged)
         v.addWidget(self.timeline)
@@ -1004,7 +1002,6 @@ class MainWindow(QMainWindow):
         self.timeline.set_scenes([])
         self.events = []
         self._seek_reset()
-        self._seek_cost = 0.0
         self.timeline.set_events([])
         self.timeline.set_wave([], 0.0)
         if self.wave_act.isChecked():
@@ -1256,12 +1253,22 @@ class MainWindow(QMainWindow):
         # crea fotogramas nuevos y podría hacer que se salte el fotograma pedido.
         self.p["hr-seek-framedrop"] = "no" if on else "yes"
 
-    def seek_abs(self, t: float, precise: bool = True):
+    def seek_now(self, t: float):
+        """Salto final (clic, soltar el ratón): se manda ya; mpv abandona el salto que estuviera a medias."""
+        self.seek_abs(t, urgent=True)
+
+    def seek_abs(self, t: float, precise: bool = True, urgent: bool = False):
         if not self.state.path:
             return
         self._want_t = max(0.0, t)
-        self._seek_pending = (self._want_t, "absolute+exact" if precise else "absolute+keyframes")
-        if not self._seek_busy:
+        mode = "absolute+exact" if precise else "absolute+keyframes"
+        if self._seek_busy and self._step_target is None and self._seek_inflight == (self._want_t, mode):
+            self._seek_pending = None  # ya se está yendo justo ahí (p. ej. al soltar tras arrastrar)
+            return
+        self._seek_pending = (self._want_t, mode)
+        if urgent and self._step_target is None:
+            self._seek_flush()
+        elif not self._seek_busy:
             self._seek_flush()
 
     def _seek_flush(self):
@@ -1271,8 +1278,7 @@ class MainWindow(QMainWindow):
         t, mode = self._seek_pending
         self._seek_pending = None
         self._seek_busy = True
-        self._seek_mode = mode
-        self._seek_t0 = time.perf_counter()
+        self._seek_inflight = (t, mode)
         self._seek_guard.start(600)  # por si mpv no avisa (p. ej. salto al mismo punto)
         try:
             self.p.command_async("seek", t, mode)
@@ -1293,9 +1299,6 @@ class MainWindow(QMainWindow):
         self._seek_settled()
 
     def _seek_settled(self):
-        if self._seek_busy and self._step_target is None and getattr(self, "_seek_mode", "").endswith("exact"):
-            dt = time.perf_counter() - self._seek_t0
-            self._seek_cost = dt if not self._seek_cost else 0.7 * self._seek_cost + 0.3 * dt
         self._seek_guard.stop()
         self._step_poll.stop()
         self._step_target = None
@@ -1316,10 +1319,9 @@ class MainWindow(QMainWindow):
         self._want_t = None
 
     def _scrub(self, t: float):
-        # Arrastrando la línea de tiempo: si los saltos exactos son lentos en este vídeo
-        # (fotogramas clave muy separados, 4K…), mostrar el fotograma clave más cercano para que
-        # la imagen siga al ratón sin retraso; al soltar se va al fotograma exacto.
-        self.seek_abs(t, precise=self._seek_cost < 0.12)
+        # Siempre fotograma exacto: con los fotogramas clave la imagen iba a saltos. Como solo hay
+        # un salto en curso y otro en espera, la imagen sigue al ratón sin acumular retraso.
+        self.seek_abs(t)
 
     def _target_time(self) -> float | None:
         """Posición pedida más reciente (aunque mpv aún no haya llegado) o la actual."""
@@ -1480,6 +1482,11 @@ class MainWindow(QMainWindow):
         if b is not None:
             self.out_f = idx.frame_at(b)
         self._update_range()
+        # Mostrar el fotograma exacto del asa soltada (la salida es el último fotograma incluido).
+        f = self.in_f if self.timeline.last_handle == "in" else self.out_f
+        if f is not None:
+            self.timeline.position = idx.times[f]
+            self.seek_now(idx.times[f])
 
     def _goto_mark(self, key: str):
         f = self.in_f if key == "in" else self.out_f

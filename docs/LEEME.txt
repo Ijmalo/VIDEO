@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.7.2 (prototipo)
+VISOR PERICIAL 0.7.3 (prototipo)
 ==============================
 
 Windows
@@ -29,8 +29,8 @@ Uso básico
   repetidos, saltos, metadatos EXIF y huellas. Exportable a PDF y CSV.
 - ← / →: fotograma anterior / siguiente. Mayús: de 10 en 10. Espacio: reproducir.
   Puede mantener pulsada la flecha: la imagen sigue sin acumular retraso. Al arrastrar la línea
-  de tiempo el cabezal va con el ratón; si el vídeo es pesado se ve el fotograma clave más
-  cercano mientras arrastra y, al soltar, el fotograma exacto.
+  de tiempo o las asas naranjas, el cabezal va con el ratón y la imagen muestra siempre
+  fotogramas exactos; al soltar se ve el fotograma exacto de ese punto.
 - Rueda del ratón: ampliar. Mayús + arrastrar: ampliar una zona. Doble clic: ver todo.
 - I / O: marcar entrada y salida de un tramo para recortarlo sin pérdida, recodificarlo o
   exportarlo como imágenes.

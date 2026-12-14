@@ -41,6 +41,7 @@ class Timeline(QWidget):
         self.view1 = 0.0
         self._hover: float | None = None
         self._drag: str | None = None  # "seek" | "in" | "out"
+        self.last_handle: str | None = None  # última asa soltada
         self.setToolTip("Clic o arrastrar: ir a ese punto · Arrastrar las asas naranjas: ajustar el tramo · "
                         "Ctrl + rueda: ampliar la línea de tiempo")
 
@@ -51,8 +52,8 @@ class Timeline(QWidget):
         self.update()
 
     def set_position(self, t: float):
-        if self._drag == "seek":
-            return  # mientras se arrastra, el cabezal sigue al ratón, no a mpv
+        if self._drag is not None:
+            return  # mientras se arrastra, el cabezal sigue al ratón (o al asa), no a mpv
         self.position = t or 0.0
         if self.view1 > self.view0 and not (self.view0 <= self.position <= self.view1) and self._drag is None:
             span = self.view1 - self.view0
@@ -261,19 +262,25 @@ class Timeline(QWidget):
                 self.position = t
                 self.scrubRequested.emit(t)
         elif self._drag == "in":
-            self.in_t = min(self._t(x), self.out_t if self.out_t is not None else self.duration)
-            self.seekRequested.emit(self.in_t)
+            t = min(self._t(x), self.out_t if self.out_t is not None else self.duration)
+            if t != self.in_t:
+                self.in_t = self.position = t
+                self.scrubRequested.emit(t)
         elif self._drag == "out":
-            self.out_t = max(self._t(x), self.in_t if self.in_t is not None else 0.0)
-            self.seekRequested.emit(self.out_t)
+            t = max(self._t(x), self.in_t if self.in_t is not None else 0.0)
+            if t != self.out_t:
+                self.out_t = self.position = t
+                self.scrubRequested.emit(t)
         self.update()
 
     def mouseReleaseEvent(self, e):
-        if self._drag in ("in", "out"):
-            self.rangeEdited.emit(self.in_t, self.out_t)
-        was_seek = self._drag == "seek"
+        drag = self._drag
         self._drag = None
-        if was_seek:
+        if drag in ("in", "out"):
+            self.last_handle = drag
+            self.rangeEdited.emit(self.in_t, self.out_t)
+            # Al soltar, la ventana principal ajusta el asa a un fotograma y va a ese fotograma exacto.
+        elif drag == "seek":
             self.seekRequested.emit(self.position)  # al soltar: fotograma exacto
         self.update()
 
