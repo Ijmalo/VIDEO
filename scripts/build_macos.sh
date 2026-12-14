@@ -5,7 +5,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${1:-$ROOT/../Compilaciones}"
 cd "$ROOT"
-PY="${PYTHON:-python3}"
+# Necesita Python 3.10+; el python3 de macOS es 3.9, así que se prefiere el de Homebrew
+PY="${PYTHON:-$(command -v python3.12 || command -v python3.13 || command -v python3.11 || echo python3)}"
 "$PY" -m venv .venv
 . .venv/bin/activate
 pip install -q --upgrade pip
