@@ -50,6 +50,15 @@ def selftest(dest: str | None) -> int:
     except Exception as e:  # noqa: BLE001
         res["jpeg_xl_error"] = str(e)
         ok = False
+    try:
+        from PIL import features
+        res["pillow_formats"] = {k: bool(features.check(k)) for k in ("avif", "jpg_2000", "webp", "libtiff")}
+        from PySide6.QtGui import QImageReader
+        res["qt_image_formats"] = sorted(bytes(f).decode() for f in QImageReader.supportedImageFormats())
+        ok &= "svg" in res["qt_image_formats"]
+    except Exception as e:  # noqa: BLE001
+        res["image_formats_error"] = str(e)
+        ok = False
     res["exiftool"] = find_exiftool() and tools.exiftool_version()
     from pathlib import Path
     icons = Path(__file__).resolve().parent / "icons"

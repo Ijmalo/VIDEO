@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout, QWidget)
 
 from .. import media, operations as ops
+from .save import ask_file
 from ..glossary import explain
 from ..media import human_time
 from .ops_dialogs import finish, run_with_progress
@@ -198,7 +199,10 @@ class ProcessDialog(QDialog):
         pr = self.processing(start, start_frame)
         tag = preset.split(" ")[0].replace(".", "").replace("/", "").lower()
         extra = "_procesado" if pr.describe().keys() - {"scale", "start_offset", "start_frame", "file_name"} else ""
-        out = ops.unique_path(self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{extra}{p['ext']}")
+        out = ask_file(self, self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{extra}{p['ext']}",
+                       "Guardar vídeo procesado", [self.state.path])
+        if out is None:
+            return
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         details = {"perfil": preset, "tramo": [start, end] if use_rng else None, "audio": self.audio.currentData(),
                    "procesado": pr.describe()}

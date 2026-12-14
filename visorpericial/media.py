@@ -14,13 +14,27 @@ from typing import Callable
 
 from . import tools
 
-IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif",
-              ".avif", ".dng", ".jfif", ".jp2", ".jxl"}
+IMAGE_EXTS = {
+    # habituales
+    ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".gif", ".bmp", ".dib", ".tif", ".tiff", ".webp",
+    # móviles y modernos
+    ".heic", ".heif", ".hif", ".avif", ".avifs", ".jxl", ".mpo",
+    # JPEG 2000
+    ".jp2", ".j2k", ".jpf", ".jpx", ".jpc", ".j2c",
+    # edición, gráficos y científicos
+    ".psd", ".tga", ".icb", ".vda", ".vst", ".ico", ".icns", ".cur", ".pcx", ".dcx", ".sgi", ".rgb", ".rgba",
+    ".bw", ".ras", ".sun", ".qoi", ".dds", ".exr", ".hdr", ".pic", ".pbm", ".pgm", ".ppm", ".pnm", ".pam",
+    ".pfm", ".xbm", ".xpm", ".svg", ".svgz", ".fits", ".fit", ".blp", ".pcd", ".wbmp",
+}
 RAW_EXTS = {".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2",
             ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".erf", ".mrw", ".kdc", ".dcr", ".mos", ".rwl"}
 IMAGE_EXTS |= RAW_EXTS
 # Formatos que mpv no abre: se decodifican con Pillow (HEIC/AVIF) o LibRaw (RAW) a un PNG temporal.
 PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif", ".jxl"} | RAW_EXTS
+# Las que mpv muestra directamente; el resto se convierte a un PNG temporal para verlas.
+MPV_IMAGE_EXTS = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
+# Formatos de contenedor de FFmpeg que en realidad son una imagen fija.
+IMAGE_DEMUXERS = ("_pipe", "image2", "psd", "exr", "hdr", "webp", "apng")
 RAW_STREAM_FORMATS = {"h264", "hevc", "mjpeg", "mpegvideo", "m4v", "rawvideo", "vvc", "cavsvideo", "dirac"}
 
 
@@ -49,6 +63,17 @@ def real_container(fmt: dict) -> str:
 
 def is_image(path: str) -> bool:
     return Path(path).suffix.lower() in IMAGE_EXTS
+
+
+def probe_says_image(info: dict | None) -> bool:
+    """Archivo sin extensión conocida que FFmpeg reconoce como imagen fija."""
+    if not info or "error" in info:
+        return False
+    name = str(info.get("format", {}).get("format_name", ""))
+    vids = [st for st in info.get("streams", []) if st.get("codec_type") == "video"]
+    auds = [st for st in info.get("streams", []) if st.get("codec_type") == "audio"]
+    return bool(vids) and not auds and any(name.endswith(k) or name == k for k in IMAGE_DEMUXERS) \
+        and (fnum(vids[0].get("nb_frames"), 1) or 1) <= 1
 
 
 def parse_rate(r: str | None) -> float | None:

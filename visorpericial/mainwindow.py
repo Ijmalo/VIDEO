@@ -13,14 +13,15 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDoc
                                QFileDialog, QFrame, QListWidget,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QSpinBox, QTableWidget,
-                               QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
+                               QTableWidgetItem, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, APP_VERSION, jobs, media, operations as ops, tools
+from . import APP_NAME, APP_VERSION, geo, jobs, media, operations as ops, tools
 from .custody import CaseFolder
+from .dialogs.save import ask_dir, ask_file
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
                                   run_with_progress)
-from .dialogs.tools_dialogs import BatchEncodeDialog, ExportFrameDialog, JoinDialog, RotateDialog
+from .dialogs.tools_dialogs import BatchEncodeDialog, BatchRemuxDialog, ExportFrameDialog, JoinDialog, RotateDialog
 from .glossary import GLOSSARY, explain, frame_type_tip
 from .hashing import file_hashes
 from .media import human_size, human_time
@@ -34,8 +35,10 @@ from .ui.feedback import TaskBar, toast
 
 VIDEO_FILTER = ("Vídeos e imágenes (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.asf *.flv *.webm "
                 "*.3gp *.m4v *.dav *.264 *.h264 *.265 *.h265 *.hevc *.mjpeg *.mjpg *.vob *.mxf *.ogv *.dv *.rm "
-                "*.rmvb *.y4m *.jpg *.jpeg *.png *.tif *.tiff *.bmp *.gif *.webp *.heic *.heif *.avif "
-                + " ".join("*" + e for e in sorted(media.RAW_EXTS)) + ");;"
+                "*.rmvb *.y4m " + " ".join("*" + e for e in sorted(media.IMAGE_EXTS)) + ");;"
+                "Vídeos (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.asf *.flv *.webm *.3gp *.m4v "
+                "*.dav *.264 *.h264 *.265 *.h265 *.hevc *.mjpeg *.mjpg *.vob *.mxf *.ogv *.dv *.rm *.rmvb *.y4m);;"
+                "Fotos e imágenes (" + " ".join("*" + e for e in sorted(media.IMAGE_EXTS)) + ");;"
                 "Todos los archivos (*)")
 
 SPEEDS = [0.05, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
@@ -125,6 +128,7 @@ class MainWindow(QMainWindow):
         self._build_central()
         self._build_toolbar()
         self._build_side_panel()
+        QTimer.singleShot(0, self._apply_mode)
         self._build_menu()
         self._build_status()
 
@@ -170,6 +174,22 @@ class MainWindow(QMainWindow):
         self.hud.setFont(theme.mono_font(theme.FONT_S))
         self.hud.move(12, 12)
         self.hud.setVisible(False)
+        self.doc_tabs = QTabBar()
+        self.doc_tabs.setObjectName("docTabs")
+        self.doc_tabs.setDocumentMode(True)
+        self.doc_tabs.setTabsClosable(False)  # botón propio con el icono de la aplicación
+        self.doc_tabs.setMovable(True)
+        self.doc_tabs.setExpanding(False)
+        self.doc_tabs.setElideMode(Qt.ElideMiddle)
+        self.doc_tabs.setFocusPolicy(Qt.NoFocus)
+        self.doc_tabs.currentChanged.connect(self._switch_doc)
+        self.doc_tabs.tabCloseRequested.connect(self.close_doc)
+        self.doc_tabs.tabMoved.connect(self._doc_moved)
+        self.doc_tabs.hide()
+        self.docs: list[dict] = []  # una entrada por pestaña: ruta y estado guardado
+        self._cur_doc = -1
+        self._switching = False
+        v.addWidget(self.doc_tabs)
         v.addWidget(self.video_area, 1)
 
         self.timeline = Timeline()
@@ -281,7 +301,54 @@ class MainWindow(QMainWindow):
         rt.addWidget(self.fs_btn)
         h.addLayout(rt)
         v.addWidget(self.transport)
+        self.photo_bar = self._build_photo_bar()
+        self.photo_bar.hide()
+        v.addWidget(self.photo_bar)
         self.setCentralWidget(central)
+
+    def _build_photo_bar(self) -> QWidget:
+        """Barra inferior en modo foto: navegar por las fotos de la carpeta, zoom y giro."""
+        bar = QWidget()
+        bar.setObjectName("transport")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(12, 8, 12, 8)
+        h.setSpacing(8)
+        self.photo_pos = self._chip("—", "Posición de esta foto entre las de su carpeta (← / → para cambiar)")
+        self.photo_size = self._chip("—", "Tamaño de la foto en píxeles y megapíxeles")
+        self.photo_zoom = self._chip("Ajustada", "Escala actual de la vista")
+        for c in (self.photo_pos, self.photo_size, self.photo_zoom):
+            h.addWidget(c)
+        h.addStretch(1)
+        tr = QHBoxLayout()
+        tr.setSpacing(4)
+        tr.addWidget(_tb(icon="chevron-first", tip="Primera foto de la carpeta (Inicio)", slot=lambda: self.photo_go(0)))
+        tr.addWidget(_tb(icon="chevron-left", tip="Foto anterior de la carpeta (←)", slot=lambda: self.photo_step(-1)))
+        tr.addWidget(_tb(icon="chevron-right", tip="Foto siguiente de la carpeta (→)", slot=lambda: self.photo_step(1)))
+        tr.addWidget(_tb(icon="chevron-last", tip="Última foto de la carpeta (Fin)", slot=lambda: self.photo_go(-1)))
+        tr.addSpacing(12)
+        tr.addWidget(_tb(icon="zoom-out", tip="Reducir (−)", slot=self.view.zoom_out))
+        tr.addWidget(_tb(icon="expand", tip="Ajustar a la ventana (doble clic)", slot=self.view.reset_view))
+        b11 = _tb("1:1", None, "Píxeles reales: un píxel de la foto = un píxel de la pantalla", self.photo_actual_size)
+        tr.addWidget(b11)
+        tr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=self.view.zoom_in))
+        tr.addSpacing(12)
+        tr.addWidget(_tb(icon="rotate-ccw", tip="Girar la vista a la izquierda (no cambia el archivo)",
+                         slot=lambda: self.photo_rotate(-90)))
+        tr.addWidget(_tb(icon="rotate-cw", tip="Girar la vista a la derecha (no cambia el archivo)",
+                         slot=lambda: self.photo_rotate(90)))
+        tr.addWidget(_tb(icon="search", tip="Lupa: píxeles reales bajo el puntero (Z)",
+                         slot=lambda: self.view.set_magnifier(not self.view.magnifier_on())))
+        h.addLayout(tr)
+        h.addStretch(1)
+        rt = QHBoxLayout()
+        rt.setSpacing(4)
+        rt.addWidget(_tb("Convertir…", "camera", "Convertir esta foto a JPG, PNG, TIFF, WebP o JPEG XL "
+                                                 "conservando los metadatos", self.photos))
+        rt.addWidget(_tb("Anotar…", "pen-line", "Flechas, textos y medidas sobre la foto (Ctrl+Mayús+E)",
+                         self.annotate))
+        rt.addWidget(_tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen))
+        h.addLayout(rt)
+        return bar
 
     def _chip(self, text: str, tip: str) -> QLabel:
         c = QLabel(text)
@@ -394,10 +461,10 @@ class MainWindow(QMainWindow):
         m_exp.addAction(theme.icon("list-video"), "Extraer todas las pistas por separado", self.extract_all)
         m_exp.addSeparator()
         self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
-        self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas o la ficha técnica")
+        self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas, audio, pistas o la ficha técnica")
         self.exp_btn.setMenu(m_exp)
         self.exp_btn.setPopupMode(QToolButton.InstantPopup)
-        tb.addWidget(self.exp_btn)
+        self._exp_act = tb.addWidget(self.exp_btn)
 
         m_ed = QMenu(self)
         self.a_cut = m_ed.addAction(theme.icon("scissors"), "Recortar tramo sin pérdida…", self.cut)
@@ -407,16 +474,34 @@ class MainWindow(QMainWindow):
         self.a_enc.setToolTip("Cambiar de códec, recortar, estabilizar, reducir ruido, cámara lenta, "
                               "incrustar hora y nº de fotograma…")
         m_ed.addAction(theme.icon("rotate-cw"), "Girar sin recodificar…", self.rotate)
-        m_ed.addSeparator()
-        m_ed.addAction(theme.icon("film"), "Unir vídeos…", self.join_videos)
-        m_ed.addAction(theme.icon("cpu"), "Recodificar varios archivos…", self.batch_encode)
-        m_ed.addAction(theme.icon("images"), "Crear vídeo a partir de imágenes…", self.images_to_video)
         self.edit_btn = _tb("Editar vídeo  ▾", "film", "Recortar, cambiar de contenedor o recodificar")
         self.edit_btn.setMenu(m_ed)
         self.edit_btn.setPopupMode(QToolButton.InstantPopup)
-        tb.addWidget(self.edit_btn)
+        self._video_tb = [self._exp_act, tb.addWidget(self.edit_btn)]
 
-        tb.addWidget(_tb("Fotos", "camera", "Convertir fotos HEIC → JPG/PNG/TIFF conservando EXIF", self.photos))
+        m_ph = QMenu(self)
+        m_ph.addAction(theme.icon("camera"), "Convertir esta foto…", self.photos)
+        m_ph.addAction(theme.icon("pen-line"), "Anotar foto…", self.annotate)
+        m_ph.addSeparator()
+        m_ph.addAction(theme.icon("map-pin"), "Ver dónde se tomó (mapa)", self.open_map)
+        m_ph.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
+        self.photo_btn = _tb("Foto  ▾", "image", "Convertir, anotar y ubicación de la foto")
+        self.photo_btn.setMenu(m_ph)
+        self.photo_btn.setPopupMode(QToolButton.InstantPopup)
+        self._photo_tb = [tb.addWidget(self.photo_btn)]
+
+        m_batch = QMenu(self)
+        m_batch.addAction(theme.icon("camera"), "Convertir fotos en lote (JPG, PNG, TIFF, WebP, JPEG XL)…", self.photos)
+        m_batch.addAction(theme.icon("repeat-2"), "Cambiar el contenedor de varios vídeos (sin recodificar)…",
+                          self.batch_remux)
+        m_batch.addAction(theme.icon("cpu"), "Recodificar varios vídeos…", self.batch_encode)
+        m_batch.addSeparator()
+        m_batch.addAction(theme.icon("film"), "Unir vídeos…", self.join_videos)
+        m_batch.addAction(theme.icon("images"), "Crear vídeo a partir de imágenes…", self.images_to_video)
+        self.batch_btn = _tb("En lote  ▾", "layers", "Convertir o recodificar muchas fotos o vídeos a la vez")
+        self.batch_btn.setMenu(m_batch)
+        self.batch_btn.setPopupMode(QToolButton.InstantPopup)
+        tb.addWidget(self.batch_btn)
         tb.addSeparator()
 
         m_case = QMenu(self)
@@ -601,6 +686,14 @@ class MainWindow(QMainWindow):
         self.file_meta = QLabel("")
         self.file_meta.setWordWrap(True)
         lay.addWidget(self.file_meta)
+        self.gps_lbl = QLabel("")
+        self.gps_lbl.setWordWrap(True)
+        self.gps_lbl.setTextFormat(Qt.RichText)
+        self.gps_lbl.setOpenExternalLinks(True)
+        self.gps_lbl.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        self.gps_lbl.setToolTip("Coordenadas donde se tomó, según los metadatos del archivo")
+        self.gps_lbl.hide()
+        lay.addWidget(self.gps_lbl)
         lay.addSpacing(8)
         lay.addWidget(_section("Huella SHA-256"))
         self.hash_lbl = QLabel("—")
@@ -612,7 +705,8 @@ class MainWindow(QMainWindow):
         self.hash_bar.hide()
         lay.addWidget(self.hash_bar)
         lay.addSpacing(8)
-        lay.addWidget(_section("Análisis de fotogramas"))
+        self.ana_title = _section("Análisis de fotogramas")
+        lay.addWidget(self.ana_title)
         self.verdict_lbl = QLabel("—")
         self.verdict_lbl.setWordWrap(True)
         lay.addWidget(self.verdict_lbl)
@@ -699,16 +793,17 @@ class MainWindow(QMainWindow):
         for b in (add, rem, exp):
             row.addWidget(b)
         lay.addLayout(row)
-        row2 = QHBoxLayout()
-        for text, tip, slot in (("Importar…", "Cargar tramos de un CSV (inicio,fin,nombre en segundos; "
+        row2 = QGridLayout()
+        row2.setSpacing(6)
+        for n, (text, tip, slot) in enumerate((("Importar CSV…", "Cargar tramos de un CSV (inicio,fin,nombre en segundos; "
                                               "compatible con LosslessCut)", self.import_segments),
-                                ("Guardar lista…", "Guardar los tramos en CSV", self.save_segments),
+                                ("Guardar CSV…", "Guardar los tramos en CSV", self.save_segments),
                                 ("Invertir", "Sustituir los tramos por las partes que quedan fuera", self.invert_segments),
-                                ("Dividir…", "Crear tramos de duración fija a lo largo del vídeo", self.split_segments)):
+                                ("Dividir…", "Crear tramos de duración fija a lo largo del vídeo", self.split_segments))):
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(slot)
-            row2.addWidget(b)
+            row2.addWidget(b, n // 2, n % 2)
         lay.addLayout(row2)
         chap = QPushButton("  Copia con un capítulo por tramo")
         chap.setIcon(theme.icon("list-video"))
@@ -781,6 +876,11 @@ class MainWindow(QMainWindow):
         m = mb.addMenu("&Archivo")
         m.addAction("Abrir…", self.choose_file, QKeySequence.Open)
         m.addAction("Abrir varios como lista de reproducción…", self.open_playlist)
+        m.addSeparator()
+        m.addAction("Cerrar pestaña", lambda: self.close_doc(), QKeySequence.Close)
+        m.addAction("Pestaña siguiente", lambda: self._tab_step(1), "Ctrl+Tab")
+        m.addAction("Pestaña anterior", lambda: self._tab_step(-1), "Ctrl+Shift+Tab")
+        m.addSeparator()
         m.addAction("Archivo siguiente de la lista", lambda: self.playlist_step(1), "Ctrl+Shift+Right")
         m.addAction("Archivo anterior de la lista", lambda: self.playlist_step(-1), "Ctrl+Shift+Left")
         self.recent_menu2 = m.addMenu("Abrir reciente")
@@ -972,19 +1072,143 @@ class MainWindow(QMainWindow):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        urls = e.mimeData().urls()
-        if urls:
-            self.open_file(urls[0].toLocalFile())
+        for u in e.mimeData().urls()[:20]:
+            self.open_file(u.toLocalFile())
 
     # ================================================================== abrir
     def choose_file(self):
         last = self.settings.value("last_dir", str(Path.home()))
-        f, _ = QFileDialog.getOpenFileName(self, "Abrir", last, VIDEO_FILTER)
-        if f:
-            self.settings.setValue("last_dir", str(Path(f).parent))
-            self.open_file(f)
+        files, _ = QFileDialog.getOpenFileNames(self, "Abrir (puede elegir varios: cada uno en su pestaña)", last,
+                                                VIDEO_FILTER)
+        if files:
+            self.settings.setValue("last_dir", str(Path(files[0]).parent))
+            for f in files[:20]:
+                self.open_file(f)
 
-    def open_file(self, path: str):
+    # ================================================================== pestañas
+    def open_file(self, path: str, new_tab: bool = True):
+        """Abre un archivo en una pestaña nueva (o en la actual con new_tab=False, p. ej. al pasar
+        de una foto a la siguiente). Si ya está abierto, va a su pestaña."""
+        if not path or not Path(path).is_file():
+            return
+        p = str(Path(path).resolve())
+        for i, d in enumerate(self.docs):
+            if d["path"] == p:
+                if i != self._cur_doc:
+                    self.doc_tabs.setCurrentIndex(i)
+                return
+        if new_tab or self._cur_doc < 0:
+            if self._cur_doc >= 0:
+                self._save_doc()
+            self.docs.append({"path": p})
+            self._switching = True
+            i = self.doc_tabs.addTab(theme.icon("file-image" if media.is_image(p) else "file-video", size=16),
+                                     Path(p).name)
+            self.doc_tabs.setTabToolTip(i, p)
+            close = _tb(icon="x", tip="Cerrar pestaña (Ctrl+W)", name="small")
+            close.setIconSize(QSize(14, 14))
+            close.clicked.connect(lambda _=False, b=close: self.close_doc(self._tab_of_button(b)))
+            self.doc_tabs.setTabButton(i, QTabBar.RightSide, close)
+            self.doc_tabs.setCurrentIndex(i)
+            self._switching = False
+            self._cur_doc = i
+        else:
+            i = self._cur_doc
+            self.docs[i] = {"path": p}
+            self.doc_tabs.setTabText(i, Path(p).name)
+            self.doc_tabs.setTabToolTip(i, p)
+            self.doc_tabs.setTabIcon(i, theme.icon("file-image" if media.is_image(p) else "file-video", size=16))
+        self.doc_tabs.setVisible(len(self.docs) > 1)
+        self._load(p)
+
+    _STATE_KEYS = ("path", "view_path", "is_image", "info", "index", "analysis", "analysis_error", "hashes", "exif",
+                   "exif_basic", "opened_at", "gps")
+
+    def _tab_of_button(self, b) -> int:
+        for i in range(self.doc_tabs.count()):
+            if self.doc_tabs.tabButton(i, QTabBar.RightSide) is b:
+                return i
+        return -1
+
+    def _tab_step(self, d: int):
+        n = self.doc_tabs.count()
+        if n > 1:
+            self.doc_tabs.setCurrentIndex((self.doc_tabs.currentIndex() + d) % n)
+
+    def _save_doc(self):
+        """Guarda lo hecho en la pestaña actual para recuperarlo al volver a ella."""
+        i = self._cur_doc
+        if not (0 <= i < len(self.docs)) or not self.state.path:
+            return
+        st = self.state
+        self.docs[i] = {
+            "path": st.path,
+            "state": {k: getattr(st, k) for k in self._STATE_KEYS},
+            "ui": {"in_f": self.in_f, "out_f": self.out_f, "segments": list(self.segments),
+                   "scenes": list(self.scenes), "events": list(self.events), "meas": dict(self.meas),
+                   "t": self._target_time() or 0.0, "zoom": self.view._zoom, "pan": list(self.view._pan),
+                   "rot": self.rot.currentIndex()},
+        }
+
+    def _switch_doc(self, i: int):
+        if self._switching or i == self._cur_doc or not (0 <= i < len(self.docs)):
+            return
+        self._save_doc()
+        self._cur_doc = i
+        self._load(self.docs[i]["path"], self.docs[i])
+
+    def _doc_moved(self, a: int, b: int):
+        self.docs.insert(b, self.docs.pop(a))
+        self._cur_doc = self.doc_tabs.currentIndex()
+
+    def close_doc(self, i: int | None = None):
+        i = self._cur_doc if i is None or i is False else i
+        if not (0 <= i < len(self.docs)):
+            return
+        if i != self._cur_doc:
+            self._save_doc()
+        self.docs.pop(i)
+        self._switching = True
+        self.doc_tabs.removeTab(i)
+        self._switching = False
+        self.doc_tabs.setVisible(len(self.docs) > 1)
+        if not self.docs:
+            self._cur_doc = -1
+            self._unload()
+            return
+        if i == self._cur_doc:
+            self._cur_doc = -1
+            j = self.doc_tabs.currentIndex()
+            self._cur_doc = j
+            self._load(self.docs[j]["path"], self.docs[j])
+        else:
+            self._cur_doc = self.doc_tabs.currentIndex()
+
+    def _unload(self):
+        for j in self._jobs:
+            j.cancel()
+        self._jobs = []
+        try:
+            self.p.command("stop")
+        except Exception:
+            pass
+        self.state.reset()
+        self._seek_reset()
+        self.welcome.show()
+        self.hud.hide()
+        self._set_enabled(False)
+        self.setWindowTitle(APP_NAME)
+        self.file_name.setText("Ningún archivo abierto")
+        self.file_dir.setText("")
+        self.file_meta.setText("")
+        self.gps_lbl.hide()
+        self.hash_lbl.setText("—")
+        self.verdict_lbl.setText("—")
+        self._refresh_welcome()
+        self._apply_mode()
+        self.state.changed.emit()
+
+    def _load(self, path: str, restore: dict | None = None):
         if not path or not Path(path).is_file():
             return
         for j in self._jobs:
@@ -1020,14 +1244,27 @@ class MainWindow(QMainWindow):
         self._update_range()
         self.view.reset_view()
         view_path = self.state.path
-        if Path(path).suffix.lower() in media.PILLOW_ONLY_EXTS:
+        saved = (restore or {}).get("state")
+        if saved and saved.get("view_path") and Path(saved["view_path"]).is_file():
+            view_path = saved["view_path"]
+        elif self.state.is_image:
+            QApplication.setOverrideCursor(Qt.WaitCursor)
             try:
-                view_path = str(ops.image_to_temp_png(path, self.tmp))
+                view_path = ops.image_view_path(self.state.path, self.tmp)
             except Exception as e:  # noqa: BLE001
                 QMessageBox.warning(self, "Abrir", f"No se pudo decodificar la imagen: {e}")
+            finally:
+                QApplication.restoreOverrideCursor()
+        self.rot.setCurrentIndex(0)
+        self.gps_lbl.hide()
+        self._apply_mode()
         self.state.view_path = view_path
         self.p.pause = True
-        self.p.loadfile(view_path)
+        ui = (restore or {}).get("ui") or {}
+        if ui.get("t"):
+            self.p.loadfile(view_path, start=f"{ui['t']:.6f}")
+        else:
+            self.p.loadfile(view_path)
         self.welcome.hide()
         self.hud.setVisible(self.hud_act.isChecked())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
@@ -1039,6 +1276,9 @@ class MainWindow(QMainWindow):
         self._set_enabled(True)
         self.state.changed.emit()
 
+        if saved:
+            self._restore_doc(saved, ui)
+            return
         self.hash_bar.setValue(0)
         self.hash_bar.show()
         self._jobs.append(jobs.start(file_hashes, self.state.path, on_done=self._hash_done,
@@ -1046,6 +1286,56 @@ class MainWindow(QMainWindow):
                                      on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
         self._jobs.append(jobs.start(self._probe_job, self.state.path, on_done=self._probe_done,
                                      on_fail=lambda m: QMessageBox.warning(self, "Abrir", m)))
+
+    def _restore_doc(self, saved: dict, ui: dict):
+        """Vuelve a una pestaña: recupera huella, análisis, tramos y vista sin recalcular nada
+        (lo que no hubiera terminado se calcula ahora)."""
+        st = self.state
+        for k in self._STATE_KEYS:
+            if k != "view_path":
+                setattr(st, k, saved.get(k))
+        if st.index is None:
+            st.index = media.FrameIndex()
+        self._apply_mode()
+        if st.hashes:
+            self.hash_lbl.setText(st.hashes["sha256"])
+        else:
+            self.hash_bar.setValue(0)
+            self.hash_bar.show()
+            self._jobs.append(jobs.start(file_hashes, st.path, on_done=self._hash_done,
+                                         on_progress=lambda v: self.hash_bar.setValue(int(v * 100)),
+                                         on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
+        if st.info is None and not st.exif:
+            self._jobs.append(jobs.start(self._probe_job, st.path, on_done=self._probe_done,
+                                         on_fail=lambda m: QMessageBox.warning(self, "Abrir", m)))
+        else:
+            self._update_file_meta()
+            self._show_gps()
+            idx = st.index
+            self.timeline.set_keyframes([idx.times[k] for k in idx.keyframes if k < len(idx.times)])
+            if st.analysis:
+                self._show_analysis(st.analysis)
+            elif not st.is_image and st.info and media.main_video_stream(st.info) and not st.analysis_error:
+                self._start_analysis(st.path)
+        self.in_f, self.out_f = ui.get("in_f"), ui.get("out_f")
+        self.segments = list(ui.get("segments") or [])
+        self._refresh_segments()
+        self._update_range()
+        self.scenes = list(ui.get("scenes") or [])
+        self.timeline.set_scenes(self.scenes)
+        self.events = list(ui.get("events") or [])
+        self.timeline.set_events([(a, b, self.EVENT_KINDS[k][1]) for a, b, k in self.events])
+        self.meas = dict(ui.get("meas") or {"a": None, "b": None})
+        self._update_measure()
+        self.rot.setCurrentIndex(ui.get("rot") or 0)
+        if ui.get("zoom"):
+            def view():
+                self.view._zoom, self.view._pan = ui["zoom"], list(ui.get("pan") or [0.0, 0.0])
+                self.view._apply_view()
+            QTimer.singleShot(150, view)
+        self.state.changed.emit()
+        if st.is_image:
+            QTimer.singleShot(200, self._photo_bar_update)
 
     @staticmethod
     def _probe_job(path, progress=None, cancelled=None):
@@ -1060,16 +1350,30 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         exif = tools.exiftool_json(path)
-        basic = ops.pillow_exif(path) if media.is_image(path) and not exif else None
-        return path, info, idx, exif, basic
+        image = media.is_image(path) or media.probe_says_image(info)
+        basic = ops.pillow_exif(path) if image and not exif else None
+        try:
+            gps = geo.locate(path, info if info and "error" not in info else None, image)
+        except Exception:
+            gps = None
+        return path, info, idx, exif, basic, gps
 
     def _probe_done(self, res):
-        path, info, idx, exif, basic = res
+        path, info, idx, exif, basic, gps = res
         if path != self.state.path:
             return
         self.state.info = info if info and "error" not in info else None
         self.state.exif = exif
         self.state.exif_basic = basic
+        self.state.gps = gps
+        self._show_gps()
+        if not self.state.is_image and media.probe_says_image(self.state.info):
+            # Sin extensión conocida, pero FFmpeg dice que es una imagen: pasar a modo foto.
+            self.state.is_image = True
+            idx = media.FrameIndex()
+            self._apply_mode()
+        if self.state.is_image:
+            QTimer.singleShot(200, self._photo_bar_update)
         if not self.state.analysis:
             self.state.index = idx
         self.timeline.set_keyframes([idx.times[k] for k in idx.keyframes if k < len(idx.times)])
@@ -1078,13 +1382,26 @@ class MainWindow(QMainWindow):
         if info and "error" in info and not self.state.is_image:
             QMessageBox.warning(self, "Abrir", "FFmpeg no reconoce este archivo:\n" + info["error"])
             return
-        if not self.state.is_image and self.state.info and media.main_video_stream(self.state.info):
-            self.ana_bar.setValue(0)
-            self.ana_bar.show()
-            self.verdict_lbl.setText("Analizando la cadencia de fotogramas…")
-            self.state.analysis_running = True
-            self._jobs.append(jobs.start(media.analyze_frames, path, self.state.info, on_done=self._analysis_done,
-                                         on_fail=self._analysis_failed, on_progress=self._analysis_progress))
+        if not self.state.is_image and self.state.info and media.main_video_stream(self.state.info) \
+                and self.state.analysis is None:
+            self._start_analysis(path)
+
+    def _start_analysis(self, path: str):
+        self.ana_bar.setValue(0)
+        self.ana_bar.show()
+        self.verdict_lbl.setText("Analizando la cadencia de fotogramas…")
+        self.state.analysis_running = True
+        self._jobs.append(jobs.start(media.analyze_frames, path, self.state.info, on_done=self._analysis_done,
+                                     on_fail=self._analysis_failed, on_progress=self._analysis_progress))
+
+    def _show_analysis(self, a):
+        if a.count:
+            self.state.index = a.to_index()
+        self.timeline.set_marks([t for t, d in zip(a.times, a.near_dup) if d])
+        level, text = a.verdict()
+        color = theme.colors()[{"ok": "ok", "aviso": "warn", "alerta": "alert"}[level]]
+        self.verdict_lbl.setText(f"<span style='color:{color};font-size:16pt'>●</span> {text}")
+        return level, text
 
     def _update_file_meta(self):
         info = self.state.info or {}
@@ -1111,12 +1428,7 @@ class MainWindow(QMainWindow):
         if a.cancelled or not self.state.path:
             return
         self.state.analysis = a
-        if a.count:
-            self.state.index = a.to_index()
-        self.timeline.set_marks([t for t, d in zip(a.times, a.near_dup) if d])
-        level, text = a.verdict()
-        color = theme.colors()[{"ok": "ok", "aviso": "warn", "alerta": "alert"}[level]]
-        self.verdict_lbl.setText(f"<span style='color:{color};font-size:16pt'>●</span> {text}")
+        level, text = self._show_analysis(a)
         self.state.changed.emit()
         st = a.stats()
         self.case.log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
@@ -1206,6 +1518,7 @@ class MainWindow(QMainWindow):
                 self.total_lbl.setText("/ 0")
             self.hud.setText(Path(self.state.path).name)
             self.hud.adjustSize()
+            self._photo_bar_update()
             return
         self.delta_chip.show()
         self.type_chip.show()
@@ -1537,6 +1850,14 @@ class MainWindow(QMainWindow):
         k, mod = e.key(), e.modifiers()
         big = bool(mod & Qt.ShiftModifier)
         ctrl = bool(mod & (Qt.ControlModifier | Qt.MetaModifier))
+        if self.state.is_image and k in (Qt.Key_Right, Qt.Key_Left, Qt.Key_Home, Qt.Key_End, Qt.Key_Space):
+            if k in (Qt.Key_Right, Qt.Key_Space):
+                self.photo_step(1)
+            elif k == Qt.Key_Left:
+                self.photo_step(-1)
+            else:
+                self.photo_go(0 if k == Qt.Key_Home else -1)
+            return
         if k == Qt.Key_Space:
             self.toggle_play()
         elif k == Qt.Key_Right:
@@ -1606,6 +1927,8 @@ class MainWindow(QMainWindow):
     def _zoom_changed(self, z: float):
         self.zoom_val.setText(f"{z * 100:.0f} %")
         self.zoom_lbl.setText(f"Zoom {z * 100:.0f} %")
+        if self.state.is_image:
+            self.photo_zoom.setText(self._photo_scale_text())
 
     def _cursor_pos(self, pos):
         self.pix_lbl.setText(f"Píxel x={pos[0]}  y={pos[1]}" if pos else "")
@@ -1657,7 +1980,9 @@ class MainWindow(QMainWindow):
         from .dialogs.annotate_dialog import AnnotateDialog
         src, sha = self.state.path, self.state.sha256
         stem = Path(src).stem
-        out_dir = self.case.sub("anotaciones")
+        out_dir = ask_dir(self, self.case.sub("anotaciones"), "¿Dónde guardar la imagen anotada?")
+        if out_dir is None:
+            return
 
         def open_editor(base_png: str, label: str, details: dict, extra_outputs: list[str], command):
             dlg = AnnotateDialog(base_png, f"Anotar — {label}", self)
@@ -1713,7 +2038,10 @@ class MainWindow(QMainWindow):
         idx = self.state.index
         i = self.current_frame()
         t = idx.times[i]
-        out = ops.unique_path(self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{i:06d}{ext}")
+        out = ask_file(self, self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{i:06d}{ext}",
+                       "Guardar fotograma", [self.state.path])
+        if out is None:
+            return
         vs = media.main_video_stream(self.state.info or {}) or {}
         src, sha = self.state.path, self.state.sha256
 
@@ -1756,7 +2084,11 @@ class MainWindow(QMainWindow):
         ext = ops.IMAGE_FORMATS[fmt]
         idx = self.state.index
         stem = Path(self.state.path).stem
-        out_dir = self.case.sub("fotogramas") / f"{stem}_f{a:06d}-f{b:06d}"
+        base = ask_dir(self, self.case.sub("fotogramas"),
+                       f"¿Dónde guardar los {b - a + 1} fotogramas? (se creará una subcarpeta)")
+        if base is None:
+            return
+        out_dir = ops.unique_path(base / f"{stem}_f{a:06d}-f{b:06d}")
         out_dir.mkdir(parents=True, exist_ok=True)
         run_with_progress(self, f"Exportando {b - a + 1} fotogramas", ops.export_sequence, self.state.path, out_dir,
                           stem, ext, idx.times[a], idx.times[b], a, idx.duration_of(a),
@@ -1823,7 +2155,10 @@ class MainWindow(QMainWindow):
         width, ok = QInputDialog.getInt(self, "GIF animado", "Ancho máximo (px):", 640, 120, 1920, 40)
         if not ok:
             return
-        out = ops.unique_path(self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{r[0]:06d}-f{r[1]:06d}.gif")
+        out = ask_file(self, self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{r[0]:06d}-f{r[1]:06d}.gif",
+                       "Guardar GIF animado")
+        if out is None:
+            return
         vf = self.view_filter_chain()
         run_with_progress(self, "GIF animado", ops.make_gif, self.state.path, out, a, b, fps, width, vf,
                           on_done=lambda res: finish(self, self.case, self.state, "GIF animado", res,
@@ -1845,8 +2180,10 @@ class MainWindow(QMainWindow):
         preset, ok = QInputDialog.getItem(self, "Imágenes a vídeo", "Perfil:", presets, 0, False)
         if not ok:
             return
-        out = ops.unique_path(self.case.sub("recodificados") / (Path(files[0]).stem + "_secuencia"
-                                                                + ops.ENCODE_PRESETS[preset]["ext"]))
+        out = ask_file(self, self.case.sub("recodificados") / (Path(files[0]).stem + "_secuencia"
+                                                             + ops.ENCODE_PRESETS[preset]["ext"]), "Guardar vídeo")
+        if out is None:
+            return
 
         def done(res):
             from .hashing import sha256
@@ -1905,7 +2242,9 @@ class MainWindow(QMainWindow):
             k = idx.prev_key(a)
             segs.append((idx.times[k], idx.times[b] + idx.duration_of(b), k, b))
         ext = Path(self.state.path).suffix
-        out_dir = self.case.sub("cortes")
+        out_dir = ask_dir(self, self.case.sub("cortes"), "¿Dónde guardar los segmentos?")
+        if out_dir is None:
+            return
         run_with_progress(self, f"Exportando {len(segs)} segmentos", ops.cut_segments, self.state.path, segs,
                           out_dir, Path(self.state.path).stem, ext, mode.startswith("Todos"),
                           on_done=lambda r: finish(self, self.case, self.state, "Segmentos sin pérdida", r,
@@ -2029,7 +2368,10 @@ class MainWindow(QMainWindow):
         names = self._seg_times()
         ext = Path(self.state.path).suffix.lower()
         ext = ext if ext in (".mp4", ".mkv", ".mov", ".m4v") else ".mkv"
-        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_capitulos{ext}")
+        out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_capitulos{ext}",
+                       "Guardar copia con capítulos", [self.state.path])
+        if out is None:
+            return
         run_with_progress(self, "Añadiendo capítulos", ops.add_chapters, self.state.path, out, names,
                           duration=self._dur(),
                           on_done=lambda r: finish(self, self.case, self.state, "Copia con capítulos", r,
@@ -2060,7 +2402,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("No hay lista de reproducción (Archivo > Abrir varios…)", 4000)
             return
         self.pl_index = (self.pl_index + d) % len(pl)
-        self.open_file(pl[self.pl_index])
+        self.open_file(pl[self.pl_index], new_tab=False)
         self.statusBar().showMessage(f"Lista: {self.pl_index + 1} de {len(pl)}", 4000)
 
     def watch_folder(self):
@@ -2078,6 +2420,132 @@ class MainWindow(QMainWindow):
         initial = [self.state.path] if self.state.path and not self.state.is_image else []
         BatchEncodeDialog(self.case, initial, self).exec()
 
+    def batch_remux(self):
+        initial = [self.state.path] if self.state.path and not self.state.is_image else []
+        BatchRemuxDialog(self.case, initial, self).exec()
+
+    # ================================================================== modo foto / vídeo
+    def _apply_mode(self):
+        """La interfaz cambia según lo abierto: foto (sin línea de tiempo ni reproducción, con sus
+        herramientas) o vídeo."""
+        img = bool(self.state.path) and self.state.is_image
+        self.timeline.setVisible(not img)
+        self.transport.setVisible(not img)
+        self.photo_bar.setVisible(img)
+        for a in self._video_tb:
+            a.setVisible(not img)
+        for a in self._photo_tb:
+            a.setVisible(img)
+        for i in (2, 3):  # Tramo y Medir solo tienen sentido en vídeo
+            self.tabs.setTabVisible(i, not img)
+        if img and self.tabs.currentIndex() in (2, 3):
+            self.tabs.setCurrentIndex(1)
+        self.deint.setVisible(not img)
+        for wdg in (self.ana_title, self.verdict_lbl):
+            wdg.setVisible(not img)
+        if img:
+            self.ana_bar.hide()
+        self.edit_btn.setEnabled(not img)
+
+    def _photo_folder(self) -> list[str]:
+        if not self.state.path:
+            return []
+        folder = Path(self.state.path).parent
+        if getattr(self, "_photo_dir", None) != str(folder):
+            try:
+                files = [str(f) for f in folder.iterdir() if f.is_file() and media.is_image(str(f))
+                         and not f.name.startswith(".")]
+            except OSError:
+                files = []
+            files.sort(key=lambda f: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", Path(f).name)])
+            self._photo_dir, self._photo_files = str(folder), files
+        return self._photo_files
+
+    def photo_go(self, i: int):
+        files = self._photo_folder()
+        if files:
+            self.open_file(files[i], new_tab=False)
+
+    def photo_step(self, d: int):
+        files = self._photo_folder()
+        if not files:
+            return
+        try:
+            i = files.index(self.state.path)
+        except ValueError:
+            i = 0
+        j = i + d
+        if 0 <= j < len(files):
+            self.open_file(files[j], new_tab=False)
+        else:
+            self.statusBar().showMessage("No hay más fotos en esta carpeta", 2500)
+
+    def _photo_bar_update(self):
+        if not self.state.is_image:
+            return
+        files = self._photo_folder()
+        try:
+            self.photo_pos.setText(f"Foto {files.index(self.state.path) + 1} de {len(files)}")
+        except ValueError:
+            self.photo_pos.setText("Foto")
+        vs = self.view._video_size()
+        if vs:
+            self.photo_size.setText(f"{vs[0]} × {vs[1]} px · {vs[0] * vs[1] / 1e6:.1f} MP")
+        self.photo_zoom.setText(self._photo_scale_text())
+
+    def _fit_scale(self) -> float | None:
+        """Píxeles de pantalla por píxel de la foto cuando se ve ajustada a la ventana."""
+        vs = self.view._video_size()
+        if not vs:
+            return None
+        w, h = vs
+        if self.rot.currentData() in (90, 270):
+            w, h = h, w
+        W, H = self.view.width(), self.view.height()
+        if not W or not H:
+            return None
+        fit = min(W / w, H / h)
+        return fit * self.view.devicePixelRatioF()
+
+    def _photo_scale_text(self) -> str:
+        f = self._fit_scale()
+        if not f:
+            return "—"
+        pct = f * self.view.zoom_factor() * 100
+        return ("Ajustada · " if self.view.zoom_factor() == 1 else "") + f"{pct:.0f} %"
+
+    def photo_actual_size(self):
+        import math
+        f = self._fit_scale()
+        if f:
+            from PySide6.QtCore import QPointF
+            self.view.set_zoom(max(0.0, math.log2(1 / f)), QPointF(self.view.width() / 2, self.view.height() / 2))
+
+    def photo_rotate(self, deg: int):
+        i = (self.rot.currentIndex() + (1 if deg > 0 else -1)) % self.rot.count()
+        self.rot.setCurrentIndex(i)
+        QTimer.singleShot(50, self._photo_bar_update)
+
+    def _show_gps(self):
+        g = self.state.gps
+        if not g:
+            self.gps_lbl.hide()
+            return
+        self.gps_lbl.setText(f"📍 <b>{geo.decimal(g)}</b><br><span style='font-size:90%'>{geo.dms_text(g)}</span>"
+                             + (f"<br>Altitud {g['alt']:.0f} m" if g.get("alt") is not None else "")
+                             + (f" · Dirección {g['direction']:.0f}° ({geo.compass(g['direction'])})"
+                                if g.get("direction") is not None else "")
+                             + f"<br><a href='{geo.osm_url(g)}'>Ver en OpenStreetMap</a> · "
+                               f"<a href='{geo.google_url(g)}'>Google Maps</a>")
+        self.gps_lbl.show()
+
+    def open_map(self):
+        g = self.state.gps
+        if not g:
+            QMessageBox.information(self, "Ubicación", "Este archivo no tiene datos de ubicación (GPS).")
+            return
+        QDesktopServices.openUrl(QUrl(geo.osm_url(g)))
+
     def rotate(self):
         if self._need_video():
             RotateDialog(self.state, self.case, self).exec()
@@ -2089,7 +2557,10 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
-        run_with_progress(self, "Extrayendo audio", ops.extract_audio, self.state.path, self.case.sub("audio"),
+        out_dir = ask_dir(self, self.case.sub("audio"), "¿Dónde guardar el audio?")
+        if out_dir is None:
+            return
+        run_with_progress(self, "Extrayendo audio", ops.extract_audio, self.state.path, out_dir,
                           Path(self.state.path).stem, ops.AUDIO_FORMATS[mode], duration=dur,
                           on_done=lambda r: finish(self, self.case, self.state, "Extracción de audio", r))
 
@@ -2102,8 +2573,11 @@ class MainWindow(QMainWindow):
 
     def extract_all(self):
         if self._need_video():
+            out_dir = ask_dir(self, self.case.sub("pistas"), "¿Dónde guardar las pistas?")
+            if out_dir is None:
+                return
             run_with_progress(self, "Extrayendo pistas", ops.extract_all_streams, self.state.path,
-                              self.case.sub("pistas"), Path(self.state.path).stem,
+                              out_dir, Path(self.state.path).stem,
                               on_done=lambda r: finish(self, self.case, self.state, "Extracción de todas las pistas", r))
 
     def toggle_wave(self, on: bool):
@@ -2147,7 +2621,10 @@ class MainWindow(QMainWindow):
         if not ok:
             return
         ext = Path(self.state.path).suffix if Path(self.state.path).suffix.lower() in (".mp4", ".mkv", ".mov") else ".mkv"
-        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_desfase{v:+.0f}ms{ext}")
+        out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_desfase{v:+.0f}ms{ext}",
+                       "Guardar copia con desfase", [self.state.path])
+        if out is None:
+            return
         run_with_progress(self, "Aplicando desfase", ops.apply_av_offset, self.state.path, out, v / 1000.0,
                           duration=self._dur(),
                           on_done=lambda r: finish(self, self.case, self.state, "Copia con desfase de audio", r,
@@ -2172,7 +2649,10 @@ class MainWindow(QMainWindow):
             return
         m = "replace" if mode.startswith("Sustituir") else "add"
         ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
-        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_audio_{m}{ext}")
+        out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_audio_{m}{ext}",
+                       "Guardar vídeo con el audio nuevo", [self.state.path, f])
+        if out is None:
+            return
         from .hashing import sha256
         details = {"audio": f, "audio_sha256": sha256(f), "modo": m, "desfase_ms": off}
         run_with_progress(self, "Audio", ops.replace_audio, self.state.path, f, out, m, off / 1000.0,
@@ -2187,7 +2667,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Normalizar", "Este archivo no tiene audio.")
             return
         ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
-        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_normalizado{ext}")
+        out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_normalizado{ext}",
+                       "Guardar copia normalizada", [self.state.path])
+        if out is None:
+            return
         run_with_progress(self, "Normalizando sonoridad", ops.normalize_audio, self.state.path, out,
                           duration=self._dur(),
                           on_done=lambda r: finish(self, self.case, self.state, "Normalización de sonoridad", r,
@@ -2241,8 +2724,11 @@ class MainWindow(QMainWindow):
 
     def extract_subs(self):
         if self._need_video():
+            out_dir = ask_dir(self, self.case.sub("subtitulos"), "¿Dónde guardar los subtítulos?")
+            if out_dir is None:
+                return
             run_with_progress(self, "Extrayendo subtítulos", ops.extract_subtitles, self.state.path,
-                              self.case.sub("subtitulos"), Path(self.state.path).stem,
+                              out_dir, Path(self.state.path).stem,
                               on_done=lambda r: finish(self, self.case, self.state, "Extracción de subtítulos", r))
 
     def _fill_sub_menu(self):

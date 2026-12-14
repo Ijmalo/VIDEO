@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.7.3 (prototipo)
+VISOR PERICIAL 0.8 (prototipo)
 ==============================
 
 Windows
@@ -69,8 +69,27 @@ Uso básico
 - ARCHIVO > Abrir varios como lista de reproducción (Ctrl+Mayús+← / → para cambiar de archivo).
 - CASO > Carpeta vigilada: procesa automáticamente cada vídeo nuevo que se copie en una carpeta.
 - AYUDA: al dejar el ratón sobre un dato o un control aparece qué significa. F1 abre el glosario.
-- Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
-  registro_custodia.jsonl.
+- PESTAÑAS: cada archivo que abre (o que arrastra, puede soltar varios a la vez) se abre en su
+  pestaña. Al volver a una pestaña se recupera todo: huella, análisis, tramos, medidas, zoom y
+  posición. Ctrl+W cierra la pestaña; Ctrl+Tab pasa a la siguiente.
+- MODO FOTO: al abrir una foto la interfaz cambia: sin línea de tiempo ni reproducción, con su
+  barra (foto anterior / siguiente de la carpeta con ← y →, ajustar, píxeles reales 1:1, girar la
+  vista, lupa, convertir y anotar) y el menú «Foto». Abre JPG, PNG, HEIC/HEIF, AVIF, WebP, JPEG XL,
+  TIFF, GIF, BMP, JPEG 2000, PSD, TGA, QOI, EXR, HDR, DDS, ICO, PCX, PBM/PGM/PPM, SVG y los RAW de
+  cámara. Las fotos se muestran ya giradas según su orientación EXIF.
+- FICHA DE FOTOS: distingue foto de vídeo. En fotos muestra formato real (y avisa si la extensión no
+  coincide), resolución y megapíxeles, fechas de captura, digitalización y modificación, cámara,
+  número de serie, objetivo, exposición, apertura, ISO, focal, flash, perfil de color, miniatura
+  incrustada, indicios a tener en cuenta (programa de edición, fechas distintas, sin EXIF de cámara)
+  y todos los metadatos EXIF / XMP / IPTC.
+- UBICACIÓN: si la foto o el vídeo tiene GPS se muestran las coordenadas en grados decimales y en
+  grados, minutos y segundos, la altitud, la dirección de la cámara, la velocidad y la precisión,
+  con enlaces a OpenStreetMap y Google Maps (panel Archivo, ficha técnica y menú Foto).
+- EN LOTE: convertir fotos, cambiar el contenedor de varios vídeos sin recodificar (con opción de
+  reparar marcas de tiempo), recodificar varios vídeos, unir vídeos y crear vídeo con imágenes.
+- GUARDAR: cada vez que exporta algo se pregunta dónde guardarlo. Se propone la carpeta del caso
+  (menú Caso), donde también está el registro de custodia registro_custodia.jsonl. Nunca se
+  permite escribir encima del original.
 
 Componentes de terceros: libmpv (GPL/LGPL), FFmpeg (GPL), exiftool (Artistic/GPL),
 Qt / PySide6 (LGPL), Pillow, pillow-heif / libheif (LGPL).

@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout, QWidget)
 
 from .. import jobs, media, operations as ops, report
+from .save import ask_dir, ask_file
 from ..media import human_time
 
 
@@ -143,8 +144,11 @@ class CutDialog(QDialog):
         start = idx.times[start_f]
         end = idx.times[self.out_f] + idx.duration_of(self.out_f)
         ext = self.container.currentData()
-        out = ops.unique_path(self.case.sub("cortes") /
-                              f"{Path(self.state.path).stem}_tramo_f{start_f:06d}-f{self.out_f:06d}{ext}")
+        out = ask_file(self, self.case.sub("cortes") /
+                       f"{Path(self.state.path).stem}_tramo_f{start_f:06d}-f{self.out_f:06d}{ext}",
+                       "Guardar recorte", [self.state.path])
+        if out is None:
+            return
         try:
             streams = self.tracks.selected()
         except ValueError as e:
@@ -165,8 +169,11 @@ class CutDialog(QDialog):
         ext = self.container.currentData()
         if ext in (".avi", ".webm"):
             ext = ".mkv"
-        out = ops.unique_path(self.case.sub("cortes") /
-                              f"{Path(self.state.path).stem}_tramo_f{a:06d}-f{b:06d}_inteligente{ext}")
+        out = ask_file(self, self.case.sub("cortes") /
+                       f"{Path(self.state.path).stem}_tramo_f{a:06d}-f{b:06d}_inteligente{ext}",
+                       "Guardar corte inteligente", [self.state.path])
+        if out is None:
+            return
         t_end = idx.times[b] + idx.duration_of(b)
         details = {"fotograma_inicio": a, "fotograma_fin": b, "fotograma_clave_siguiente": k,
                    "recodificados": max(0, min(k, b + 1) - a), "corte_inteligente": True}
@@ -220,7 +227,10 @@ class RemuxDialog(QDialog):
 
     def go(self):
         ext = self.container.currentData()
-        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_remux{ext}")
+        out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_remux{ext}",
+                       "Guardar copia en otro formato", [self.state.path])
+        if out is None:
+            return
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         fps = self.fps.value() if self.raw else None
         try:
@@ -288,7 +298,10 @@ class EncodeDialog(QDialog):
         start, end = (self.rng if use_rng else (None, None))
         eq = ops.eq_filter(*self.view_eq) if self.apply_eq.isChecked() else None
         tag = preset.split(" ")[0].replace(".", "").replace("/", "").lower()
-        out = ops.unique_path(self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{p['ext']}")
+        out = ask_file(self, self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{p['ext']}",
+                       "Guardar vídeo recodificado", [self.state.path])
+        if out is None:
+            return
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         details = {"perfil": preset, "tramo": [start, end] if use_rng else None, "escala": self.scale.currentText(),
                    "desentrelazado": self.deint.isChecked(), "filtro_imagen": eq, "audio": self.audio.currentData()}
@@ -372,7 +385,9 @@ class PhotoDialog(QDialog):
             return
         ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
         q, keep = self.quality.value(), self.exif.isChecked()
-        out_dir = self.case.sub("fotos")
+        out_dir = ask_dir(self, self.case.sub("fotos"), "¿Dónde guardar las fotos convertidas?")
+        if out_dir is None:
+            return
         self.accept()
         parent, case = self.parent(), self.case
 

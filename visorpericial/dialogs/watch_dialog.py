@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QFormLayout, QHB
                                QPushButton, QVBoxLayout)
 
 from .. import jobs, operations as ops
+from .save import ask_dir
 from ..hashing import file_hashes
 
 REMUX = "Solo cambiar a MP4 sin recodificar"
@@ -22,6 +23,7 @@ class WatchDialog(QDialog):
         self.setWindowTitle("Carpeta vigilada")
         self.resize(620, 440)
         self.folder: Path | None = None
+        self.out_dir: Path | None = None
         self.seen: dict[str, int] = {}     # ruta -> tamaño visto en la última comprobación
         self.done: set[str] = set()
         self.busy = False
@@ -76,6 +78,11 @@ class WatchDialog(QDialog):
                 return
             self.toggle.setChecked(True)
             return
+        if on and not self.out_dir:
+            self.out_dir = ask_dir(self, self.case.root, "¿Dónde guardar lo que se procese?")
+            if not self.out_dir:
+                self.toggle.setChecked(False)
+                return
         self.toggle.setText("Detener" if on else "Empezar a vigilar")
         if on:
             self.timer.start()
@@ -109,10 +116,10 @@ class WatchDialog(QDialog):
         stem = Path(src).stem
         if act in (REMUX, REMUX_MKV):
             ext = ".mp4" if act == REMUX else ".mkv"
-            out = ops.unique_path(self.case.sub("conversiones") / f"{stem}_remux{ext}")
+            out = ops.unique_path(self.out_dir / f"{stem}_remux{ext}")
             fn, args, kw = ops.remux, (src, out), {}
         else:
-            out = ops.unique_path(self.case.sub("recodificados") /
+            out = ops.unique_path(self.out_dir /
                                   f"{stem}_{act.split(' ')[0].replace('.', '').lower()}{ops.ENCODE_PRESETS[act]['ext']}")
             fn, args, kw = ops.encode, (src, out, act), {}
 

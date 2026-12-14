@@ -28,6 +28,7 @@ class MediaState(QObject):
         self.exif: dict | None = None  # exiftool (grupo:etiqueta -> valor)
         self.exif_basic: dict | None = None  # Pillow
         self.opened_at: str | None = None
+        self.gps: dict | None = None  # ubicación (geo.locate)
 
     @property
     def sha256(self) -> str | None:

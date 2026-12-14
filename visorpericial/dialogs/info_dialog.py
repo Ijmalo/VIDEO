@@ -10,7 +10,20 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, 
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
-from .. import media, report
+from .. import geo, media, report
+
+def fmt_date(v) -> str:
+    """«2024:05:03 17:21:09+02:00» o «2024-05-03T15:21:09.000000Z» → «03/05/2024 17:21:09 (UTC+02:00)»."""
+    import re
+    m = re.match(r"^(\d{4})[:-](\d{2})[:-](\d{2})[ T](\d{2}:\d{2}:\d{2})(\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})?", str(v).strip())
+    if not m:
+        return str(v)
+    y, mo, d, hms, frac, tz = m.groups()
+    out = f"{d}/{mo}/{y} {hms}{frac[:4] if frac and frac.strip('.0') else ''}"
+    if tz:
+        out += " (UTC)" if tz == "Z" else f" (UTC{tz if ':' in tz else tz[:3] + ':' + tz[3:]})"
+    return out
+
 
 LEVEL_COLORS = {"ok": "#1f9d55", "aviso": "#d98e04", "alerta": "#d64545"}
 
@@ -110,11 +123,14 @@ class InfoDialog(QDialog):
         b_csv.clicked.connect(self.export_csv)
         b_fr = QPushButton("Exportar tabla de fotogramas (CSV)…")
         b_fr.clicked.connect(self.export_frames_csv)
+        self.b_frames = b_fr
+        self.b_map = QPushButton("Ver ubicación en el mapa")
+        self.b_map.clicked.connect(self.open_map)
         b_copy = QPushButton("Copiar SHA-256")
         b_copy.clicked.connect(lambda: QApplication.clipboard().setText(self.state.sha256 or ""))
         b_close = QPushButton("Cerrar")
         b_close.clicked.connect(self.close)
-        for b in (b_pdf, b_csv, b_fr, b_copy):
+        for b in (b_pdf, b_csv, b_fr, self.b_map, b_copy):
             btns.addWidget(b)
         btns.addStretch(1)
         btns.addWidget(b_close)
@@ -125,6 +141,148 @@ class InfoDialog(QDialog):
         self.refresh()
 
     # ------------------------------------------------------------------ datos
+    def _ex(self, *names):
+        """Valor de una etiqueta EXIF/XMP/IPTC (exiftool) sin importar el grupo, en orden de preferencia.
+        Un nombre puede llevar grupo («ExifIFD:DateTimeOriginal») para exigirlo."""
+        ex = self.state.exif or {}
+        basic = self.state.exif_basic or {}
+        for n in names:
+            grp, _, tag = n.rpartition(":")
+            for k, v in ex.items():
+                kg, _, kt = k.rpartition(":")
+                if kt == tag and (not grp or kg == grp) and v not in (None, "", "Unknown") \
+                        and not str(v).startswith("0000:00:00"):
+                    return v
+            if tag in basic and basic[tag] not in (None, ""):
+                return basic[tag]
+        return None
+
+    def _fs_dates(self, sec: str) -> list[tuple]:
+        import datetime as _dt
+        import os
+        rows = []
+        try:
+            stt = os.stat(self.state.path)
+            birth = getattr(stt, "st_birthtime", None) or (stt.st_ctime if os.name == "nt" else None)
+            fmt_d = lambda t: _dt.datetime.fromtimestamp(t).astimezone().strftime("%d/%m/%Y %H:%M:%S %z")  # noqa: E731
+            if birth:
+                rows.append((sec, "Fecha de creación (sistema de archivos)", fmt_d(birth)))
+            rows.append((sec, "Fecha de modificación (sistema de archivos)", fmt_d(stt.st_mtime)))
+        except OSError:
+            pass
+        return rows
+
+    def photo_rows(self) -> list[tuple]:
+        """Ficha de una fotografía: lo esencial primero, luego cámara, captura, imagen y ubicación."""
+        s = self.state
+        x = self._ex
+        sec = "Datos principales"
+        size = Path(s.path).stat().st_size
+        rows = [(sec, "Nombre del archivo", Path(s.path).name), (sec, "Ruta", str(Path(s.path).parent)),
+                (sec, "Tamaño", f"{media.human_size(size)} ({int(size):,} bytes)".replace(",", ".")),
+                (sec, "Tipo de archivo", "Fotografía / imagen fija")]
+        ftype = x("File:FileType", "Formato")
+        mime = x("File:MIMEType")
+        ext = Path(s.path).suffix.lower().lstrip(".")
+        fmt = f"{ftype or ext.upper()}" + (f" ({mime})" if mime else "")
+        if ftype and ext and str(x("File:FileTypeExtension") or ext).lower() not in (ext, "jpeg" if ext == "jpg" else ext):
+            fmt += f" · ¡la extensión .{ext} no coincide con el contenido!"
+        rows.append((sec, "Formato", fmt))
+        w, h = x("File:ImageWidth", "ImageWidth", "ExifImageWidth"), x("File:ImageHeight", "ImageHeight",
+                                                                         "ExifImageHeight")
+        if not (w and h):
+            vs = media.main_video_stream(s.info or {}) or {}
+            w, h = vs.get("width"), vs.get("height")
+        if not (w and h) and x("Tamaño"):
+            rows.append((sec, "Resolución", x("Tamaño")))
+        elif w and h:
+            try:
+                rows.append((sec, "Resolución", f"{int(w)} × {int(h)} px · {int(w) * int(h) / 1e6:.1f} megapíxeles"))
+            except (TypeError, ValueError):
+                rows.append((sec, "Resolución", f"{w} × {h} px"))
+        cap = x("Composite:SubSecDateTimeOriginal", "DateTimeOriginal")
+        off = x("OffsetTimeOriginal")
+        rows.append((sec, "Fecha de captura (EXIF)",
+                     fmt_date(f"{cap}{str(off) if off and str(off) not in str(cap) else ''}") if cap
+                     else "No consta en el archivo"))
+        dig = x("CreateDate", "DateTimeDigitized", "XMP-xmp:CreateDate")
+        if dig and str(dig)[:19] != str(cap)[:19]:
+            rows.append((sec, "Fecha de digitalización", fmt_date(dig)))
+        mod = x("IFD0:ModifyDate", "ModifyDate", "XMP-xmp:ModifyDate", "DateTime")
+        if mod:
+            rows.append((sec, "Fecha de modificación (metadatos)", fmt_date(mod)))
+        rows += self._fs_dates(sec)
+        g = s.gps
+        rows.append((sec, "Ubicación", f"{geo.decimal(g)}  ({geo.dms_text(g)})" if g else "No consta en el archivo"))
+        rows.append((sec, "SHA-256", s.hashes["sha256"] if s.hashes else "calculando…"))
+        if s.hashes:
+            rows.append(("Huella", "MD5", s.hashes["md5"]))
+
+        sec = "Cámara"
+        for label, names in (("Marca", ("Make",)), ("Modelo", ("Model",)),
+                             ("Número de serie", ("SerialNumber", "InternalSerialNumber", "BodySerialNumber")),
+                             ("Objetivo", ("LensModel", "LensID", "Lens", "LensInfo")),
+                             ("Fabricante del objetivo", ("LensMake",)), ("Nº de serie del objetivo", ("LensSerialNumber",)),
+                             ("Programa / software", ("Software", "CreatorTool", "ProcessingSoftware")),
+                             ("Autor", ("Artist", "Creator", "By-line", "OwnerName")),
+                             ("Derechos", ("Copyright", "Rights", "CopyrightNotice"))):
+            v = x(*names)
+            if v:
+                rows.append((sec, label, v))
+
+        sec = "Captura"
+        for label, names in (("Exposición", ("ExposureTime", "ShutterSpeed")), ("Apertura", ("FNumber", "Aperture")),
+                             ("ISO", ("ISO", "ISOSpeedRatings", "PhotographicSensitivity")),
+                             ("Distancia focal", ("FocalLength",)),
+                             ("Distancia focal equivalente (35 mm)", ("FocalLengthIn35mmFormat", "FocalLength35efl")),
+                             ("Programa de exposición", ("ExposureProgram",)), ("Modo de exposición", ("ExposureMode",)),
+                             ("Compensación de exposición", ("ExposureCompensation",)),
+                             ("Medición", ("MeteringMode",)), ("Flash", ("Flash",)),
+                             ("Balance de blancos", ("WhiteBalance",)), ("Zoom digital", ("DigitalZoomRatio",)),
+                             ("Distancia al sujeto", ("SubjectDistance", "FocusDistance")),
+                             ("Tipo de escena", ("SceneCaptureType",)), ("Orientación", ("Orientation",))):
+            v = x(*names)
+            if v:
+                if label == "Apertura":
+                    v = f"f/{v}"
+                elif label == "Exposición" and "s" not in str(v):
+                    v = f"{v} s"
+                rows.append((sec, label, v))
+
+        sec = "Imagen"
+        for label, names in (("Espacio de color", ("ColorSpace", "ColorSpaceData")),
+                             ("Perfil de color (ICC)", ("ProfileDescription",)),
+                             ("Bits por muestra", ("BitsPerSample",)), ("Componentes de color", ("ColorComponents",)),
+                             ("Modo de color", ("Modo de color",)),
+                             ("Compresión", ("Compression", "EncodingProcess")),
+                             ("Submuestreo de color", ("YCbCrSubSampling",)),
+                             ("Resolución de impresión", ("XResolution",)),
+                             ("Miniatura incrustada", ("ThumbnailLength", "ThumbnailImage")),
+                             ("Fotos en el archivo", ("NumberOfImages",))):
+            v = x(*names)
+            if v:
+                if label == "Resolución de impresión":
+                    v = f"{v} ppp ({x('ResolutionUnit') or '—'})"
+                elif label == "Miniatura incrustada":
+                    v = "Sí (puede conservar la imagen anterior a una edición)"
+                rows.append((sec, label, v))
+        # Indicios para el perito (no son prueba de manipulación por sí solos)
+        hints = []
+        soft = str(x("Software", "CreatorTool") or "")
+        if any(k in soft.lower() for k in ("photoshop", "lightroom", "gimp", "snapseed", "picsart", "affinity",
+                                           "pixelmator", "capture one", "facetune")):
+            hints.append(f"Pasó por un programa de edición ({soft})")
+        if cap and mod and str(mod)[:19] != str(cap)[:19]:
+            hints.append("La fecha de modificación de los metadatos es distinta de la de captura")
+        if not s.exif or not any(k.startswith(("ExifIFD:", "IFD0:")) for k in (s.exif or {})):
+            hints.append("No tiene EXIF de cámara (puede ser una captura de pantalla, una descarga o haberse "
+                         "limpiado los metadatos)")
+        if hints:
+            for hnt in hints:
+                rows.append(("A tener en cuenta", "Indicio", hnt))
+        rows += geo.rows(s.gps)
+        return rows
+
     def key_rows(self) -> list[tuple]:
         """Lo más importante, siempre primero y en este orden."""
         import datetime as _dt
@@ -177,7 +335,7 @@ class InfoDialog(QDialog):
                                                                           "CreationDate", "MediaCreateDate")
                           and v and not str(v).startswith("0000")), None)
         created = tags.get("creation_time") or tags.get("com.apple.quicktime.creationdate") or exif_date
-        rows.append((sec, "Fecha de creación (metadatos)", str(created) if created else "No consta en el archivo"))
+        rows.append((sec, "Fecha de creación (metadatos)", fmt_date(created) if created else "No consta en el archivo"))
         try:
             stt = os.stat(s.path)
             birth = getattr(stt, "st_birthtime", None) or (stt.st_ctime if os.name == "nt" else None)
@@ -196,12 +354,16 @@ class InfoDialog(QDialog):
 
     def summary_rows(self) -> list[tuple]:
         s = self.state
+        if s.is_image:
+            return self.photo_rows()
         rows = self.key_rows()
         if s.hashes:
             rows.append(("Huella", "MD5", s.hashes["md5"]))
         if s.info:
             rows += [r for r in media.summary(s.info)
                      if not (r[0] == "Archivo" and r[1] in ("Formato", "Tamaño", "Duración"))]
+        if s.gps or s.exif:
+            rows += geo.rows(s.gps)
         return rows
 
     def analysis_rows(self) -> list[tuple]:
@@ -275,9 +437,20 @@ class InfoDialog(QDialog):
             return
         self.header.setText(f"<b>{Path(s.path).name}</b><br><span style='color:#888'>SHA-256: "
                             f"{s.sha256 or 'calculando…'}</span>")
+        self.tabs.setTabVisible(1, not s.is_image)
+        self.tabs.setTabVisible(3, not s.is_image)
+        self.tabs.setTabText(2, "EXIF / XMP / IPTC" if s.is_image else "EXIF / metadatos")
+        self.b_frames.setVisible(not s.is_image)
+        self.b_map.setVisible(bool(s.gps))
         if s.is_image:
-            self.verdict.setText("Imagen fija: consulte la pestaña EXIF / metadatos.")
-            self.verdict.setStyleSheet("padding:8px;border-radius:6px;background:#3b4252;color:white")
+            cam = " ".join(str(v) for v in (self._ex("Make"), self._ex("Model")) if v)
+            cap = self._ex("DateTimeOriginal")
+            parts = ["FOTOGRAFÍA", cam or "cámara no indicada en el archivo"]
+            if cap:
+                parts.append(f"tomada el {fmt_date(cap)}")
+            parts.append("con ubicación GPS" if s.gps else "sin ubicación GPS")
+            self.verdict.setText(" · ".join(parts))
+            self.verdict.setStyleSheet("padding:8px;border-radius:6px;background:#2f6fde;color:white")
             self.progress.hide()
         elif s.analysis:
             level, text = s.analysis.verdict()
@@ -304,6 +477,12 @@ class InfoDialog(QDialog):
         self._filter_meta(self.filter.text())
         self.raw.setPlainText(json.dumps(s.info or {}, indent=2, ensure_ascii=False))
 
+    def open_map(self):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        if self.state.gps:
+            QDesktopServices.openUrl(QUrl(geo.osm_url(self.state.gps)))
+
     def _filter_meta(self, text: str):
         text = text.lower().strip()
         rows = [r for r in getattr(self, "_meta", []) if not text or text in " ".join(map(str, r)).lower()]
@@ -321,11 +500,14 @@ class InfoDialog(QDialog):
             return
         s = self.state
         body = []
-        if s.analysis:
+        if s.analysis and not s.is_image:
             level, text = s.analysis.verdict()
             body.append(f"<table width='100%' cellpadding='8'><tr><td bgcolor='{LEVEL_COLORS[level]}' "
                         f"style='color:white;font-size:11pt'><b>{report._esc(text)}</b></td></tr></table>")
-        body.append("<h2>Características del archivo</h2>")
+        elif s.is_image:
+            body.append(f"<table width='100%' cellpadding='8'><tr><td bgcolor='#2f6fde' "
+                        f"style='color:white;font-size:11pt'><b>{report._esc(self.verdict.text())}</b></td></tr></table>")
+        body.append("<h2>Características de la fotografía</h2>" if s.is_image else "<h2>Características del archivo</h2>")
         # Una tabla de dos columnas por sección, más fácil de leer que repetir la sección en cada fila.
         sections: dict[str, list] = {}
         for sec, field, value in self.summary_rows():
@@ -338,7 +520,7 @@ class InfoDialog(QDialog):
             body.append(report.html_table(self.analysis_rows(), ["Medida", "Valor"]))
         meta = self.meta_rows()
         if meta:
-            body.append("<h2>Metadatos (EXIF/XMP/QuickTime)</h2>")
+            body.append("<h2>Metadatos (EXIF/XMP/IPTC)</h2>" if s.is_image else "<h2>Metadatos (EXIF/XMP/QuickTime)</h2>")
             body.append(report.html_table(meta, ["Grupo", "Etiqueta", "Valor"]))
         report.write_pdf("\n".join(body), dest, f"Ficha técnica: {Path(s.path).name}")
         self._logged("Ficha técnica exportada (PDF)", dest)

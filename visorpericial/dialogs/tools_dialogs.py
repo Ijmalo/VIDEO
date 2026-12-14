@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout)
 
 from .. import media, operations as ops
+from .save import ask_dir, ask_file
 from ..hashing import sha256
 from .ops_dialogs import finish, run_with_progress
 
@@ -103,7 +104,10 @@ class JoinDialog(_Base):
                     return
                 lossless = False
         ext = Path(files[0]).suffix if lossless else ".mp4"
-        out = ops.unique_path(self.case.sub("unidos") / f"{Path(files[0]).stem}_unido_{len(files)}{ext}")
+        out = ask_file(self, self.case.sub("unidos") / f"{Path(files[0]).stem}_unido_{len(files)}{ext}",
+                       "Guardar vídeo unido", files)
+        if out is None:
+            return
         dur = sum(media.fnum(media.probe(f).get("format", {}).get("duration"), 0.0) or 0.0 for f in files)
         fn = ops.concat_lossless if lossless else ops.concat_reencode
         parent, case = self.parent(), self.case
@@ -138,7 +142,10 @@ class RotateDialog(_Base):
         deg = ops.ROTATIONS[self.rot.currentText()]
         ext = Path(self.state.path).suffix.lower()
         ext = ext if ext in (".mp4", ".mov", ".m4v") else ".mp4"
-        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_girado{ext}")
+        out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_girado{ext}",
+                       "Guardar vídeo girado", [self.state.path])
+        if out is None:
+            return
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         self.accept()
         run_with_progress(self.parent(), "Girando", ops.rotate_lossless, self.state.path, out, deg, duration=dur,
@@ -150,7 +157,7 @@ class BatchEncodeDialog(_Base):
     def __init__(self, case, initial: list[str] | None = None, parent=None):
         super().__init__(parent)
         self.case = case
-        self.setWindowTitle("Recodificar varios archivos")
+        self.setWindowTitle("Recodificar varios vídeos")
         self.resize(640, 480)
         ops.register_hw_presets()
         lay = QVBoxLayout(self)
@@ -175,7 +182,9 @@ class BatchEncodeDialog(_Base):
             return
         preset, scale, deint = self.preset.currentText(), self.scale.currentText(), self.deint.isChecked()
         ext = ops.ENCODE_PRESETS[preset]["ext"]
-        out_dir = self.case.sub("recodificados")
+        out_dir = ask_dir(self, self.case.sub("recodificados"), "¿Dónde guardar los vídeos recodificados?")
+        if out_dir is None:
+            return
         parent, case = self.parent(), self.case
         self.accept()
 
@@ -208,6 +217,77 @@ class BatchEncodeDialog(_Base):
                   level="warn" if errors else "ok", folder=str(out_dir), timeout_ms=0 if errors else 9000)
 
         run_with_progress(parent, f"Recodificando {len(files)} archivos", work, on_done=on_done)
+
+
+class BatchRemuxDialog(_Base):
+    """Cambiar el contenedor de muchos vídeos a la vez, copiando los flujos sin recodificar."""
+
+    def __init__(self, case, initial: list[str] | None = None, parent=None):
+        super().__init__(parent)
+        self.case = case
+        self.setWindowTitle("Cambiar el contenedor de varios vídeos")
+        self.resize(640, 480)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Vídeos (se procesan uno detrás de otro). La imagen y el sonido se copian tal cual: "
+                             "no se pierde calidad y es muy rápido."))
+        self.files = FileListWidget(initial)
+        lay.addLayout(self.files, 1)
+        form = QFormLayout()
+        self.container = QComboBox()
+        for k, v in ops.CONTAINERS.items():
+            self.container.addItem(k, v)
+        form.addRow("Nuevo formato:", self.container)
+        self.fix = QCheckBox("Reparar marcas de tiempo (vídeos de DVR o dañados)")
+        form.addRow(self.fix)
+        lay.addLayout(form)
+        self._buttons(lay, "Convertir")
+
+    def go(self):
+        files = self.files.files()
+        if not files:
+            return
+        ext, fix = self.container.currentData(), self.fix.isChecked()
+        out_dir = ask_dir(self, self.case.sub("conversiones"), "¿Dónde guardar los vídeos convertidos?")
+        if out_dir is None:
+            return
+        parent, case = self.parent(), self.case
+        self.accept()
+
+        def work(progress=None, cancelled=None):
+            done, errors = [], []
+            for i, f in enumerate(files):
+                if cancelled and cancelled():
+                    break
+                try:
+                    out = ops.unique_path(out_dir / f"{Path(f).stem}{ext}")
+                    if out.resolve() == Path(f).resolve():
+                        out = ops.unique_path(out_dir / f"{Path(f).stem}_remux{ext}")
+                    info = media.probe(f)
+                    dur = media.fnum(info.get("format", {}).get("duration"))
+                    raw = info.get("format", {}).get("format_name", "") in media.RAW_STREAM_FORMATS
+                    vs = media.main_video_stream(info) or {}
+                    fps = (media.parse_rate(vs.get("r_frame_rate")) or 25.0) if raw else None
+
+                    def sub(v, i=i):
+                        if progress:
+                            progress((i + v) / len(files))
+                    r = ops.remux(f, out, input_fps=fps, duration=dur, progress=sub, cancelled=cancelled,
+                                  fix_timestamps=fix)
+                    done.append((f, r))
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{Path(f).name}: {str(e).splitlines()[-1] if str(e) else e}")
+            return done, errors
+
+        def on_done(res):
+            done, errors = res
+            for f, r in done:
+                _log_many(case, "Cambio de contenedor por lotes (derivado)", r, [f],
+                          {"formato": ext, "reparar_marcas": fix})
+            from ..ui.feedback import toast
+            toast(parent, f"{len(done)} de {len(files)} vídeos convertidos", "; ".join(errors[:3]),
+                  level="warn" if errors else "ok", folder=str(out_dir), timeout_ms=0 if errors else 9000)
+
+        run_with_progress(parent, f"Convirtiendo {len(files)} vídeos", work, on_done=on_done)
 
 
 class ExportFrameDialog(QDialog):

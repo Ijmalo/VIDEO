@@ -625,15 +625,65 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
 
 
 def image_to_temp_png(src: str, tmp_dir: Path) -> Path:
-    """Para ver formatos que mpv no abre (HEIC/AVIF) se crea una copia temporal PNG
-    fuera de la carpeta del original."""
-    img = open_image(src)
+    """Para ver formatos que mpv no abre (HEIC, AVIF, RAW, PSD, SVG…) se crea una copia temporal
+    PNG fuera de la carpeta del original, girada según la orientación EXIF. Se prueba Pillow,
+    luego FFmpeg y por último Qt (SVG)."""
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    out = tmp_dir / (Path(src).stem + "_vista.png")
-    if img.mode not in ("RGB", "RGBA", "L"):
-        img = img.convert("RGB")
-    img.save(out, "PNG")
-    return out
+    out = unique_path(tmp_dir / (Path(src).stem + "_vista.png"))
+    errors = []
+    try:
+        from PIL import ImageOps
+        img = open_image(src)
+        try:
+            img.seek(0)
+        except Exception:
+            pass
+        img = ImageOps.exif_transpose(img) or img
+        if img.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
+            img = img.convert("I").point(lambda v: v / 256).convert("L") if img.mode != "F" else img.convert("L")
+        if img.mode not in ("RGB", "RGBA", "L", "LA"):
+            img = img.convert("RGBA" if "A" in img.mode or "transparency" in img.info else "RGB")
+        img.save(out, "PNG", compress_level=1)
+        return out
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"Pillow: {e}")
+    try:
+        run_ffmpeg(["-i", src, "-frames:v", "1", "-update", "1", str(out)])
+        if out.exists() and out.stat().st_size:
+            return out
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"FFmpeg: {str(e)[:200]}")
+    try:
+        from PySide6.QtGui import QImageReader
+        r = QImageReader(src)
+        r.setAutoTransform(True)
+        img = r.read()
+        if not img.isNull() and img.save(str(out), "PNG"):
+            return out
+        errors.append(f"Qt: {r.errorString()}")
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"Qt: {e}")
+    raise RuntimeError("; ".join(errors))
+
+
+def exif_orientation(path: str) -> int:
+    """Orientación EXIF (1 = normal) sin decodificar la imagen."""
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return int(im.getexif().get(0x0112, 1) or 1)
+    except Exception:
+        return 1
+
+
+def image_view_path(src: str, tmp_dir: Path) -> str:
+    """Archivo que se enseña en el visor: el original si mpv lo muestra tal cual y bien orientado;
+    si no, una copia temporal PNG."""
+    from .media import MPV_IMAGE_EXTS
+    ext = Path(src).suffix.lower()
+    if ext in MPV_IMAGE_EXTS and exif_orientation(src) == 1:
+        return src
+    return str(image_to_temp_png(src, tmp_dir))
 
 
 def pillow_exif(path: str) -> dict[str, str]:
