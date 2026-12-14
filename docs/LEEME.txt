@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.6 (prototipo)
+VISOR PERICIAL 0.7 (prototipo)
 ==============================
 
 Windows
@@ -59,6 +59,13 @@ Uso básico
   extraer todas por separado (Exportar). «Reparar marcas de tiempo» ayuda con vídeos de DVR dañados.
 - VER > Detectar imagen negra / imagen congelada, con lista de eventos para saltar a cada uno.
 - FOTOS: conversión por lotes también a WebP y JPEG XL (calidad 100 = sin pérdida).
+- RECORTAR: además de empezar en el fotograma clave anterior, el «corte inteligente» corta en el
+  fotograma exacto recodificando solo los pocos fotogramas hasta la siguiente clave.
+- TRAMOS (panel Tramo): importar y guardar la lista en CSV (compatible con LosslessCut), invertir,
+  dividir en tramos de duración fija y crear una copia con un capítulo por tramo.
+- ARCHIVO > Abrir varios como lista de reproducción (Ctrl+Mayús+← / → para cambiar de archivo).
+- CASO > Carpeta vigilada: procesa automáticamente cada vídeo nuevo que se copie en una carpeta.
+- AYUDA: al dejar el ratón sobre un dato o un control aparece qué significa. F1 abre el glosario.
 - Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
   registro_custodia.jsonl.
 

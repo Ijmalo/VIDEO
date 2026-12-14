@@ -27,12 +27,21 @@ def _table(headers: list[str]) -> QTableWidget:
     return t
 
 
-def _fill(t: QTableWidget, rows: list[tuple]):
+def _fill(t: QTableWidget, rows: list[tuple], help_col: int | None = None):
+    """Rellena la tabla. Si `help_col` indica la columna del nombre del campo, cada fila lleva su
+    explicación como ayuda emergente y un «ⓘ» junto al nombre."""
+    from ..glossary import field_tip
     t.setRowCount(0)
     t.setRowCount(len(rows))
     for r, row in enumerate(rows):
+        tip = field_tip(str(row[help_col])) if help_col is not None and len(row) > help_col else ""
         for c, v in enumerate(row):
-            it = QTableWidgetItem("" if v is None else str(v))
+            text = "" if v is None else str(v)
+            if tip and c == help_col:
+                text += "  ⓘ"
+            it = QTableWidgetItem(text)
+            if tip:
+                it.setToolTip(tip)
             t.setItem(r, c, it)
 
 
@@ -116,15 +125,83 @@ class InfoDialog(QDialog):
         self.refresh()
 
     # ------------------------------------------------------------------ datos
+    def key_rows(self) -> list[tuple]:
+        """Lo más importante, siempre primero y en este orden."""
+        import datetime as _dt
+        import os
+        s = self.state
+        sec = "Datos principales"
+        rows = [(sec, "Nombre del archivo", Path(s.path).name), (sec, "Ruta", str(Path(s.path).parent))]
+        info = s.info or {}
+        fmt = info.get("format", {})
+        size = media.fnum(fmt.get("size")) or Path(s.path).stat().st_size
+        rows.append((sec, "Tamaño", f"{media.human_size(size)} ({int(size):,} bytes)".replace(",", ".")))
+        vs = media.main_video_stream(info) or {}
+        codecs = []
+        if vs:
+            codecs.append(f"Vídeo {(vs.get('codec_name') or '').upper()}"
+                          + (f" ({vs.get('profile')})" if vs.get("profile") else ""))
+        for st in info.get("streams", []):
+            if st.get("codec_type") == "audio":
+                codecs.append(f"Audio {(st.get('codec_name') or '').upper()}")
+                break
+        rows.append((sec, "Codificación", " · ".join(codecs) or "—"))
+        rows.append((sec, "Contenedor", media.real_container(fmt) if fmt else Path(s.path).suffix.upper()))
+        a = s.analysis
+        st = a.stats() if a else {}
+        if not s.is_image:
+            if st:
+                rows.append((sec, "Fotogramas totales", str(st.get("frames"))))
+                near, exact = st.get("near_duplicates") or 0, st.get("exact_duplicates") or 0
+                rows.append((sec, "Fotogramas duplicados",
+                             f"{near} ({st.get('near_duplicates_pct', 0):.2f} %), de ellos {exact} idénticos bit a bit"))
+                if st.get("cfr") is None:
+                    kind = "—"
+                elif st.get("cfr"):
+                    kind = f"Constante (CFR) · {st.get('fps_from_median') or 0:.3f} fps"
+                else:
+                    kind = f"VARIABLE (VFR) · {st.get('min_fps') or 0:.2f}–{st.get('max_fps') or 0:.2f} fps"
+                rows.append((sec, "Frecuencia de fotogramas", kind))
+            else:
+                n = len(s.index) if s.index is not None else 0
+                rows.append((sec, "Fotogramas totales", f"{n} (provisional, análisis en curso)" if n else "analizando…"))
+                rows.append((sec, "Fotogramas duplicados", "analizando…"))
+                rows.append((sec, "Frecuencia de fotogramas", "analizando…"))
+        # fechas
+        tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+        for st_ in info.get("streams", []):
+            for k, v in (st_.get("tags") or {}).items():
+                tags.setdefault(k.lower(), v)
+        ex = s.exif or {}
+        exif_date = next((v for k, v in ex.items() if k.split(":")[-1] in ("DateTimeOriginal", "CreateDate",
+                                                                          "CreationDate", "MediaCreateDate")
+                          and v and not str(v).startswith("0000")), None)
+        created = tags.get("creation_time") or tags.get("com.apple.quicktime.creationdate") or exif_date
+        rows.append((sec, "Fecha de creación (metadatos)", str(created) if created else "No consta en el archivo"))
+        try:
+            stt = os.stat(s.path)
+            birth = getattr(stt, "st_birthtime", None) or (stt.st_ctime if os.name == "nt" else None)
+            fmt_d = lambda t: _dt.datetime.fromtimestamp(t).astimezone().strftime("%d/%m/%Y %H:%M:%S %z")  # noqa: E731
+            if birth:
+                rows.append((sec, "Fecha de creación (sistema de archivos)", fmt_d(birth)))
+            rows.append((sec, "Fecha de modificación", fmt_d(stt.st_mtime)))
+        except OSError:
+            pass
+        if vs:
+            rows.append((sec, "Resolución", f"{vs.get('width')} × {vs.get('height')} px"))
+        if not s.is_image and fmt.get("duration"):
+            rows.append((sec, "Duración", media.human_time(media.fnum(fmt.get("duration")))))
+        rows.append((sec, "SHA-256", s.hashes["sha256"] if s.hashes else "calculando…"))
+        return rows
+
     def summary_rows(self) -> list[tuple]:
         s = self.state
-        rows = [("Archivo", "Nombre", Path(s.path).name), ("Archivo", "Ruta", s.path)]
+        rows = self.key_rows()
         if s.hashes:
-            rows += [("Huella", "SHA-256", s.hashes["sha256"]), ("Huella", "MD5", s.hashes["md5"])]
-        else:
-            rows.append(("Huella", "SHA-256", "calculando…"))
+            rows.append(("Huella", "MD5", s.hashes["md5"]))
         if s.info:
-            rows += media.summary(s.info)
+            rows += [r for r in media.summary(s.info)
+                     if not (r[0] == "Archivo" and r[1] in ("Formato", "Tamaño", "Duración"))]
         return rows
 
     def analysis_rows(self) -> list[tuple]:
@@ -215,8 +292,8 @@ class InfoDialog(QDialog):
             self.verdict.setText("Analizando la cadencia de fotogramas (frecuencia real, duplicados, saltos)…")
             self.verdict.setStyleSheet("padding:8px;border-radius:6px;background:#3b4252;color:white")
             self.progress.show()
-        _fill(self.t_summary, self.summary_rows())
-        _fill(self.t_analysis, self.analysis_rows())
+        _fill(self.t_summary, self.summary_rows(), 1)
+        _fill(self.t_analysis, self.analysis_rows(), 0)
         fr = self.frame_rows()
         _fill(self.t_frames, fr[:20000])
         for r, row in enumerate(fr[:20000]):

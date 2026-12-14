@@ -43,7 +43,7 @@ def real_container(fmt: dict) -> str:
         name = BRANDS.get(brand) or BRANDS.get(brand.strip()) or "Familia MP4/MOV"
         compat = tags.get("compatible_brands", "")
         extra = f", compatibles: {compat}" if compat else ""
-        return f"{name} (marca «{brand}»{extra})"
+        return f"{name} · marca «{brand}»{extra}"
     return f"{fmt.get('format_long_name', '—')}"
 
 

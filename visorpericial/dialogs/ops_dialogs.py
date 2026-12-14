@@ -105,11 +105,21 @@ class CutDialog(QDialog):
                          f"es el fotograma {self.key} ({human_time(idx.times[self.key])}), "
                          f"{in_f - self.key} fotogramas antes de la entrada.")
         form.addRow(info)
-        self.snap = QCheckBox("Empezar en el fotograma clave anterior (recomendado: el archivo resultante "
-                              "contiene todos los fotogramas reales del tramo)")
-        self.snap.setChecked(not idx.is_key(in_f))
-        self.snap.setEnabled(not idx.is_key(in_f))
-        form.addRow(self.snap)
+        self.mode = QComboBox()
+        self.mode.addItem("Desde el fotograma clave anterior (copia exacta, empieza un poco antes)", "snap")
+        vs = media.main_video_stream(state.info or {}) or {}
+        self.codec = vs.get("codec_name")
+        self.pix_fmt = vs.get("pix_fmt")
+        if self.codec in ops.SMART_CODECS:
+            self.next_key = next((i for i in range(in_f, len(idx)) if idx.is_key(i)), None)
+            if self.next_key is not None and self.next_key > in_f:
+                self.mode.addItem(f"Corte inteligente: exacto en la entrada (recodifica solo "
+                                  f"{self.next_key - in_f} fotogramas)", "smart")
+        self.mode.addItem("Desde la entrada exacta sin recodificar (el principio puede verse mal)", "exact")
+        self.mode.setEnabled(not idx.is_key(in_f))
+        from ..glossary import explain
+        self.mode.setToolTip(explain("Fotograma clave") + "\n\n" + explain("Corte inteligente"))
+        form.addRow("Inicio:", self.mode)
         self.container = QComboBox()
         self.container.addItem(f"Mismo formato ({Path(state.path).suffix})", Path(state.path).suffix)
         for k, v in ops.CONTAINERS.items():
@@ -126,7 +136,10 @@ class CutDialog(QDialog):
 
     def go(self):
         idx = self.state.index
-        start_f = self.key if self.snap.isChecked() else self.in_f
+        mode = self.mode.currentData() if self.mode.isEnabled() else "exact"
+        if mode == "smart":
+            return self.go_smart()
+        start_f = self.key if mode == "snap" else self.in_f
         start = idx.times[start_f]
         end = idx.times[self.out_f] + idx.duration_of(self.out_f)
         ext = self.container.currentData()
@@ -144,6 +157,24 @@ class CutDialog(QDialog):
                           True, expected_frames=self.out_f - start_f + 1, streams=streams,
                           on_done=lambda r: finish(self.parent(), self.case, self.state, "Recorte sin pérdida", r,
                                                    details))
+
+
+    def go_smart(self):
+        idx = self.state.index
+        a, k, b = self.in_f, self.next_key, self.out_f
+        ext = self.container.currentData()
+        if ext in (".avi", ".webm"):
+            ext = ".mkv"
+        out = ops.unique_path(self.case.sub("cortes") /
+                              f"{Path(self.state.path).stem}_tramo_f{a:06d}-f{b:06d}_inteligente{ext}")
+        t_end = idx.times[b] + idx.duration_of(b)
+        details = {"fotograma_inicio": a, "fotograma_fin": b, "fotograma_clave_siguiente": k,
+                   "recodificados": max(0, min(k, b + 1) - a), "corte_inteligente": True}
+        parent, case, state = self.parent(), self.case, self.state
+        self.accept()
+        run_with_progress(parent, "Corte inteligente", ops.smart_cut, state.path, out, idx.times[a], min(k, b + 1) - a,
+                          idx.times[min(k, b)] if k <= b else t_end, t_end, self.codec, self.pix_fmt,
+                          on_done=lambda r: finish(parent, case, state, "Corte inteligente", r, details))
 
 
 class RemuxDialog(QDialog):

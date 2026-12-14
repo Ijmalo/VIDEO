@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout, QWidget)
 
 from .. import media, operations as ops
+from ..glossary import explain
 from ..media import human_time
 from .ops_dialogs import finish, run_with_progress
 
@@ -62,6 +63,7 @@ class ProcessDialog(QDialog):
         # ---------------------------------------------------------------- imagen
         w, f = _form_page()
         self.deint = QCheckBox("Desentrelazar (cámaras analógicas, DVR)")
+        self.deint.setToolTip(explain("Desentrelazar"))
         f.addRow(self.deint)
         self.crop_on = QCheckBox("Recortar la imagen")
         f.addRow(self.crop_on)
@@ -86,9 +88,11 @@ class ProcessDialog(QDialog):
         f.addRow(use_zoom)
         self.stab = QComboBox()
         self.stab.addItems(list(ops.STABILIZE))
+        self.stab.setToolTip(explain("Estabilizar"))
         f.addRow("Estabilizar:", self.stab)
         self.denoise = QComboBox()
         self.denoise.addItems(list(ops.DENOISE))
+        self.denoise.setToolTip(explain("Reducir ruido"))
         f.addRow("Reducir ruido:", self.denoise)
         self.apply_view = QCheckBox("Aplicar los ajustes de imagen del visor (brillo, niveles, curva, nitidez…)")
         self.apply_view.setEnabled(bool(view_filters))
@@ -104,6 +108,7 @@ class ProcessDialog(QDialog):
         self.fps_mode = QComboBox()
         for k, v in ops.FPS_MODES.items():
             self.fps_mode.addItem(k, v)
+        self.fps_mode.setToolTip(explain("fps") + "\n\n" + explain("Interpolar"))
         f.addRow("Fotogramas por segundo:", self.fps_mode)
         self.fps = QDoubleSpinBox()
         self.fps.setRange(1, 240)
@@ -141,6 +146,7 @@ class ProcessDialog(QDialog):
         self.ov_size.setRange(0, 200)
         self.ov_size.setSpecialValueText("Automático")
         f.addRow("Tamaño de letra:", self.ov_size)
+        w.setToolTip(explain("Datos incrustados"))
         tabs.addTab(w, "Datos incrustados")
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

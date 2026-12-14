@@ -21,6 +21,7 @@ from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
                                   run_with_progress)
 from .dialogs.tools_dialogs import BatchEncodeDialog, ExportFrameDialog, JoinDialog, RotateDialog
+from .glossary import GLOSSARY, explain, frame_type_tip
 from .hashing import file_hashes
 from .media import human_size, human_time
 from .operations import CURVES, levels_filter
@@ -200,9 +201,9 @@ class MainWindow(QMainWindow):
         self.total_lbl.setObjectName("muted")
         self.total_lbl.setFont(theme.mono_font(theme.FONT_S))
         info.addWidget(self.total_lbl)
-        self.time_chip = self._chip("00:00:00.000", "Tiempo desde el inicio (PTS en la descripción)")
-        self.delta_chip = self._chip("Δ —", "Duración de este fotograma hasta el siguiente")
-        self.type_chip = self._chip("—", "Tipo de fotograma: I (clave), P o B")
+        self.time_chip = self._chip("00:00:00.000", "Tiempo desde el inicio del vídeo.\n\n" + explain("PTS"))
+        self.delta_chip = self._chip("Δ —", explain("Δ"))
+        self.type_chip = self._chip("—", frame_type_tip("", False))
         self.dup_chip = QLabel("")
         self.dup_chip.setObjectName("chipWarn")
         self.dup_chip.setAlignment(Qt.AlignCenter)
@@ -456,7 +457,11 @@ class MainWindow(QMainWindow):
         row.setSpacing(8)
         lab = QLabel(label)
         lab.setFixedWidth(88)
+        tip = explain({"Negro": "Niveles", "Blanco": "Niveles"}.get(label, label))
         s = QSlider(Qt.Horizontal)
+        if tip:
+            lab.setToolTip(tip)
+            s.setToolTip(tip)
         s.setRange(lo, hi)
         s.setFocusPolicy(Qt.NoFocus)
         sp = QSpinBox()
@@ -497,6 +502,8 @@ class MainWindow(QMainWindow):
         for label, spec in CURVES:
             self.curve.addItem(label, spec)
         self.curve.setFocusPolicy(Qt.NoFocus)
+        self.curve.setToolTip(explain("Curva"))
+        clab.setToolTip(explain("Curva"))
         self.curve.currentIndexChanged.connect(self._apply_filters)
         crow.addWidget(self.curve, 1)
         lay.addLayout(crow)
@@ -507,6 +514,9 @@ class MainWindow(QMainWindow):
         self.deint.toggled.connect(lambda v: setattr(self.p, "deinterlace", "yes" if v else "no"))
         self.gray = QCheckBox("Escala de grises")
         self.gray.toggled.connect(self._apply_filters)
+        self.histeq.setToolTip(explain("Ecualizar histograma"))
+        self.deint.setToolTip(explain("Desentrelazar"))
+        self.gray.setToolTip(explain("Saturación"))
         for cb in (self.histeq, self.deint, self.gray):
             cb.setFocusPolicy(Qt.NoFocus)
             lay.addWidget(cb)
@@ -674,6 +684,23 @@ class MainWindow(QMainWindow):
         for b in (add, rem, exp):
             row.addWidget(b)
         lay.addLayout(row)
+        row2 = QHBoxLayout()
+        for text, tip, slot in (("Importar…", "Cargar tramos de un CSV (inicio,fin,nombre en segundos; "
+                                              "compatible con LosslessCut)", self.import_segments),
+                                ("Guardar lista…", "Guardar los tramos en CSV", self.save_segments),
+                                ("Invertir", "Sustituir los tramos por las partes que quedan fuera", self.invert_segments),
+                                ("Dividir…", "Crear tramos de duración fija a lo largo del vídeo", self.split_segments)):
+            b = QPushButton(text)
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            row2.addWidget(b)
+        lay.addLayout(row2)
+        chap = QPushButton("  Copia con un capítulo por tramo")
+        chap.setIcon(theme.icon("list-video"))
+        chap.setProperty("iconName", "list-video")
+        chap.setToolTip("Crea una copia sin recodificar con capítulos para saltar a cada tramo en cualquier reproductor")
+        chap.clicked.connect(self.chapters_from_segments)
+        lay.addWidget(chap)
         lay.addStretch(1)
         return w
 
@@ -738,6 +765,9 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&Archivo")
         m.addAction("Abrir…", self.choose_file, QKeySequence.Open)
+        m.addAction("Abrir varios como lista de reproducción…", self.open_playlist)
+        m.addAction("Archivo siguiente de la lista", lambda: self.playlist_step(1), "Ctrl+Shift+Right")
+        m.addAction("Archivo anterior de la lista", lambda: self.playlist_step(-1), "Ctrl+Shift+Left")
         self.recent_menu2 = m.addMenu("Abrir reciente")
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
         m.addAction("Ficha técnica", self.show_info, "Ctrl+I")
@@ -749,6 +779,8 @@ class MainWindow(QMainWindow):
         c.addAction("Abrir carpeta de caso…", self.choose_case)
         c.addAction("Mostrar carpeta del caso", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         c.addAction("Registro de custodia…", self.show_log)
+        c.addSeparator()
+        self.watch_act = c.addAction("Carpeta vigilada (procesar automáticamente)…", self.watch_folder)
         v = mb.addMenu("&Ver")
         v.addAction("Pantalla completa", self.toggle_fullscreen, "F")
         v.addAction("Ir a fotograma…", self.focus_frame_box, "Ctrl+G")
@@ -773,6 +805,8 @@ class MainWindow(QMainWindow):
         v.addAction("Detectar imagen negra", lambda: self.detect_events("black"))
         v.addAction("Detectar imagen congelada", lambda: self.detect_events("freeze"))
         v.addAction("Lista de eventos detectados…", self.show_events)
+        v.addAction("Capítulo siguiente", lambda: self._chapter(1), "Shift+PgDown")
+        v.addAction("Capítulo anterior", lambda: self._chapter(-1), "Shift+PgUp")
         self.sub_menu = v.addMenu("Subtítulos")
         self.sub_menu.aboutToShow.connect(self._fill_sub_menu)
         v.addSeparator()
@@ -815,6 +849,7 @@ class MainWindow(QMainWindow):
         a.addAction("Detectar silencios", lambda: self.detect_events("silence"))
         h = mb.addMenu("A&yuda")
         h.addAction("Atajos de teclado", self.show_keys, "?")
+        h.addAction("¿Qué es cada cosa? (glosario)", self.show_glossary, "F1")
         h.addAction(f"Acerca de {APP_NAME}", self.about)
         self._toggle_hud(self.hud_act.isChecked())
 
@@ -1166,14 +1201,14 @@ class MainWindow(QMainWindow):
             self.total_lbl.setToolTip("" if idx.exact else "Índice provisional: el análisis completo aún no ha terminado")
             ftype = idx.types[i] if idx.types and i < len(idx.types) else ("I" if idx.is_key(i) else "")
             self.type_chip.setText(f"{ftype}{' · clave' if idx.is_key(i) else ''}" or "—")
+            self.type_chip.setToolTip(frame_type_tip(ftype, idx.is_key(i)))
             d = idx.duration_of(i)
             self.delta_chip.setText(f"Δ {d * 1000:.2f} ms")
             a = self.state.analysis
             dup = a and i < len(a.near_dup) and a.near_dup[i]
             exact = bool(dup and a.exact_dup[i])
             self.dup_chip.setText("Idéntico" if exact else "Repetido")
-            self.dup_chip.setToolTip("Idéntico bit a bit al fotograma anterior" if exact
-                                     else "Repetido: sin cambios apreciables respecto al anterior")
+            self.dup_chip.setToolTip(explain("Idéntico" if exact else "Repetido"))
             self.dup_chip.setVisible(bool(dup))
             self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if dup else ""))
         else:
@@ -1728,6 +1763,155 @@ class MainWindow(QMainWindow):
                           on_done=lambda r: finish(self, self.case, self.state, "Segmentos sin pérdida", r,
                                                    {"segmentos": [[s[2], s[3]] for s in segs],
                                                     "unidos": mode.startswith("Todos")}))
+
+    def show_glossary(self):
+        from PySide6.QtWidgets import QLineEdit, QTextBrowser, QVBoxLayout
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Glosario: qué es cada cosa")
+        dlg.resize(640, 640)
+        lay = QVBoxLayout(dlg)
+        search = QLineEdit()
+        search.setPlaceholderText("Buscar (p. ej. fotograma B, VFR, huella…)")
+        lay.addWidget(search)
+        view = QTextBrowser()
+        lay.addWidget(view, 1)
+
+        def render(text: str = ""):
+            q = text.lower().strip()
+            items = [(k, v) for k, v in GLOSSARY.items() if not q or q in k.lower() or q in v.lower()]
+            view.setHtml("".join(f"<p><b>{k}</b><br>{v}</p>" for k, v in items) or "<p>Sin resultados.</p>")
+
+        search.textChanged.connect(render)
+        render()
+        dlg.show()
+
+    # ================================================================== versión 0.7
+    def _seg_times(self) -> list[tuple[float, float, str]]:
+        idx = self.state.index
+        return [(idx.times[a], idx.times[b] + idx.duration_of(b), f"Tramo {n + 1}")
+                for n, (a, b) in enumerate(self.segments)]
+
+    def _set_segments_from_times(self, items: list[tuple[float, float]]):
+        idx = self.state.index
+        segs = []
+        for a, b in items:
+            fa = idx.frame_at(a + 1e-6)
+            fb = idx.frame_at(max(a, b - 1e-6))
+            if fb >= fa:
+                segs.append((fa, fb))
+        self.segments = sorted(set(segs))
+        self._refresh_segments()
+
+    def import_segments(self):
+        if not self._need_video():
+            return
+        from PySide6.QtWidgets import QFileDialog
+        f, _ = QFileDialog.getOpenFileName(self, "Importar tramos", str(self.case.root), "CSV (*.csv *.txt)")
+        if not f:
+            return
+        try:
+            items = ops.segments_from_csv(f)
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.warning(self, "Importar tramos", str(e))
+            return
+        self._set_segments_from_times([(a, b) for a, b, _ in items])
+        toast(self, f"{len(self.segments)} tramos importados", Path(f).name)
+
+    def save_segments(self):
+        if not self.segments:
+            QMessageBox.information(self, "Guardar tramos", "No hay tramos en la lista.")
+            return
+        from PySide6.QtWidgets import QFileDialog
+        base = self.case.sub("cortes") / f"{Path(self.state.path).stem}_tramos.csv"
+        f, _ = QFileDialog.getSaveFileName(self, "Guardar tramos", str(base), "CSV (*.csv)")
+        if f:
+            ops.segments_to_csv(self._seg_times(), f)
+            toast(self, "Tramos guardados", Path(f).name, folder=str(Path(f).parent))
+
+    def invert_segments(self):
+        if not self.segments or not self._need_video():
+            return
+        n = len(self.state.index)
+        out, cur = [], 0
+        for a, b in sorted(self.segments):
+            if a > cur:
+                out.append((cur, a - 1))
+            cur = max(cur, b + 1)
+        if cur <= n - 1:
+            out.append((cur, n - 1))
+        self.segments = out
+        self._refresh_segments()
+
+    def split_segments(self):
+        if not self._need_video():
+            return
+        sec, ok = QInputDialog.getDouble(self, "Dividir en tramos", "Duración de cada tramo (segundos):", 60.0, 0.1,
+                                         86400.0, 2)
+        if not ok:
+            return
+        idx = self.state.index
+        total = idx.times[-1] + idx.duration_of(len(idx) - 1)
+        r = self._range()
+        a0, b0 = (idx.times[r[0]], idx.times[r[1]] + idx.duration_of(r[1])) if r else (0.0, total)
+        items, t = [], a0
+        while t < b0 - 1e-6:
+            items.append((t, min(b0, t + sec)))
+            t += sec
+        if len(items) > 2000:
+            QMessageBox.warning(self, "Dividir", f"Saldrían {len(items)} tramos. Elija una duración mayor.")
+            return
+        self._set_segments_from_times(items)
+        toast(self, f"{len(self.segments)} tramos creados", "Pulse «Exportar…» para guardarlos sin recodificar.")
+
+    def chapters_from_segments(self):
+        if not self._need_video():
+            return
+        if not self.segments:
+            QMessageBox.information(self, "Capítulos", "Añada antes uno o más tramos a la lista.")
+            return
+        names = self._seg_times()
+        ext = Path(self.state.path).suffix.lower()
+        ext = ext if ext in (".mp4", ".mkv", ".mov", ".m4v") else ".mkv"
+        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_capitulos{ext}")
+        run_with_progress(self, "Añadiendo capítulos", ops.add_chapters, self.state.path, out, names,
+                          duration=self._dur(),
+                          on_done=lambda r: finish(self, self.case, self.state, "Copia con capítulos", r,
+                                                   {"capitulos": [[round(a, 6), round(b, 6), t] for a, b, t in names]}))
+
+    def _chapter(self, d: int):
+        try:
+            n = self.p.chapters or 0
+            if n:
+                self.p.chapter = max(0, min(n - 1, (self.p.chapter or 0) + d))
+            else:
+                self.statusBar().showMessage("Este archivo no tiene capítulos", 3000)
+        except Exception:
+            pass
+
+    def open_playlist(self):
+        from PySide6.QtWidgets import QFileDialog
+        last = self.settings.value("last_dir", str(Path.home()))
+        files, _ = QFileDialog.getOpenFileNames(self, "Lista de reproducción", last, VIDEO_FILTER)
+        if files:
+            self.playlist, self.pl_index = files, 0
+            self.open_file(files[0])
+            self.statusBar().showMessage(f"Lista: 1 de {len(files)} · Ctrl+Mayús+→ siguiente", 6000)
+
+    def playlist_step(self, d: int):
+        pl = getattr(self, "playlist", [])
+        if not pl:
+            self.statusBar().showMessage("No hay lista de reproducción (Archivo > Abrir varios…)", 4000)
+            return
+        self.pl_index = (self.pl_index + d) % len(pl)
+        self.open_file(pl[self.pl_index])
+        self.statusBar().showMessage(f"Lista: {self.pl_index + 1} de {len(pl)}", 4000)
+
+    def watch_folder(self):
+        from .dialogs.watch_dialog import WatchDialog
+        if getattr(self, "_watch", None) is None:
+            self._watch = WatchDialog(self.case, self)
+        self._watch.show()
+        self._watch.raise_()
 
     def join_videos(self):
         initial = [self.state.path] if self.state.path and not self.state.is_image else []

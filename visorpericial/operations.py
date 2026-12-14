@@ -1151,3 +1151,116 @@ def detect_events(src: str, kind: str, start_time: float = 0.0, progress: Progre
     else:
         raise ValueError(kind)
     return [(max(0.0, a - start_time), max(0.0, b - start_time)) for a, b in ev]
+
+
+# --------------------------------------------------------------------------- versión 0.7: flujo de recorte
+
+SMART_CODECS = {"h264": (["-c:v", "libx264", "-preset", "medium", "-crf", "10"], "h264_mp4toannexb"),
+                "hevc": (["-c:v", "libx265", "-preset", "medium", "-crf", "12", "-x265-params", "log-level=error"],
+                         "hevc_mp4toannexb")}
+
+
+def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end: float, codec: str,
+              pix_fmt: str | None = None, tmp_dir: Path | None = None, progress: Progress = None,
+              cancelled: Cancelled = None) -> Result:
+    """Corte inteligente: recodifica solo los `n_head` fotogramas desde la entrada hasta el siguiente
+    fotograma clave (`t_key`) y copia sin tocar todo lo demás. El audio se copia."""
+    if codec not in SMART_CODECS:
+        raise RuntimeError(f"El corte inteligente admite H.264 y H.265; este vídeo es {codec}.")
+    enc, bsf = SMART_CODECS[codec]
+    tmp = tmp_dir or out.parent
+    tag = f"{os.getpid()}_{id(out)}"
+    head, tail, video = tmp / f".sc_head_{tag}.ts", tmp / f".sc_tail_{tag}.ts", tmp / f".sc_video_{tag}.ts"
+    lst = tmp / f".sc_list_{tag}.txt"
+    cmds = []
+    pf = ["-pix_fmt", pix_fmt] if pix_fmt else []
+    try:
+        parts = []
+        if n_head > 0:
+            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_in - 0.001)), "-i", src, "-map", "0:v:0", "-an", "-sn",
+                                    "-frames:v", str(n_head)] + enc + pf + ["-fps_mode", "passthrough",
+                                                                             "-f", "mpegts", str(head)],
+                                   None, None, cancelled))
+            parts.append(head)
+        if progress:
+            progress(0.3)
+        if t_end > t_key:
+            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(t_end - t_key), "-map", "0:v:0",
+                                    "-c:v", "copy", "-bsf:v", bsf, "-f", "mpegts", str(tail)], None, None,
+                                   cancelled))
+            parts.append(tail)
+        if progress:
+            progress(0.6)
+        with open(lst, "w", encoding="utf-8") as f:
+            for p_ in parts:
+                f.write(f"file '{_concat_escape(str(p_))}'\n")
+        cmds.append(run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-f", "mpegts",
+                                str(video)], None, None, cancelled))
+        cmds.append(run_ffmpeg(["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src,
+                                "-map", "0:v:0", "-map", "1:a?", "-c", "copy", "-map_metadata", "1",
+                                "-ignore_unknown", str(out)], None, None, cancelled))
+    finally:
+        for f_ in (head, tail, video, lst):
+            f_.unlink(missing_ok=True)
+    if progress:
+        progress(1.0)
+    note = (f"Se han recodificado {n_head} fotograma(s) al principio (hasta el primer fotograma clave); el resto "
+            "es copia exacta del original." if n_head else "La entrada era un fotograma clave: copia exacta.")
+    return Result([str(out)], " ; ".join(" ".join(c) for c in cmds), note)
+
+
+def add_chapters(src: str, out: Path, chapters: list[tuple[float, float, str]], progress: Progress = None,
+                 cancelled: Cancelled = None, duration: float | None = None) -> Result:
+    """Copia sin recodificar añadiendo capítulos (por ejemplo, uno por segmento marcado)."""
+    meta = out.with_suffix(".capitulos.txt")
+
+    def esc(t: str) -> str:
+        for ch in ("\\", "=", ";", "#", "\n"):
+            t = t.replace(ch, "\\" + ch)
+        return t
+    with open(meta, "w", encoding="utf-8") as f:
+        f.write(";FFMETADATA1\n")
+        for a, b, title in chapters:
+            f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={int(a * 1000)}\nEND={int(b * 1000)}\ntitle={esc(title)}\n")
+    try:
+        cmd = run_ffmpeg(["-i", src, "-i", str(meta), "-map", "0", "-map_metadata", "0", "-map_chapters", "1",
+                          "-c", "copy"] + _sub_codec_for(src, out) + ["-ignore_unknown", str(out)],
+                         duration, progress, cancelled)
+    finally:
+        meta.unlink(missing_ok=True)
+    return Result([str(out)], cmd)
+
+
+def segments_to_csv(segments: list[tuple[float, float, str]], dest: str) -> None:
+    """CSV compatible con LosslessCut: inicio,fin,nombre (segundos)."""
+    import csv
+    with open(dest, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        for a, b, name in segments:
+            w.writerow([f"{a:.6f}", f"{b:.6f}", name])
+
+
+def segments_from_csv(path: str) -> list[tuple[float, float, str]]:
+    """Lee CSV de tramos (inicio,fin[,nombre] en segundos; admite «;» como separador y cabecera)."""
+    import csv
+    out = []
+    with open(path, encoding="utf-8-sig") as f:
+        sample = f.read(2048)
+        f.seek(0)
+        delim = ";" if sample.count(";") > sample.count(",") else ","
+        for row in csv.reader(f, delimiter=delim):
+            if len(row) < 2:
+                continue
+            try:
+                a, b = float(row[0].replace(",", ".") if delim == ";" else row[0]), \
+                    float(row[1].replace(",", ".") if delim == ";" else row[1])
+            except ValueError:
+                continue  # cabecera
+            if b > a:
+                out.append((a, b, row[2] if len(row) > 2 else ""))
+    return out
+
+
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv",
+              ".webm", ".3gp", ".m4v", ".dav", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".vob", ".mxf",
+              ".dv", ".y4m"}
