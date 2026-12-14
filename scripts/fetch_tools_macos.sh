@@ -5,13 +5,15 @@
 set -euo pipefail
 DEST="$1"
 mkdir -p "$DEST"
-brew install mpv ffmpeg exiftool dylibbundler >/dev/null
-cp "$(brew --prefix ffmpeg)/bin/ffmpeg" "$(brew --prefix ffmpeg)/bin/ffprobe" "$DEST/"
+# ffmpeg-full: el ffmpeg normal de Homebrew no trae drawtext (datos incrustados) ni vid.stab (estabilizar)
+brew install mpv ffmpeg-full exiftool dylibbundler >/dev/null
+FF="$(brew --prefix ffmpeg-full)"
+cp "$FF/bin/ffmpeg" "$FF/bin/ffprobe" "$DEST/"
 cp "$(brew --prefix mpv)/lib/libmpv.2.dylib" "$DEST/"
 chmod u+w "$DEST"/*
 dylibbundler -of -cd -b \
   -x "$DEST/ffmpeg" -x "$DEST/ffprobe" -x "$DEST/libmpv.2.dylib" \
-  -d "$DEST/" -p "@loader_path/" -s "$(brew --prefix)/lib"
+  -d "$DEST/" -p "@loader_path/" -s "$FF/lib" -s "$(brew --prefix)/lib"
 install_name_tool -id "@loader_path/libmpv.2.dylib" "$DEST/libmpv.2.dylib"
 # dylibbundler puede añadir dos veces el mismo LC_RPATH y dyld (macOS 15+) rechaza cargar la biblioteca
 for f in "$DEST"/ffmpeg "$DEST"/ffprobe "$DEST"/*.dylib; do

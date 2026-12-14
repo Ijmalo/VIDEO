@@ -11,7 +11,8 @@ PY="${PYTHON:-$(command -v python3.12 || command -v python3.13 || command -v pyt
 . .venv/bin/activate
 pip install -q --upgrade pip
 pip install -q -r requirements-dev.txt
-brew install ffmpeg >/dev/null
+brew install ffmpeg-full >/dev/null
+export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 python -m pytest -q tests
 pyinstaller --noconfirm --clean packaging/visorpericial.spec
 ./scripts/fetch_tools_macos.sh "dist/Visor Pericial.app/Contents/Frameworks/tools"

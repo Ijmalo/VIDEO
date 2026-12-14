@@ -293,18 +293,23 @@ def _ff_path(p: str) -> str:
     return "'" + str(p).replace("\\", "/").replace("'", r"'\''").replace(":", r"\:") + "'"
 
 
+def _drawtext_literal(text: str) -> str:
+    """Texto literal para drawtext con expansión activada: «\\» y «%» deben escaparse."""
+    return text.replace("\\", "\\\\").replace("%", "\\%")
+
+
 def _overlay_filter(pr: Processing, tmp_dir: Path) -> str | None:
     if not pr.overlay:
         return None
     lines = []
     if "archivo" in pr.overlay and pr.file_name:
-        lines.append(pr.file_name.replace("%", "%%"))
+        lines.append(_drawtext_literal(pr.file_name))
     if "tiempo" in pr.overlay:
         lines.append(f"%{{pts:hms:{pr.start_offset:.6f}}}")
     if "fotograma" in pr.overlay:
         lines.append(f"Fotograma %{{eif:n+{pr.start_frame}:d}}")
     if "texto" in pr.overlay and pr.overlay_text.strip():
-        lines.append(pr.overlay_text.strip().replace("%", "%%"))
+        lines.append(_drawtext_literal(pr.overlay_text.strip()))
     if not lines:
         return None
     tmp_dir.mkdir(parents=True, exist_ok=True)
