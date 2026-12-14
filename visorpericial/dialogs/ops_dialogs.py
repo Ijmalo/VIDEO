@@ -175,12 +175,21 @@ class CutDialog(QDialog):
         if out is None:
             return
         t_end = idx.times[b] + idx.duration_of(b)
+        # Final: si la salida no cae justo antes de un fotograma clave, copiar sin recodificar arrastraría
+        # fotogramas de más (los B necesitan sus referencias). Se recodifica también ese último trozo.
+        t_tail, n_tail = None, 0
+        if k <= b and b + 1 < len(idx) and not idx.is_key(b + 1):
+            k2 = idx.prev_key(b)
+            if k2 >= k:
+                t_tail, n_tail = idx.times[k2], b - k2 + 1
         details = {"fotograma_inicio": a, "fotograma_fin": b, "fotograma_clave_siguiente": k,
-                   "recodificados": max(0, min(k, b + 1) - a), "corte_inteligente": True}
+                   "recodificados_inicio": max(0, min(k, b + 1) - a), "recodificados_final": n_tail,
+                   "corte_inteligente": True}
         parent, case, state = self.parent(), self.case, self.state
         self.accept()
         run_with_progress(parent, "Corte inteligente", ops.smart_cut, state.path, out, idx.times[a], min(k, b + 1) - a,
                           idx.times[min(k, b)] if k <= b else t_end, t_end, self.codec, self.pix_fmt,
+                          t_tail=t_tail, n_tail=n_tail,
                           on_done=lambda r: finish(parent, case, state, "Corte inteligente", r, details))
 
 

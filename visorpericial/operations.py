@@ -1217,15 +1217,18 @@ SMART_CODECS = {"h264": (["-c:v", "libx264", "-preset", "medium", "-crf", "10"],
 
 def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end: float, codec: str,
               pix_fmt: str | None = None, tmp_dir: Path | None = None, progress: Progress = None,
-              cancelled: Cancelled = None) -> Result:
+              cancelled: Cancelled = None, t_tail: float | None = None, n_tail: int = 0) -> Result:
     """Corte inteligente: recodifica solo los `n_head` fotogramas desde la entrada hasta el siguiente
-    fotograma clave (`t_key`) y copia sin tocar todo lo demás. El audio se copia."""
+    fotograma clave (`t_key`) y, si se indica, los `n_tail` del final desde el último fotograma clave
+    (`t_tail`); copia sin tocar todo lo demás. El audio se copia."""
     if codec not in SMART_CODECS:
         raise RuntimeError(f"El corte inteligente admite H.264 y H.265; este vídeo es {codec}.")
     enc, bsf = SMART_CODECS[codec]
     tmp = tmp_dir or out.parent
     tag = f"{os.getpid()}_{id(out)}"
     head, tail, video = tmp / f".sc_head_{tag}.ts", tmp / f".sc_tail_{tag}.ts", tmp / f".sc_video_{tag}.ts"
+    end = tmp / f".sc_end_{tag}.ts"
+    copy_to = t_tail if (t_tail is not None and n_tail > 0) else t_end
     lst = tmp / f".sc_list_{tag}.txt"
     cmds = []
     pf = ["-pix_fmt", pix_fmt] if pix_fmt else []
@@ -1239,11 +1242,17 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             parts.append(head)
         if progress:
             progress(0.3)
-        if t_end > t_key:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(t_end - t_key), "-map", "0:v:0",
+        if copy_to > t_key + 1e-6:
+            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(copy_to - t_key), "-map", "0:v:0",
                                     "-c:v", "copy", "-bsf:v", bsf, "-f", "mpegts", str(tail)], None, None,
                                    cancelled))
             parts.append(tail)
+        if t_tail is not None and n_tail > 0:
+            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_tail - 0.001)), "-i", src, "-map", "0:v:0", "-an", "-sn",
+                                    "-frames:v", str(n_tail)] + enc + pf + ["-fps_mode", "passthrough",
+                                                                             "-f", "mpegts", str(end)],
+                                   None, None, cancelled))
+            parts.append(end)
         if progress:
             progress(0.6)
         with open(lst, "w", encoding="utf-8") as f:
@@ -1255,12 +1264,15 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
                                 "-map", "0:v:0", "-map", "1:a?", "-c", "copy", "-map_metadata", "1",
                                 "-ignore_unknown", str(out)], None, None, cancelled))
     finally:
-        for f_ in (head, tail, video, lst):
+        for f_ in (head, tail, end, video, lst):
             f_.unlink(missing_ok=True)
     if progress:
         progress(1.0)
-    note = (f"Se han recodificado {n_head} fotograma(s) al principio (hasta el primer fotograma clave); el resto "
-            "es copia exacta del original." if n_head else "La entrada era un fotograma clave: copia exacta.")
+    note = (f"Se han recodificado {n_head} fotograma(s) al principio (hasta el primer fotograma clave)"
+            if n_head else "La entrada era un fotograma clave")
+    if n_tail:
+        note += f" y {n_tail} al final (desde el último fotograma clave)"
+    note += "; el resto es copia exacta del original."
     return Result([str(out)], " ; ".join(" ".join(c) for c in cmds), note)
 
 

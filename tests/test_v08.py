@@ -52,7 +52,7 @@ def test_exif_orientation_is_applied(tmp_path):
 
 
 def test_probe_says_image(tmp_path):
-    src = _img(str(tmp_path / "sinext.png"))
+    _img(str(tmp_path / "sinext.png"))
     (tmp_path / "sinext.png").rename(tmp_path / "foto_sin_extension")
     info = media.probe(str(tmp_path / "foto_sin_extension"))
     assert media.probe_says_image(info)
@@ -122,3 +122,21 @@ def test_batch_remux_ops(tmp_path):
         info = media.probe(str(out))
         assert "matroska" in info["format"]["format_name"]
     json.dumps([str(s) for s in srcs])
+
+
+def test_smart_cut_exact_with_bframes(tmp_path):
+    src = tmp_path / "b.mp4"
+    subprocess.run([tools.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=d=8:s=320x240:r=30", "-c:v", "libx264",
+                    "-g", "60", "-bf", "3", "-pix_fmt", "yuv420p", str(src)], check=True)
+    info = media.probe(str(src))
+    idx = media.packet_index(str(src), info)
+    a, b = 75, 149
+    k = idx.next_key(a)
+    k2 = idx.prev_key(b)
+    t_end = idx.times[b] + idx.duration_of(b)
+    out = tmp_path / "cut.mp4"
+    ops.smart_cut(str(src), out, idx.times[a], k - a, idx.times[k], t_end, "h264", "yuv420p",
+                  t_tail=idx.times[k2], n_tail=b - k2 + 1)
+    r = subprocess.run([tools.ffprobe(), "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                        "stream=nb_read_frames", "-of", "json", str(out)], capture_output=True, check=True)
+    assert int(json.loads(r.stdout)["streams"][0]["nb_read_frames"]) == b - a + 1

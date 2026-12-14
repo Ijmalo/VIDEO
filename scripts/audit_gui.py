@@ -1,0 +1,372 @@
+"""Auditoría de la interfaz: crea vídeos y fotos de muestra, ejecuta cada función de la aplicación
+respondiendo automáticamente a los diálogos y comprueba los resultados.
+
+    python scripts/audit_gui.py            (abre una ventana unos minutos; no toque nada mientras tanto)
+
+Al final imprime los archivos creados y la lista de problemas encontrados (0 = todo correcto)."""
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+WORK = Path(tempfile.mkdtemp(prefix="visor_auditoria_"))
+OUT = WORK / "salidas"; OUT.mkdir()
+A = WORK / "videos"; A.mkdir()
+FOT = WORK / "fotos"; FOT.mkdir()
+os.environ.setdefault("HOME", str(WORK))
+
+
+def make_samples():
+    from visorpericial import tools
+    ff = tools.ffmpeg()
+    run = lambda *a: subprocess.run([ff, "-v", "error", "-y", *a], check=True)  # noqa: E731
+    run("-f", "lavfi", "-i", "testsrc2=d=12:s=640x360:r=30", "-f", "lavfi", "-i", "sine=f=440:d=12",
+        "-c:v", "libx264", "-g", "60", "-pix_fmt", "yuv420p", "-c:a", "aac",
+        "-metadata", "location=+40.4168-003.7038+657.000/", "-movflags", "+use_metadata_tags", str(A / "v1.mp4"))
+    (A / "s.srt").write_text("1\n00:00:01,000 --> 00:00:03,000\nHola\n\n2\n00:00:05,000 --> 00:00:07,000\nAdios\n")
+    run("-i", str(A / "v1.mp4"), "-i", str(A / "s.srt"), "-map", "0", "-map", "1", "-c", "copy", str(A / "v2.mkv"))
+    run("-f", "lavfi", "-i", "testsrc=d=6:s=320x240:r=25", "-f", "lavfi", "-i", "sine=f=880:d=6",
+        "-c:v", "libx264", "-c:a", "aac", str(A / "v3.mp4"))
+    run("-f", "lavfi", "-i", "sine=f=300:d=5", str(A / "a.wav"))
+    from PIL import Image, ImageDraw
+    im = Image.new("RGB", (3000, 2000))
+    d = ImageDraw.Draw(im)
+    for i in range(0, 3000, 100):
+        d.rectangle([i, 0, i + 50, 2000], fill=(i % 255, 120, 200 - i % 200))
+    im.save(FOT / "IMG_0001.jpg", quality=90)
+    im.rotate(90, expand=True).save(FOT / "IMG_0002.png")
+    im.resize((800, 533)).save(FOT / "IMG_0003.tga")
+    im.resize((600, 400)).save(FOT / "IMG_0005.qoi")
+    try:
+        import pillow_heif
+        pillow_heif.register_heif_opener()
+        im.resize((400, 300)).save(FOT / "IMG_0006.heic")
+    except Exception:
+        pass
+    et = tools.find_exiftool()
+    if et:
+        subprocess.run(et + ["-q", "-overwrite_original", "-Make=Apple", "-Model=iPhone 15 Pro",
+                             "-LensModel=iPhone 15 Pro back triple camera 6.765mm f/1.78", "-ExposureTime=0.008",
+                             "-FNumber=1.78", "-ISO=64", "-FocalLength=6.765", "-DateTimeOriginal=2024:05:03 17:21:09",
+                             "-OffsetTimeOriginal=+02:00", "-GPSLatitude=40.416775", "-GPSLatitudeRef=N",
+                             "-GPSLongitude=3.703790", "-GPSLongitudeRef=W", "-GPSAltitude=657", "-GPSAltitudeRef=0",
+                             "-GPSImgDirection=123.4", "-GPSImgDirectionRef=T", str(FOT / "IMG_0001.jpg")], check=True)
+
+
+make_samples()
+from PySide6.QtCore import QTimer
+from PySide6.QtWidgets import QApplication, QFileDialog, QInputDialog, QMessageBox, QDialog
+from PySide6.QtGui import QDesktopServices
+import visorpericial.app as appmod
+from visorpericial import mainwindow
+from visorpericial.ui import feedback
+
+PROBLEMS, LOG = [], []
+CUR = ["inicio"]
+def problem(msg):
+    PROBLEMS.append(f"[{CUR[0]}] {msg}"); print("  !!", msg, flush=True)
+OPEN_ANS = {}
+def save_name(parent, title, start="", filt=""):
+    p = OUT / Path(start).name if start else OUT / "salida"
+    LOG.append(("guardar", title, str(p))); return (str(p), filt)
+QFileDialog.getSaveFileName = staticmethod(save_name)
+def get_dir(parent, title="", start=""):
+    d = OUT / f"dir_{len(LOG)}"; d.mkdir(); LOG.append(("carpeta", title, str(d))); return str(d)
+QFileDialog.getExistingDirectory = staticmethod(get_dir)
+QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: (OPEN_ANS.get("one", ""), ""))
+QFileDialog.getOpenFileNames = staticmethod(lambda *a, **k: (OPEN_ANS.get("many", []), ""))
+ITEM = {}
+def get_item(parent, title, label, items, current=0, editable=False, *a, **k):
+    v = ITEM.pop(title, None); v = v if v is not None else items[current]; return (v, True)
+QInputDialog.getItem = staticmethod(get_item)
+QInputDialog.getInt = staticmethod(lambda p, t, l, value=0, *a, **k: (value, True))
+QInputDialog.getDouble = staticmethod(lambda p, t, l, value=0.0, *a, **k: (ITEM.pop(t, value), True))
+QInputDialog.getText = staticmethod(lambda *a, **k: ("texto de prueba", True))
+QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+QMessageBox.information = staticmethod(lambda p, t, m, *a, **k: LOG.append(("info", t, m)) or QMessageBox.Ok)
+QMessageBox.warning = staticmethod(lambda p, t, m, *a, **k: problem(f"AVISO {t}: {m}") or QMessageBox.Ok)
+QMessageBox.critical = staticmethod(lambda p, t, m, *a, **k: problem(f"ERROR {t}: {m[-400:]}") or QMessageBox.Ok)
+URLS = []
+QDesktopServices.openUrl = staticmethod(lambda u: URLS.append(u.toString()) or True)
+orig_toast = feedback.toast
+def toast(parent, title, msg="", level="ok", **k):
+    LOG.append(("toast", title, msg)); print(f"  · {title} — {str(msg)[:120]}", flush=True)
+    expected = ("cadencia", "fotograma(s) adicional", "Solo para escuchar", "copia exacta del original")
+    if level in ("warn", "alert") and not any(e in f"{title} {msg}" for e in expected):
+        problem(f"toast {level}: {title} {msg}")
+feedback.toast = toast
+mainwindow.toast = toast
+def dexec(self):
+    name = type(self).__name__
+    if name == "AnnotateDialog":
+        try:
+            self.tool = "arrow" if hasattr(self, "tool") else None
+        except Exception: pass
+        return 1
+    if hasattr(self, "go") and name not in ("InfoDialog",):
+        hook = PRE.pop(name, None)
+        if hook: hook(self)
+        self.go(); return 1
+    return 1
+PRE = {}
+QDialog.exec = dexec
+sys.excepthook = lambda t, v, tb: problem("EXCEPCIÓN " + "".join(traceback.format_exception(t, v, tb))[-800:])
+
+def run(W):
+    steps = []
+    def S(name, fn, wait=True, timeout=120):
+        steps.append((name, fn, wait, timeout))
+    # ---------------- vídeo
+    S("abrir vídeo MP4 con GPS", lambda: W.open_file(str(A / "v1.mp4")))
+    S("esperar análisis", lambda: None, timeout=60)
+    def check_open():
+        st = W.state
+        if not st.hashes: problem("sin huella")
+        if not st.analysis: problem("sin análisis de fotogramas")
+        if st.is_image: problem("vídeo tomado como foto")
+        if not st.gps: problem("no detecta GPS del vídeo")
+        if not W.timeline.isVisible() or W.photo_bar.isVisible(): problem("modo vídeo mal")
+    S("comprobar apertura", check_open, wait=False)
+    def info():
+        from visorpericial.dialogs.info_dialog import InfoDialog
+        d = InfoDialog(W.state, W.case, W)
+        rows = d.summary_rows()
+        names = [r[1] for r in rows[:9]]
+        exp = ["Nombre del archivo", "Ruta", "Tamaño", "Codificación", "Contenedor", "Fotogramas totales",
+               "Fotogramas duplicados", "Frecuencia de fotogramas", "Fecha de creación (metadatos)"]
+        if names != exp: problem(f"orden ficha vídeo: {names}")
+        if not any(r[0] == "Ubicación (GPS)" and "40.4167" in str(r[2]) for r in rows): problem("GPS no en ficha vídeo")
+        cont = [r[2] for r in rows if r[1] == "Contenedor"][0]
+        if "MP4" not in cont: problem(f"contenedor mal: {cont}")
+        d.export_pdf(); d.export_csv(); d.export_frames_csv(); d.close()
+    S("ficha técnica vídeo + PDF/CSV", info)
+    def seek_checks():
+        W.goto_frame(100)
+    S("ir a fotograma 100", seek_checks, timeout=10)
+    def chk100():
+        if W.current_frame() != 100: problem(f"fotograma {W.current_frame()} != 100")
+        W.step(1)
+    S("paso +1", chk100, timeout=10)
+    def chk101():
+        if W.current_frame() != 101: problem(f"tras +1: {W.current_frame()}")
+        W.step(-1)
+    S("paso -1", chk101, timeout=10)
+    def chk100b():
+        if W.current_frame() != 100: problem(f"tras -1: {W.current_frame()}")
+        W.goto_frame(75); W.mark_in(); W.goto_frame(149); W.mark_out()
+    S("marcar tramo 75-149", chk100b, timeout=10)
+    S("exportar fotograma", W.export_frame)
+    S("exportar tramo como imágenes", W.export_sequence)
+    S("GIF del tramo", W.export_gif)
+    S("anotar fotograma", W.annotate)
+    for mode in ("snap", "smart", "exact"):
+        def cut(mode=mode):
+            def pre(d):
+                i = d.mode.findData(mode)
+                if i < 0: problem(f"modo de corte {mode} no disponible"); return
+                d.mode.setCurrentIndex(i)
+            PRE["CutDialog"] = pre; W.cut()
+        S(f"recortar ({mode})", cut)
+    S("cambiar contenedor (remux)", W.remux)
+    def enc():
+        def pre(d):
+            try:
+                d.stabilize.setCurrentIndex(1) if hasattr(d, "stabilize") else None
+            except Exception: pass
+        PRE["ProcessDialog"] = pre; W.encode()
+    S("recodificar y procesar (tramo)", enc, timeout=300)
+    S("girar sin recodificar", W.rotate)
+    S("extraer audio", W.extract_audio)
+    S("extraer todas las pistas", W.extract_all)
+    def ra():
+        OPEN_ANS["one"] = str(A / "a.wav"); W.replace_audio()
+    S("sustituir audio", ra)
+    S("normalizar audio", W.normalize_audio)
+    def av():
+        ITEM["Desfase de audio"] = 120.0; W.set_audio_delay(); W.save_av_offset()
+    S("desfase de audio + copia", av)
+    for k in ("silence", "black", "freeze"):
+        S(f"detectar {k}", lambda k=k: W.detect_events(k))
+    S("lista de eventos", W.show_events, wait=False)
+    S("cambios de escena", W.detect_scenes)
+    S("forma de onda", lambda: W.toggle_wave(True))
+    def segs():
+        W.add_segment(); W.goto_frame(200); W.mark_in(); W.goto_frame(260); W.mark_out(); W.add_segment()
+        if len(W.segments) != 2: problem(f"segmentos {W.segments}")
+    S("añadir 2 segmentos", segs, timeout=10)
+    S("exportar segmentos", W.export_segments)
+    S("guardar segmentos CSV", W.save_segments)
+    def imp():
+        csvs = sorted(OUT.glob("*tramos*.csv"))
+        if not csvs: problem("no se guardó CSV de tramos"); return
+        OPEN_ANS["one"] = str(csvs[0]); W.import_segments()
+    S("importar segmentos CSV", imp)
+    S("invertir segmentos", W.invert_segments, wait=False)
+    def split():
+        ITEM["Dividir en tramos"] = 3.0; W.split_segments()
+    S("dividir en tramos de 3 s", split, wait=False)
+    S("copia con capítulos", W.chapters_from_segments)
+    def meas():
+        W.goto_frame(30); W.mark_measure("a"); W.goto_frame(90); W.mark_measure("b")
+    S("medir A-B", meas, timeout=10)
+    def meas2():
+        v = W._measure_values()
+        if not v or abs(v.get("dt", 0) - 2.0) > 0.001: problem(f"medida {v}")
+        W.log_measure()
+    S("registrar medida", meas2, wait=False)
+    def cmp_():
+        OPEN_ANS["one"] = str(A / "v1.mp4"); W.compare_with()
+    S("comparar con otro vídeo", cmp_, timeout=15)
+    S("terminar comparación", W.end_compare, timeout=10)
+    S("lupa on/off", lambda: (W.view.set_magnifier(True), W.view.set_magnifier(False)), wait=False)
+    S("verificar integridad", W.verify_hash)
+    S("registro de custodia", W.show_log, wait=False)
+    # ---------------- lotes
+    def join():
+        OPEN_ANS["many"] = [str(A / "v1.mp4"), str(A / "v1.mp4")]
+        PRE["JoinDialog"] = lambda d: [d.files.list.addItem(f) for f in OPEN_ANS["many"]] if d.files.list.count() < 2 else None
+        W.join_videos()
+    S("unir vídeos", join)
+    def bre():
+        PRE["BatchRemuxDialog"] = lambda d: (d.files.list.clear(), [d.files.list.addItem(str(A / f)) for f in ("v1.mp4", "v2.mkv", "v3.mp4")],
+                                             d.container.setCurrentIndex(d.container.findData(".mkv")))
+        W.batch_remux()
+    S("cambiar contenedor en lote", bre)
+    def ben():
+        PRE["BatchEncodeDialog"] = lambda d: (d.files.list.clear(), [d.files.list.addItem(str(A / f)) for f in ("v3.mp4", "v3.mp4")])
+        W.batch_encode()
+    S("recodificar en lote", ben, timeout=300)
+    def i2v():
+        OPEN_ANS["many"] = [str(p) for p in sorted((OUT).glob("dir_*/*/*.png"))][:20]
+        if not OPEN_ANS["many"]: problem("no hay imágenes de secuencia"); return
+        W.images_to_video()
+    S("vídeo desde imágenes", i2v)
+    # ---------------- pestañas y fotos
+    S("abrir MKV con subtítulos (pestaña 2)", lambda: W.open_file(str(A / "v2.mkv")), timeout=60)
+    S("extraer subtítulos", W.extract_subs)
+    def tabs():
+        if W.doc_tabs.count() != 2: problem(f"pestañas {W.doc_tabs.count()}")
+        W.doc_tabs.setCurrentIndex(0)
+    S("volver a la pestaña 1", tabs, timeout=10)
+    def tabs2():
+        if Path(W.state.path).name != "v1.mp4" or not W.state.analysis: problem("pestaña 1 no restaurada")
+        if not W.segments: problem("segmentos no restaurados")
+    S("comprobar restauración", tabs2, wait=False)
+    fotos = sorted(FOT.iterdir())
+    S("abrir foto con GPS", lambda: W.open_file(str(FOT / "IMG_0001.jpg")), timeout=30)
+    def photo_checks():
+        if not W.state.is_image or W.timeline.isVisible() or not W.photo_bar.isVisible(): problem("modo foto mal")
+        if not W.state.gps: problem("foto sin GPS")
+        from visorpericial.dialogs.info_dialog import InfoDialog
+        d = InfoDialog(W.state, W.case, W); rows = d.summary_rows()
+        txt = " ".join(str(r) for r in rows)
+        for need in ("iPhone 15 Pro", "f/1.8", "ISO", "03/05/2024 17:21:09", "40.416775", "Dirección de la cámara"):
+            if need not in txt: problem(f"ficha foto sin «{need}»")
+        if "piped" in txt or "Vídeo PNG" in txt: problem("ficha foto con datos de vídeo")
+        if d.tabs.isTabVisible(1): problem("pestaña fotogramas visible en foto")
+        d.export_pdf(); d.close()
+        W.open_map()
+        if not URLS or "openstreetmap" not in URLS[-1]: problem("mapa no abre")
+        W.photo_actual_size(); W.photo_rotate(90); W.photo_rotate(-90)
+    S("ficha de foto, mapa, zoom 1:1, girar", photo_checks, timeout=10)
+    def conv():
+        def pre(d):
+            d.fmt.setCurrentText("WebP") if d.fmt.findText("WebP") >= 0 else None
+        PRE["PhotoDialog"] = pre; W.photos()
+    S("convertir foto a WebP", conv)
+    S("anotar foto", W.annotate)
+    def browse():
+        W.photo_step(1)
+    S("foto siguiente (→)", browse, timeout=30)
+    for f in fotos[1:]:
+        S(f"ver {f.name}", lambda f=f: W.open_file(str(f), new_tab=False), timeout=30)
+        def chkf(f=f):
+            vs = W.view._video_size()
+            if not vs: problem(f"{f.name}: no se muestra")
+            if not W.state.is_image: problem(f"{f.name}: no es foto")
+        S(f"comprobar {f.name}", chkf, wait=False)
+    S("cerrar pestaña", lambda: W.close_doc(), timeout=10)
+    def end():
+        print("pestañas abiertas", W.doc_tabs.count(), flush=True)
+    S("fin", end, wait=False)
+
+    i = [0]
+    def nxt():
+        if i[0] >= len(steps):
+            report(); QApplication.instance().quit(); return
+        name, fn, wait, timeout = steps[i[0]]; i[0] += 1
+        CUR[0] = name; print(f"▶ {name}", flush=True)
+        t0 = time.time()
+        try:
+            fn()
+        except Exception:
+            problem("EXCEPCIÓN " + traceback.format_exc()[-800:])
+        def waitdone():
+            from visorpericial import jobs as _j
+            busy = bool(W.tasks.tasks) or any(j.isRunning() for j in list(_j._RUNNING)) or W._seek_busy
+            if busy and time.time() - t0 < timeout:
+                QTimer.singleShot(200, waitdone); return
+            if busy: problem(f"no terminó en {timeout}s")
+            QTimer.singleShot(400, nxt)
+        QTimer.singleShot(600 if wait else 100, waitdone)
+    nxt()
+
+def validate(outs):
+    """Cada archivo creado debe poder abrirse: vídeos y audios con ffprobe, imágenes con Pillow."""
+    from visorpericial import media
+    for p in outs:
+        ext = p.suffix.lower()
+        try:
+            if ext in (".mp4", ".mkv", ".mov", ".m4a", ".wav", ".flac", ".mp3", ".ts", ".gif", ".h264"):
+                info = media.probe(str(p))
+                if "error" in info or not info.get("streams"):
+                    problem(f"no se puede leer {p.name}")
+            elif ext in (".png", ".jpg", ".webp", ".tif", ".tiff", ".jxl"):
+                from visorpericial.operations import open_image
+                open_image(str(p)).load()
+            elif ext == ".pdf" and not p.read_bytes().startswith(b"%PDF"):
+                problem(f"PDF inválido {p.name}")
+        except Exception as e:  # noqa: BLE001
+            problem(f"no se puede leer {p.name}: {e}")
+    smart = [p for p in outs if "inteligente" in p.name]
+    if not smart:
+        problem("no se creó el corte inteligente")
+    for p in smart:
+        n = media.count_frames(str(p)) if hasattr(media, "count_frames") else None
+        if n is None:
+            import json
+            from visorpericial import tools
+            r = subprocess.run([tools.ffprobe(), "-v", "error", "-count_frames", "-select_streams", "v:0",
+                                "-show_entries", "stream=nb_read_frames", "-of", "json", str(p)], capture_output=True)
+            n = int(json.loads(r.stdout)["streams"][0]["nb_read_frames"])
+        if n != 75:
+            problem(f"corte inteligente con {n} fotogramas (esperados 75)")
+
+
+def report():
+    outs = sorted(p for p in OUT.rglob("*") if p.is_file())
+    CUR[0] = "validación de archivos"
+    validate(outs)
+    print(f"\n=== {len(outs)} archivos creados ===")
+    for p in outs:
+        print(f"  {p.relative_to(OUT)}  {p.stat().st_size}")
+    print(f"\n=== {len(PROBLEMS)} PROBLEMAS ===")
+    for p in PROBLEMS: print(" -", p)
+
+orig_init = mainwindow.MainWindow.__init__
+def init(self, initial=None):
+    orig_init(self, initial); self.resize(1500, 950)
+    QTimer.singleShot(1500, lambda: run(self))
+mainwindow.MainWindow.__init__ = init
+sys.argv = ["x"]
+try:
+    appmod.main()
+except SystemExit:
+    pass
+print(f"Carpeta de la auditoría: {WORK}")
+sys.exit(1 if PROBLEMS else 0)
