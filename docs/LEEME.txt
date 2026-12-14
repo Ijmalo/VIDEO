@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.2 (prototipo)
+VISOR PERICIAL 0.3 (prototipo)
 ==============================
 
 Windows
@@ -31,6 +31,13 @@ Uso básico
 - Rueda del ratón: ampliar. Mayús + arrastrar: ampliar una zona. Doble clic: ver todo.
 - I / O: marcar entrada y salida de un tramo para recortarlo sin pérdida, recodificarlo o
   exportarlo como imágenes.
+- MEDIR (panel lateral): marque el punto A y el B (teclas A y B) para obtener el tiempo exacto
+  entre fotogramas; escriba la distancia en metros y verá la velocidad media en km/h y m/s.
+- TRAMO: puede añadir varios tramos y exportarlos por separado o unidos en un solo archivo.
+- EDITAR VÍDEO: unir vídeos, girar sin recodificar y recodificar varios archivos a la vez.
+- EXPORTAR: fotogramas (con copia anotada con los datos), audio y subtítulos.
+- VER: comparar con otro vídeo (lado a lado, diferencia o superpuesto) y detectar cambios de
+  escena (Re Pág / Av Pág para saltar entre ellos).
 - Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
   registro_custodia.jsonl.
 

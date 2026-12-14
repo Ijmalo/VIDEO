@@ -8,7 +8,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QFileDialog, QFrame,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QDoubleSpinBox,
+                               QFileDialog, QFrame, QListWidget,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QSpinBox, QTableWidget,
                                QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
@@ -18,6 +19,7 @@ from .custody import CaseFolder
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, EncodeDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
                                   run_with_progress)
+from .dialogs.tools_dialogs import BatchEncodeDialog, ExportFrameDialog, JoinDialog, RotateDialog
 from .hashing import file_hashes
 from .media import human_size, human_time
 from .paths import IS_MAC, config_dir, default_cases_dir
@@ -41,13 +43,15 @@ SHORTCUTS = [
                       ("Mayús + ← / →", "10 fotogramas atrás / adelante"),
                       (f"{MOD} + ← / →", "Fotograma clave anterior / siguiente"),
                       ("↑ / ↓", "1 segundo adelante / atrás"), ("Inicio / Fin", "Primer / último fotograma"),
+                      ("Re Pág / Av Pág", "Cambio de escena anterior / siguiente"),
                       (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"), ("L", "Repetir el tramo en bucle")]),
     ("Vista", [("F", "Pantalla completa"), ("Esc", "Salir de pantalla completa"),
                ("Rueda", "Ampliar hacia el puntero"), ("Arrastrar", "Mover la imagen ampliada"),
                ("Mayús + arrastrar", "Ampliar una zona"), ("Doble clic", "Ver la imagen completa"),
                ("+ / − / 0", "Ampliar / reducir / ver todo"),
                (f"{MOD} + rueda en la línea de tiempo", "Ampliar la línea de tiempo")]),
-    ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), (f"{MOD}+O", "Abrir"),
+    ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), ("A / B", "Marcar puntos de medición"),
+                         (f"{MOD}+O", "Abrir"),
                          (f"{MOD}+I", "Ficha técnica"), (f"{MOD}+E", "Exportar fotograma"),
                          (f"{MOD}+K", "Recortar sin pérdida"), ("?", "Esta ayuda")]),
 ]
@@ -99,6 +103,10 @@ class MainWindow(QMainWindow):
         self._jobs: list = []
         self._info_dlg = None
         self._fs_restore: dict = {}
+        self.segments: list[tuple[int, int]] = []
+        self.scenes: list[float] = []
+        self.meas: dict[str, int | None] = {"a": None, "b": None}
+        self.compare_file: str | None = None
         self.case = self._load_case()
         self.tasks = TaskBar()
 
@@ -346,6 +354,9 @@ class MainWindow(QMainWindow):
         self.a_frame.setShortcut("Ctrl+E")
         self.a_seq = m_exp.addAction(theme.icon("images"), "Tramo como imágenes…", self.export_sequence)
         m_exp.addSeparator()
+        m_exp.addAction(theme.icon("volume-2"), "Extraer audio…", self.extract_audio)
+        m_exp.addAction(theme.icon("list-video"), "Extraer subtítulos", self.extract_subs)
+        m_exp.addSeparator()
         self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
         self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas o la ficha técnica")
         self.exp_btn.setMenu(m_exp)
@@ -357,6 +368,10 @@ class MainWindow(QMainWindow):
         self.a_cut.setShortcut("Ctrl+K")
         self.a_remux = m_ed.addAction(theme.icon("repeat-2"), "Cambiar formato sin recodificar…", self.remux)
         self.a_enc = m_ed.addAction(theme.icon("cpu"), "Recodificar…", self.encode)
+        m_ed.addAction(theme.icon("rotate-cw"), "Girar sin recodificar…", self.rotate)
+        m_ed.addSeparator()
+        m_ed.addAction(theme.icon("film"), "Unir vídeos…", self.join_videos)
+        m_ed.addAction(theme.icon("cpu"), "Recodificar varios archivos…", self.batch_encode)
         self.edit_btn = _tb("Editar vídeo  ▾", "film", "Recortar, cambiar de contenedor o recodificar")
         self.edit_btn.setMenu(m_ed)
         self.edit_btn.setPopupMode(QToolButton.InstantPopup)
@@ -393,6 +408,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self._tab_image(), "Imagen")
         self.tabs.addTab(self._tab_file(), "Archivo")
         self.tabs.addTab(self._tab_range(), "Tramo")
+        self.tabs.addTab(self._tab_measure(), "Medir")
         panel = QWidget()
         panel.setObjectName("panel")
         panel.setAttribute(Qt.WA_StyledBackground, True)
@@ -583,6 +599,82 @@ class MainWindow(QMainWindow):
         row.addWidget(loop)
         row.addWidget(clear)
         lay.addLayout(row)
+        lay.addSpacing(8)
+        lay.addWidget(_section("Varios segmentos"))
+        self.seg_list = QListWidget()
+        self.seg_list.setMaximumHeight(120)
+        self.seg_list.itemDoubleClicked.connect(lambda it: self.goto_frame(self.segments[self.seg_list.row(it)][0]))
+        lay.addWidget(self.seg_list)
+        row = QHBoxLayout()
+        add = QPushButton("  Añadir tramo")
+        add.setIcon(theme.icon("list-video"))
+        add.setProperty("iconName", "list-video")
+        add.clicked.connect(self.add_segment)
+        rem = QPushButton("Quitar")
+        rem.clicked.connect(self.remove_segment)
+        exp = QPushButton("Exportar…")
+        exp.setObjectName("primary")
+        exp.clicked.connect(self.export_segments)
+        for b in (add, rem, exp):
+            row.addWidget(b)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        return w
+
+    def _tab_measure(self) -> QWidget:
+        w, lay = self._page()
+        lay.addWidget(_section("Medir entre dos fotogramas"))
+        self.meas_rows = {}
+        for key, label in (("a", "Punto A"), ("b", "Punto B")):
+            row = QHBoxLayout()
+            lab = QLabel(label)
+            lab.setFixedWidth(64)
+            val = QLabel("—")
+            val.setFont(theme.mono_font(theme.FONT_S - 1))
+            row.addWidget(lab)
+            row.addWidget(val, 1)
+            row.addWidget(_tb(icon="flag", tip=f"Marcar {label} aquí ({key.upper()})",
+                              slot=lambda _=False, k=key: self.mark_measure(k)))
+            row.addWidget(_tb(icon="crosshair", tip="Ir a este punto",
+                              slot=lambda _=False, k=key: self.meas[k] is not None and self.goto_frame(self.meas[k])))
+            lay.addLayout(row)
+            self.meas_rows[key] = val
+        self.meas_out = QLabel("Marque el punto A y el punto B (teclas A y B) en los fotogramas que quiera medir.")
+        self.meas_out.setWordWrap(True)
+        self.meas_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.meas_out)
+        lay.addSpacing(4)
+        lay.addWidget(_section("Velocidad"))
+        row = QHBoxLayout()
+        row.addWidget(QLabel("Distancia"))
+        self.dist = QDoubleSpinBox()
+        self.dist.setRange(0, 100000)
+        self.dist.setDecimals(2)
+        self.dist.setSuffix(" m")
+        self.dist.valueChanged.connect(self._update_measure)
+        row.addWidget(self.dist, 1)
+        lay.addLayout(row)
+        self.speed_out = QLabel("—")
+        self.speed_out.setStyleSheet(f"font-size:{theme.FONT_L + 2}pt;font-weight:600")
+        self.speed_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.speed_out)
+        note = QLabel("El tiempo se calcula con las marcas de tiempo reales de cada fotograma, no con los fps "
+                      "declarados, así que vale también para vídeos de frecuencia variable.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        row = QHBoxLayout()
+        cp = QPushButton("Copiar")
+        cp.clicked.connect(lambda: QApplication.clipboard().setText(self._measure_text()))
+        lg = QPushButton("  Añadir al registro")
+        lg.setIcon(theme.icon("clipboard-list"))
+        lg.setProperty("iconName", "clipboard-list")
+        lg.clicked.connect(self.log_measure)
+        clr = QPushButton("Borrar")
+        clr.clicked.connect(self.clear_measure)
+        for b in (cp, lg, clr):
+            row.addWidget(b)
+        lay.addLayout(row)
         lay.addStretch(1)
         return w
 
@@ -611,6 +703,15 @@ class MainWindow(QMainWindow):
         v.addAction("Reducir", self.view.zoom_out, "-")
         v.addAction("Ver la imagen completa", self.view.reset_view, "0")
         v.addAction("Línea de tiempo completa", self.timeline.reset_zoom)
+        v.addSeparator()
+        v.addAction("Comparar con otro vídeo…", self.compare_with)
+        v.addAction("Terminar comparación", self.end_compare)
+        v.addSeparator()
+        v.addAction("Detectar cambios de escena", self.detect_scenes)
+        v.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "PgDown")
+        v.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "PgUp")
+        self.sub_menu = v.addMenu("Subtítulos")
+        self.sub_menu.aboutToShow.connect(self._fill_sub_menu)
         v.addSeparator()
         self.hud_act = QAction("Mostrar datos sobre el vídeo", self, checkable=True)
         self.hud_act.setChecked(self.settings.value("hud", False, bool))
@@ -764,6 +865,17 @@ class MainWindow(QMainWindow):
         self.state.opened_at = datetime.now().astimezone().isoformat(timespec="seconds")
         self._add_recent(self.state.path)
         self.in_f = self.out_f = None
+        self.segments = []
+        self.seg_list.clear()
+        self.scenes = []
+        self.timeline.set_scenes([])
+        self.clear_measure()
+        if self.compare_file:
+            self.compare_file = None
+            try:
+                self.p["lavfi-complex"] = ""
+            except Exception:
+                pass
         self.loop_btn.setChecked(False)
         self.timeline.set_range(None, None)
         self.timeline.set_keyframes([])
@@ -1175,6 +1287,10 @@ class MainWindow(QMainWindow):
             self.mark_out()
         elif k == Qt.Key_L:
             self.loop_btn.toggle()
+        elif k == Qt.Key_A and not ctrl:
+            self.mark_measure("a")
+        elif k == Qt.Key_B and not ctrl:
+            self.mark_measure("b")
         elif k == Qt.Key_Escape and self.isFullScreen():
             self.toggle_fullscreen()
         else:
@@ -1252,9 +1368,10 @@ class MainWindow(QMainWindow):
             return
         if not self._need_video():
             return
-        fmt, ok = QInputDialog.getItem(self, "Exportar fotograma", "Formato:", list(ops.IMAGE_FORMATS), 0, False)
-        if not ok:
+        dlg = ExportFrameDialog(self.current_frame(), self)
+        if not dlg.exec():
             return
+        fmt, annotate = dlg.fmt.currentText(), dlg.annotate.isChecked()
         ext = ops.IMAGE_FORMATS[fmt]
         idx = self.state.index
         i = self.current_frame()
@@ -1272,6 +1389,13 @@ class MainWindow(QMainWindow):
                 f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
                 f"Sin ajustes de imagen (fotograma original decodificado)\n", encoding="utf-8")
             res.outputs.append(str(sidecar))
+            if annotate:
+                ann = ops.unique_path(out.with_name(out.stem + "_con_datos.png"))
+                ops.annotate_image(str(out), ann, [
+                    f"Fotograma {i}  ·  {human_time(t)}  ({t:.6f} s)",
+                    f"Origen: {Path(src).name}",
+                    f"SHA-256: {sha}"])
+                res.outputs.append(str(ann))
             finish(self, self.case, self.state, "Exportación de fotograma", res, {"fotograma": i, "tiempo": t})
 
         run_with_progress(self, f"Exportando fotograma {i}",
@@ -1329,6 +1453,271 @@ class MainWindow(QMainWindow):
 
     def show_log(self):
         LogDialog(self.case, self).exec()
+
+    # ================================================================== versión 0.3
+    def add_segment(self):
+        r = self._range()
+        if not r:
+            self._need_range("Añadir segmento")
+            return
+        self.segments.append(r)
+        self.segments.sort()
+        self._refresh_segments()
+        self.clear_range()
+
+    def remove_segment(self):
+        row = self.seg_list.currentRow()
+        if 0 <= row < len(self.segments):
+            self.segments.pop(row)
+            self._refresh_segments()
+
+    def _refresh_segments(self):
+        idx = self.state.index
+        self.seg_list.clear()
+        for n, (a, b) in enumerate(self.segments):
+            ta, tb = idx.times[a], idx.times[b] + idx.duration_of(b)
+            self.seg_list.addItem(f"{n + 1}.  {a}–{b}   ({human_time(ta)} · {tb - ta:.2f} s)")
+
+    def export_segments(self):
+        if not self._need_video():
+            return
+        if not self.segments:
+            QMessageBox.information(self, "Segmentos", "Marque un tramo y pulse «Añadir tramo» para cada segmento.")
+            return
+        mode, ok = QInputDialog.getItem(self, "Exportar segmentos", "¿Cómo?",
+                                        ["Un archivo por segmento", "Todos unidos en un archivo"], 0, False)
+        if not ok:
+            return
+        idx = self.state.index
+        segs = []
+        for a, b in self.segments:
+            k = idx.prev_key(a)
+            segs.append((idx.times[k], idx.times[b] + idx.duration_of(b), k, b))
+        ext = Path(self.state.path).suffix
+        out_dir = self.case.sub("cortes")
+        run_with_progress(self, f"Exportando {len(segs)} segmentos", ops.cut_segments, self.state.path, segs,
+                          out_dir, Path(self.state.path).stem, ext, mode.startswith("Todos"),
+                          on_done=lambda r: finish(self, self.case, self.state, "Segmentos sin pérdida", r,
+                                                   {"segmentos": [[s[2], s[3]] for s in segs],
+                                                    "unidos": mode.startswith("Todos")}))
+
+    def join_videos(self):
+        initial = [self.state.path] if self.state.path and not self.state.is_image else []
+        JoinDialog(self.case, initial, self).exec()
+
+    def batch_encode(self):
+        initial = [self.state.path] if self.state.path and not self.state.is_image else []
+        BatchEncodeDialog(self.case, initial, self).exec()
+
+    def rotate(self):
+        if self._need_video():
+            RotateDialog(self.state, self.case, self).exec()
+
+    def extract_audio(self):
+        if not self._need_video():
+            return
+        mode, ok = QInputDialog.getItem(self, "Extraer audio", "Formato:",
+                                        ["Copia exacta de la pista original", "WAV sin compresión"], 0, False)
+        if not ok:
+            return
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        run_with_progress(self, "Extrayendo audio", ops.extract_audio, self.state.path, self.case.sub("audio"),
+                          Path(self.state.path).stem, "copy" if mode.startswith("Copia") else "wav", duration=dur,
+                          on_done=lambda r: finish(self, self.case, self.state, "Extracción de audio", r))
+
+    def extract_subs(self):
+        if self._need_video():
+            run_with_progress(self, "Extrayendo subtítulos", ops.extract_subtitles, self.state.path,
+                              self.case.sub("subtitulos"), Path(self.state.path).stem,
+                              on_done=lambda r: finish(self, self.case, self.state, "Extracción de subtítulos", r))
+
+    def _fill_sub_menu(self):
+        m = self.sub_menu
+        m.clear()
+        tracks = [t for t in (self.p.track_list or []) if t.get("type") == "sub"]
+        off = m.addAction("Sin subtítulos", lambda: setattr(self.p, "sid", "no"))
+        off.setCheckable(True)
+        off.setChecked(not any(t.get("selected") for t in tracks))
+        for t in tracks:
+            label = f"{t.get('id')}: {t.get('lang') or ''} {t.get('title') or ''} ({t.get('codec')})"
+            a = m.addAction(label, lambda tid=t.get("id"): setattr(self.p, "sid", tid))
+            a.setCheckable(True)
+            a.setChecked(bool(t.get("selected")))
+        m.addSeparator()
+        m.addAction("Cargar archivo de subtítulos…", self._load_subs)
+
+    def _load_subs(self):
+        f, _ = QFileDialog.getOpenFileName(self, "Subtítulos", str(Path(self.state.path or Path.home()).parent),
+                                           "Subtítulos (*.srt *.ass *.ssa *.vtt *.sub);;Todos (*)")
+        if f:
+            self.p.command("sub-add", f, "select")
+
+    # ------------------------------------------------------------------ escenas
+    def detect_scenes(self):
+        if not self._need_video():
+            return
+        thr, ok = QInputDialog.getDouble(self, "Detectar cambios de escena",
+                                         "Sensibilidad (0,1 = muy sensible · 0,5 = solo cortes claros):", 0.3, 0.05,
+                                         0.9, 2)
+        if not ok:
+            return
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        path = self.state.path
+
+        def done(times):
+            if path != self.state.path:
+                return
+            self.scenes = times
+            self.timeline.set_scenes(times)
+            self.case.log("Detección de cambios de escena", entrada=path, entrada_sha256=self.state.sha256,
+                          detalles={"umbral": thr, "cambios": len(times), "tiempos": [round(t, 6) for t in times[:500]]})
+            toast(self, f"{len(times)} cambios de escena",
+                  "Marcados en violeta en la línea de tiempo. Re Pág / Av Pág para saltar entre ellos.")
+
+        run_with_progress(self, "Detectando cambios de escena", ops.detect_scenes, path, thr, duration=dur,
+                          on_done=done)
+
+    def goto_scene(self, d: int):
+        if not self.scenes:
+            return
+        t = self._time() or 0.0
+        if d > 0:
+            nxt = [s for s in self.scenes if s > t + 0.001]
+            if nxt:
+                self.p.pause = True
+                self.seek_abs(nxt[0])
+        else:
+            prv = [s for s in self.scenes if s < t - 0.001]
+            if prv:
+                self.p.pause = True
+                self.seek_abs(prv[-1])
+
+    # ------------------------------------------------------------------ comparar
+    def compare_with(self):
+        if not self._need_video():
+            return
+        f, _ = QFileDialog.getOpenFileName(self, "Vídeo para comparar", str(Path(self.state.path).parent),
+                                           VIDEO_FILTER)
+        if not f:
+            return
+        mode, ok = QInputDialog.getItem(self, "Comparar", "Modo:", [
+            "Lado a lado", "Diferencia (resalta lo que cambia entre los dos)", "Superpuestos al 50 %"], 0, False)
+        if not ok:
+            return
+        ref = "[vid2][vid1]scale2ref=w=oh*mdar:h=ih[v2][v1]" if mode == "Lado a lado" else "[vid2][vid1]scale2ref[v2][v1]"
+        if mode == "Lado a lado":
+            vgraph = f"{ref};[v1][v2]hstack[vo]"
+        elif mode.startswith("Diferencia"):
+            vgraph = f"{ref};[v1]format=yuv444p[a];[v2]format=yuv444p[b];[a][b]blend=all_mode=difference[vo]"
+        else:
+            vgraph = f"{ref};[v1]format=yuv444p[a];[v2]format=yuv444p[b];[a][b]blend=all_mode=normal:all_opacity=0.5[vo]"
+        has_audio = any(s.get("codec_type") == "audio" for s in (self.state.info or {}).get("streams", []))
+        graph = vgraph + (";[aid1]anull[ao]" if has_audio else "")
+        t = self._time() or 0.0
+        self.compare_file = f
+        try:
+            self.p["lavfi-complex"] = graph
+            self.p.loadfile(self.state.view_path, external_files=f, start=str(t))
+            self.p.pause = True
+        except Exception as e:  # noqa: BLE001
+            self.compare_file = None
+            QMessageBox.warning(self, "Comparar", f"No se pudo comparar: {e}")
+            return
+        self.case.log("Comparación visual", entrada=self.state.path, entrada_sha256=self.state.sha256,
+                      detalles={"comparado_con": f, "modo": mode})
+        toast(self, "Comparando", f"{Path(self.state.path).name}  ↔  {Path(f).name}\nVer > Terminar comparación "
+                                  "para volver.", timeout_ms=9000)
+
+    def end_compare(self):
+        if not self.compare_file:
+            return
+        t = self._time() or 0.0
+        self.compare_file = None
+        self.p["lavfi-complex"] = ""
+        self.p.loadfile(self.state.view_path, start=str(t))
+        self.p.pause = True
+
+    # ------------------------------------------------------------------ medir
+    def mark_measure(self, key: str):
+        if not len(self.state.index) or self.state.is_image:
+            return
+        self.meas[key] = self.current_frame()
+        self.tabs.setCurrentIndex(3)
+        self._update_measure()
+
+    def clear_measure(self):
+        self.meas = {"a": None, "b": None}
+        if hasattr(self, "meas_rows"):
+            self._update_measure()
+
+    def _measure_values(self) -> dict | None:
+        a, b = self.meas["a"], self.meas["b"]
+        idx = self.state.index
+        if a is None or b is None or not len(idx):
+            return None
+        a, b = sorted((a, b))
+        dt = idx.times[b] - idx.times[a]
+        n = b - a
+        vs = media.main_video_stream(self.state.info or {}) or {}
+        fps = media.parse_rate(vs.get("r_frame_rate"))
+        an = self.state.analysis
+        distinct = None
+        if an and b < len(an.near_dup):
+            distinct = sum(1 for i in range(a + 1, b + 1) if not an.near_dup[i])
+        d = self.dist.value()
+        return {"a": a, "b": b, "ta": idx.times[a], "tb": idx.times[b], "frames": n, "dt": dt,
+                "dt_nominal": n / fps if fps else None, "fps": fps, "distinct": distinct, "dist": d,
+                "ms": d / dt if d and dt > 0 else None}
+
+    def _update_measure(self, *_):
+        idx = self.state.index
+        for k, val in self.meas_rows.items():
+            f = self.meas[k]
+            val.setText(f"{f} · {human_time(idx.times[f])}" if f is not None and len(idx) and f < len(idx) else "—")
+        self.timeline.set_measure([idx.times[f] if f is not None and f < len(idx) else None
+                                   for f in (self.meas["a"], self.meas["b"])] if len(idx) else [])
+        v = self._measure_values()
+        if not v:
+            self.meas_out.setText("Marque el punto A y el punto B (teclas A y B) en los fotogramas que quiera medir.")
+            self.speed_out.setText("—")
+            return
+        lines = [f"<b>{v['frames']}</b> intervalos de fotograma · <b>{v['dt']:.6f} s</b> reales"]
+        if v["dt_nominal"] is not None:
+            diff = v["dt_nominal"] - v["dt"]
+            warn = abs(diff) > max(0.0005, 0.01 * v["dt"])
+            col = theme.colors()["warn"] if warn else theme.colors()["muted"]
+            lines.append(f"<span style='color:{col}'>Con {v['fps']:.3f} fps declarados serían {v['dt_nominal']:.6f} s "
+                         f"({diff:+.6f} s)</span>")
+        if v["distinct"] is not None:
+            lines.append(f"{v['distinct']} fotogramas distintos (sin contar repetidos)")
+        self.meas_out.setText("<br>".join(lines))
+        if v["ms"]:
+            self.speed_out.setText(f"{v['ms'] * 3.6:.2f} km/h  ·  {v['ms']:.2f} m/s")
+        else:
+            self.speed_out.setText("Indique la distancia para calcular la velocidad")
+
+    def _measure_text(self) -> str:
+        v = self._measure_values()
+        if not v:
+            return ""
+        t = (f"Archivo: {self.state.path}\nSHA-256: {self.state.sha256}\n"
+             f"Punto A: fotograma {v['a']} ({v['ta']:.6f} s)\nPunto B: fotograma {v['b']} ({v['tb']:.6f} s)\n"
+             f"Intervalos: {v['frames']}\nTiempo real: {v['dt']:.6f} s\n")
+        if v["dt_nominal"] is not None:
+            t += f"Tiempo con fps declarados ({v['fps']:.3f}): {v['dt_nominal']:.6f} s\n"
+        if v["distinct"] is not None:
+            t += f"Fotogramas distintos: {v['distinct']}\n"
+        if v["ms"]:
+            t += f"Distancia: {v['dist']:.2f} m\nVelocidad: {v['ms']:.3f} m/s = {v['ms'] * 3.6:.2f} km/h\n"
+        return t
+
+    def log_measure(self):
+        v = self._measure_values()
+        if not v:
+            return
+        self.case.log("Medición entre fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
+                      detalles={k: (round(x, 6) if isinstance(x, float) else x) for k, x in v.items()})
+        toast(self, "Medición añadida al registro", self._measure_text().splitlines()[-1])
 
     # ================================================================== ayuda
     def show_keys(self):

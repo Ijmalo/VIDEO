@@ -31,6 +31,8 @@ class Timeline(QWidget):
         self.out_t: float | None = None
         self.key_times: list[float] = []
         self.marks: list[float] = []
+        self.scenes: list[float] = []
+        self.measure: list[float] = []
         self.view0 = 0.0  # ventana visible (zoom de la línea de tiempo)
         self.view1 = 0.0
         self._hover: float | None = None
@@ -62,6 +64,14 @@ class Timeline(QWidget):
 
     def set_marks(self, times: list[float]):
         self.marks = times
+        self.update()
+
+    def set_scenes(self, times: list[float]):
+        self.scenes = times
+        self.update()
+
+    def set_measure(self, times: list[float]):
+        self.measure = times
         self.update()
 
     # ------------------------------------------------------------------ geometría
@@ -150,6 +160,20 @@ class Timeline(QWidget):
             for m in vis_marks[:6000]:
                 x = self._x(m)
                 p.drawLine(QPointF(x, tr.top()), QPointF(x, tr.top() + 4))
+        # cambios de escena
+        if self.scenes:
+            p.setPen(QPen(QColor("#a78bfa"), 2))
+            for sc in self.scenes:
+                if self.view0 <= sc <= self.view1:
+                    x = self._x(sc)
+                    p.drawLine(QPointF(x, tr.top() - 2), QPointF(x, tr.bottom() + 2))
+        # puntos de medición A y B
+        for name, mt in zip("AB", self.measure):
+            if mt is not None and self.view0 <= mt <= self.view1:
+                x = self._x(mt)
+                p.setPen(QPen(QColor("#22d3ee"), 2))
+                p.drawLine(QPointF(x, tr.top()), QPointF(x, self.height() - 4))
+                p.drawText(QRectF(x + 3, tr.bottom() + 1, 14, 14), Qt.AlignLeft, name)
         # cabezal
         x = self._x(self.position)
         p.setPen(QPen(QColor(c["text"]), 2))

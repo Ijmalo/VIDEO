@@ -1,0 +1,237 @@
+"""Diálogos de la versión 0.3: unir vídeos, girar sin recodificar, conversión por lotes
+y exportación de fotograma con datos impresos."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+                               QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QRadioButton,
+                               QVBoxLayout)
+
+from .. import media, operations as ops
+from ..hashing import sha256
+from .ops_dialogs import finish, run_with_progress
+
+VIDEO_FILES = ("Vídeos (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.flv *.webm *.3gp *.m4v "
+               "*.dav *.264 *.h264 *.265 *.hevc *.mxf);;Todos (*)")
+
+
+class FileListWidget(QVBoxLayout):
+    """Lista ordenable de archivos con botones Añadir / Subir / Bajar / Quitar."""
+
+    def __init__(self, initial: list[str] | None = None):
+        super().__init__()
+        self.list = QListWidget()
+        for f in initial or []:
+            self.list.addItem(f)
+        self.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        for text, slot in (("Añadir…", self._add), ("Subir", lambda: self._move(-1)), ("Bajar", lambda: self._move(1)),
+                           ("Quitar", self._remove)):
+            b = QPushButton(text)
+            b.clicked.connect(slot)
+            row.addWidget(b)
+        row.addStretch(1)
+        self.addLayout(row)
+
+    def _add(self):
+        files, _ = QFileDialog.getOpenFileNames(None, "Añadir vídeos", "", VIDEO_FILES)
+        for f in files:
+            self.list.addItem(f)
+
+    def _move(self, d: int):
+        r = self.list.currentRow()
+        if r < 0 or not (0 <= r + d < self.list.count()):
+            return
+        it = self.list.takeItem(r)
+        self.list.insertItem(r + d, it)
+        self.list.setCurrentRow(r + d)
+
+    def _remove(self):
+        for it in self.list.selectedItems():
+            self.list.takeItem(self.list.row(it))
+
+    def files(self) -> list[str]:
+        return [self.list.item(i).text() for i in range(self.list.count())]
+
+
+class _Base(QDialog):
+    def _buttons(self, lay, ok_text: str):
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText(ok_text)
+        bb.button(QDialogButtonBox.Ok).setObjectName("primary")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+
+def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: dict | None = None):
+    case.log(action, entrada=" | ".join(inputs),
+             entrada_sha256=" | ".join(sha256(f) for f in inputs),
+             salidas=ops.outputs_with_hash(res.outputs), comando=res.command, detalles=details)
+
+
+class JoinDialog(_Base):
+    def __init__(self, case, initial: list[str] | None = None, parent=None):
+        super().__init__(parent)
+        self.case = case
+        self.setWindowTitle("Unir vídeos")
+        self.resize(640, 440)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Vídeos en el orden en que se unirán:"))
+        self.files = FileListWidget(initial)
+        lay.addLayout(self.files, 1)
+        self.lossless = QRadioButton("Sin pérdida (todos con el mismo códec, tamaño y pistas; p. ej. trozos de una "
+                                     "misma cámara)")
+        self.reenc = QRadioButton("Recodificar a H.264 (vídeos distintos; se ajustan al tamaño del primero)")
+        self.lossless.setChecked(True)
+        lay.addWidget(self.lossless)
+        lay.addWidget(self.reenc)
+        self._buttons(lay, "Unir")
+
+    def go(self):
+        files = self.files.files()
+        if len(files) < 2:
+            QMessageBox.information(self, "Unir vídeos", "Añada al menos dos vídeos.")
+            return
+        lossless = self.lossless.isChecked()
+        if lossless:
+            why = ops.check_concat_compatible(files)
+            if why:
+                if QMessageBox.question(self, "Unir vídeos", why + "\n\n¿Recodificar a H.264?") != QMessageBox.Yes:
+                    return
+                lossless = False
+        ext = Path(files[0]).suffix if lossless else ".mp4"
+        out = ops.unique_path(self.case.sub("unidos") / f"{Path(files[0]).stem}_unido_{len(files)}{ext}")
+        dur = sum(media.fnum(media.probe(f).get("format", {}).get("duration"), 0.0) or 0.0 for f in files)
+        fn = ops.concat_lossless if lossless else ops.concat_reencode
+        parent, case = self.parent(), self.case
+        self.accept()
+
+        def done(res):
+            _log_many(case, "Unión de vídeos" + (" sin pérdida" if lossless else " (recodificado)"), res, files)
+            from ..ui.feedback import toast
+            toast(parent, "Vídeos unidos", Path(res.outputs[0]).name, folder=str(out.parent))
+
+        run_with_progress(parent, "Uniendo vídeos", fn, files, out, duration=dur, on_done=done)
+
+
+class RotateDialog(_Base):
+    def __init__(self, state, case, parent=None):
+        super().__init__(parent)
+        self.state, self.case = state, case
+        self.setWindowTitle("Girar sin recodificar")
+        lay = QVBoxLayout(self)
+        lbl = QLabel("Marca el vídeo para que los reproductores lo muestren girado. La imagen no se recodifica "
+                     "(funciona con MP4 y MOV).")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        form = QFormLayout()
+        self.rot = QComboBox()
+        self.rot.addItems(list(ops.ROTATIONS))
+        form.addRow("Giro:", self.rot)
+        lay.addLayout(form)
+        self._buttons(lay, "Girar")
+
+    def go(self):
+        deg = ops.ROTATIONS[self.rot.currentText()]
+        ext = Path(self.state.path).suffix.lower()
+        ext = ext if ext in (".mp4", ".mov", ".m4v") else ".mp4"
+        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_girado{ext}")
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        self.accept()
+        run_with_progress(self.parent(), "Girando", ops.rotate_lossless, self.state.path, out, deg, duration=dur,
+                          on_done=lambda r: finish(self.parent(), self.case, self.state, "Giro sin recodificar", r,
+                                                   {"giro": self.rot.currentText()}))
+
+
+class BatchEncodeDialog(_Base):
+    def __init__(self, case, initial: list[str] | None = None, parent=None):
+        super().__init__(parent)
+        self.case = case
+        self.setWindowTitle("Recodificar varios archivos")
+        self.resize(640, 480)
+        ops.register_hw_presets()
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Archivos (se procesan uno detrás de otro):"))
+        self.files = FileListWidget(initial)
+        lay.addLayout(self.files, 1)
+        form = QFormLayout()
+        self.preset = QComboBox()
+        self.preset.addItems(list(ops.ENCODE_PRESETS))
+        form.addRow("Perfil:", self.preset)
+        self.scale = QComboBox()
+        self.scale.addItems(list(ops.SCALES))
+        form.addRow("Tamaño:", self.scale)
+        self.deint = QCheckBox("Desentrelazar")
+        form.addRow(self.deint)
+        lay.addLayout(form)
+        self._buttons(lay, "Recodificar")
+
+    def go(self):
+        files = self.files.files()
+        if not files:
+            return
+        preset, scale, deint = self.preset.currentText(), self.scale.currentText(), self.deint.isChecked()
+        ext = ops.ENCODE_PRESETS[preset]["ext"]
+        out_dir = self.case.sub("recodificados")
+        parent, case = self.parent(), self.case
+        self.accept()
+
+        def work(progress=None, cancelled=None):
+            done, errors = [], []
+            for i, f in enumerate(files):
+                if cancelled and cancelled():
+                    break
+                try:
+                    out = ops.unique_path(out_dir / f"{Path(f).stem}_recodificado{ext}")
+                    dur = media.fnum(media.probe(f).get("format", {}).get("duration"))
+
+                    def sub(v, i=i):
+                        if progress:
+                            progress((i + v) / len(files))
+                    r = ops.encode(f, out, preset, scale=scale, deinterlace=deint, duration=dur, progress=sub,
+                                   cancelled=cancelled)
+                    done.append((f, r))
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{Path(f).name}: {str(e).splitlines()[-1] if str(e) else e}")
+            return done, errors
+
+        def on_done(res):
+            done, errors = res
+            for f, r in done:
+                _log_many(case, "Recodificación por lotes (derivado)", r, [f], {"perfil": preset, "escala": scale,
+                                                                                "desentrelazado": deint})
+            from ..ui.feedback import toast
+            toast(parent, f"{len(done)} de {len(files)} archivos recodificados", "; ".join(errors[:3]),
+                  level="warn" if errors else "ok", folder=str(out_dir), timeout_ms=0 if errors else 9000)
+
+        run_with_progress(parent, f"Recodificando {len(files)} archivos", work, on_done=on_done)
+
+
+class ExportFrameDialog(QDialog):
+    def __init__(self, frame: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"Exportar fotograma {frame}")
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.fmt = QComboBox()
+        self.fmt.addItems(list(ops.IMAGE_FORMATS))
+        form.addRow("Formato:", self.fmt)
+        lay.addLayout(form)
+        self.annotate = QCheckBox("Crear también una copia con los datos impresos debajo\n"
+                                  "(nº de fotograma, tiempo, archivo de origen y huella)")
+        self.annotate.setChecked(True)
+        lay.addWidget(self.annotate)
+        note = QLabel("La imagen principal es el fotograma original, sin ajustes de imagen.")
+        note.setObjectName("muted")
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Exportar")
+        bb.button(QDialogButtonBox.Ok).setObjectName("primary")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.setMinimumWidth(420)
+        lay.setAlignment(Qt.AlignTop)
