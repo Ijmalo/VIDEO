@@ -224,6 +224,9 @@ class MainWindow(QMainWindow):
         self._seek_guard.setSingleShot(True)
         self._seek_guard.timeout.connect(self._seek_timeout)
         self._overlay_wait = False
+        # Los codificadores por hardware se buscan al arrancar, en segundo plano, para que los
+        # perfiles por hardware salgan los primeros (y por defecto) al exportar.
+        jobs.start(lambda progress=None, cancelled=None: ops.register_hw_presets())
         self.strips = StripCache()
         self._scrub_idle = QTimer(self)
         self._scrub_idle.setSingleShot(True)
@@ -612,6 +615,7 @@ class MainWindow(QMainWindow):
         sp.setValue(default)
         s.valueChanged.connect(on_change)
         s.setProperty("default", default)
+        s._spin = sp
         r = _tb(icon="undo-2", tip="Restablecer", slot=lambda: s.setValue(default), name="small")
         r.setIconSize(QSize(14, 14))
         for wdg in (lab, s, sp, r):
@@ -625,7 +629,7 @@ class MainWindow(QMainWindow):
         self.sliders = {}
         for prop, label in (("brightness", "Brillo"), ("contrast", "Contraste"), ("gamma", "Gamma"),
                             ("saturation", "Saturación")):
-            self.sliders[prop] = self._adj_row(lay, label, -100, 100, lambda v, p=prop: setattr(self.p, p, v))
+            self.sliders[prop] = self._adj_row(lay, label, -100, 100, lambda v, p=prop: self._eq_changed(p, v))
         self.sharpen = self._adj_row(lay, "Nitidez", 0, 20, self._apply_filters)
         lay.addSpacing(4)
         lay.addWidget(_section("Niveles y curva"))
@@ -1214,7 +1218,7 @@ class MainWindow(QMainWindow):
             "ui": {"in_f": self.in_f, "out_f": self.out_f, "segments": list(self.segments),
                    "scenes": list(self.scenes), "events": list(self.events), "meas": dict(self.meas),
                    "t": self._target_time() or 0.0, "zoom": self.view._zoom, "pan": list(self.view._pan),
-                   "rot": self.rot.currentIndex()},
+                   "rot": self.rot.currentIndex(), "adj": self._get_adjust()},
         }
 
     def _switch_doc(self, i: int):
@@ -1326,6 +1330,9 @@ class MainWindow(QMainWindow):
                              on_done=lambda res, src=src: self._view_ready(src, res),
                              on_fail=lambda m, src=src: self._view_failed(src, m))
         self.rot.setCurrentIndex(0)
+        # Los ajustes de imagen son de cada archivo: al abrir uno nuevo se empieza sin ajustes y al
+        # volver a una pestaña se recuperan los suyos.
+        self._set_adjust(((restore or {}).get("ui") or {}).get("adj"))
         self.gps_lbl.hide()
         self._apply_mode()
         self.state.view_path = view_path
@@ -2057,35 +2064,59 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(e)
 
     # ================================================================== imagen
+    def _eq_changed(self, prop: str, value: int):
+        if getattr(self.view, "software_gl", False):
+            try:
+                self.p.command_async("set", prop, str(value))  # sin esperar: la ventana no se para
+            except Exception:
+                pass
+            self.view.refresh_magnifier()
+        else:
+            self._apply_filters()
+
     def _apply_filters(self, *_):
-        """Niveles, curva, grises y nitidez van en un sombreador de la tarjeta gráfica (instantáneo y sin
-        desactivar la decodificación por hardware). Solo «ecualizar histograma» necesita un filtro de
-        FFmpeg, porque depende de toda la imagen."""
+        """Los cambios de los controles se agrupan: aunque el deslizador mande muchos valores
+        seguidos, se aplica solo el último en cada vuelta de la interfaz (nunca se acumula retraso)."""
+        if not hasattr(self, "_adj_timer"):
+            self._adj_timer = QTimer(self)
+            self._adj_timer.setSingleShot(True)
+            self._adj_timer.setInterval(0)
+            self._adj_timer.timeout.connect(self._apply_filters_now)
+        self._adj_timer.start()
+
+    def _apply_filters_now(self):
+        """Todos los ajustes (brillo, contraste, gamma, saturación, nitidez, niveles, curva, grises y
+        ecualizar histograma) van en un sombreador de la tarjeta gráfica cuyo código no cambia al
+        mover un control (los valores van en una textura): mpv reutiliza el programa compilado. Las
+        órdenes a mpv son asíncronas para que la ventana nunca espere."""
         from . import gpu_adjust
         if getattr(self.view, "software_gl", False):
             return self._apply_filters_vf()
-        src = gpu_adjust.shader(self.lv_black.value(), self.lv_white.value(), self.curve.currentData() or "",
-                                self.gray.isChecked(), self.sharpen.value())
+        params = gpu_adjust.live_params(*self.view_eq(), self.lv_black.value(), self.lv_white.value(),
+                                        self.gray.isChecked(), self.sharpen.value())
+        curve, heq = self.curve.currentData() or "", self.histeq.isChecked()
+        src = None if gpu_adjust.is_neutral(params, curve, heq) else gpu_adjust.live_shader(curve, heq, params)
         try:
             if src != getattr(self, "_shader_src", None):
                 self._shader_src = src
-                old = getattr(self, "_shader_file", None)
+                self._shader_files = getattr(self, "_shader_files", [])
+                self.p.command_async("change-list", "glsl-shaders", "clr", "")
                 if src:
                     self._shader_n = getattr(self, "_shader_n", 0) + 1
                     f = Path(self.tmp) / f"ajustes_{self._shader_n}.glsl"
                     f.parent.mkdir(parents=True, exist_ok=True)
                     f.write_text(src, encoding="utf-8")
-                    self.p["glsl-shaders"] = [str(f)]
-                    self._shader_file = f
-                else:
-                    self.p["glsl-shaders"] = []
-                    self._shader_file = None
-                if old:
-                    Path(old).unlink(missing_ok=True)
-            vf = "lavfi=[histeq=strength=0.25]" if self.histeq.isChecked() else ""
-            if vf != getattr(self, "_vf_now", ""):
-                self._vf_now = vf
-                self.p.vf = vf
+                    self.p.command_async("change-list", "glsl-shaders", "append", str(f))
+                    self._shader_files.append(f)
+                while len(self._shader_files) > 3:  # los anteriores ya no los usa mpv
+                    self._shader_files.pop(0).unlink(missing_ok=True)
+            if not getattr(self, "_mpv_eq_reset", False):
+                for prop in ("brightness", "contrast", "gamma", "saturation"):
+                    self.p.command_async("set", prop, "0")  # el ajuste lo hace el sombreador
+                self._mpv_eq_reset = True
+            if getattr(self, "_vf_now", "") != "":
+                self._vf_now = ""
+                self.p.command_async("set", "vf", "")
         except Exception as e:  # noqa: BLE001
             self.statusBar().showMessage(f"Ajuste no disponible: {e}", 5000)
         self.view.refresh_magnifier()
@@ -2112,17 +2143,50 @@ class MainWindow(QMainWindow):
         self.view.refresh_magnifier()
 
     def reset_adjust(self):
-        for s in self.sliders.values():
-            s.setValue(0)
-        self.sharpen.setValue(0)
-        self.lv_black.setValue(0)
-        self.lv_white.setValue(100)
-        self.curve.setCurrentIndex(0)
-        self.histeq.setChecked(False)
-        self.gray.setChecked(False)
-        self.deint.setChecked(False)
+        self._set_adjust(None)
         self.rot.setCurrentIndex(0)
         self.view.reset_view()
+
+    def _get_adjust(self) -> dict:
+        d = {k: sl.value() for k, sl in self.sliders.items()}
+        d.update(sharpen=self.sharpen.value(), black=self.lv_black.value(), white=self.lv_white.value(),
+                 curve=self.curve.currentIndex(), histeq=self.histeq.isChecked(), gray=self.gray.isChecked(),
+                 deint=self.deint.isChecked())
+        return d
+
+    def _set_adjust(self, d: dict | None):
+        """Pone los controles de imagen (sin ajustes si d es None) y aplica todo de una vez."""
+        d = d or {}
+        ws = list(self.sliders.values()) + [self.sharpen, self.lv_black, self.lv_white, self.curve, self.histeq,
+                                            self.gray, self.deint]
+        for w in ws:
+            w.blockSignals(True)
+        try:
+            for k, sl in self.sliders.items():
+                sl.setValue(int(d.get(k, 0)))
+            self.sharpen.setValue(int(d.get("sharpen", 0)))
+            self.lv_black.setValue(int(d.get("black", 0)))
+            self.lv_white.setValue(int(d.get("white", 100)))
+            self.curve.setCurrentIndex(int(d.get("curve", 0)))
+            self.histeq.setChecked(bool(d.get("histeq")))
+            self.gray.setChecked(bool(d.get("gray")))
+            self.deint.setChecked(bool(d.get("deint")))
+        finally:
+            for w in ws:
+                w.blockSignals(False)
+        # las casillas numéricas van enlazadas a los deslizadores por señales: se sincronizan aquí
+        for sl in list(self.sliders.values()) + [self.sharpen, self.lv_black, self.lv_white]:
+            sl._spin.blockSignals(True)
+            sl._spin.setValue(sl.value())
+            sl._spin.blockSignals(False)
+        if getattr(self.view, "software_gl", False):
+            for k, sl in self.sliders.items():
+                try:
+                    self.p.command_async("set", k, str(sl.value()))
+                except Exception:
+                    pass
+        self._set_deint(self.deint.isChecked())
+        self._apply_filters()
 
     def view_eq(self) -> tuple[int, int, int, int]:
         return tuple(self.sliders[k].value() for k in ("brightness", "contrast", "gamma", "saturation"))
@@ -3263,10 +3327,15 @@ class MainWindow(QMainWindow):
              else f"{no} Procesador"),
             ("Niveles, curvas, grises, nitidez", f"{ok} Tarjeta gráfica (sombreador, instantáneo)" if h["shaders"]
              else f"{no} Procesador (filtros de FFmpeg)"),
-            ("Ecualizar histograma", f"{no} Procesador (necesita analizar la imagen completa)"),
+            ("Ecualizar histograma", f"{ok} Tarjeta gráfica (histograma de cada fotograma)" if h["shaders"]
+             else f"{no} Procesador (filtros de FFmpeg)"),
+            ("Recodificar, unir, estabilizar, GIF", f"{ok} Decodificación por hardware (si falla, se repite por "
+                                                    "software automáticamente)"),
+            ("Miniaturas para arrastrar", f"{ok} Decodificación por hardware"),
             ("Codificar al exportar", "Buscando codificadores por hardware…"),
-            ("Análisis forense de fotogramas, huellas", f"{no} Procesador a propósito: decodificación exacta y "
-                                                         "reproducible, igual en cualquier equipo"),
+            ("Análisis forense, fotogramas exportados, corte inteligente, huellas",
+             f"{no} Procesador a propósito (imprescindible): resultado exacto y reproducible, igual en "
+             "cualquier equipo"),
         ]
         d = QDialog(self)
         d.setWindowTitle("Aceleración por hardware")
@@ -3284,8 +3353,9 @@ class MainWindow(QMainWindow):
             t.setItem(r, 1, QTableWidgetItem(v))
         t.resizeRowsToContents()
         lay.addWidget(t)
-        note = QLabel("Al exportar, los perfiles «por hardware» usan la gráfica; los demás perfiles usan el "
-                      "procesador porque dan más calidad por megabyte y el mismo resultado en todos los equipos.")
+        note = QLabel("Al recodificar, el perfil por hardware de este equipo aparece el primero y es el que se "
+                      "elige por defecto. Los perfiles sin pérdida y de edición (FFV1, ProRes, DNxHR, todos los "
+                      "fotogramas clave) usan el procesador porque la gráfica no los ofrece.")
         note.setWordWrap(True)
         lay.addWidget(note)
         bb = QDialogButtonBox(QDialogButtonBox.Close)

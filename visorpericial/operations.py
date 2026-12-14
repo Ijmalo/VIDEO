@@ -38,9 +38,44 @@ def fmt_t(t: float) -> str:
     return f"{max(0.0, t):.6f}"
 
 
+# Aceleración por hardware: activada siempre que se pueda. La decodificación por hardware se usa
+# al recodificar, unir, estabilizar y crear GIF; NO en la extracción de fotogramas, el corte
+# inteligente ni el análisis forense, donde se exige el mismo resultado exacto en cualquier equipo.
+HW_DECODE = True
+
+
+def hw_in() -> list[str]:
+    """Opciones de entrada para decodificar con la tarjeta gráfica (VideoToolbox, D3D11, NVDEC, QSV…)."""
+    return ["-hwaccel", "auto"] if HW_DECODE else []
+
+
+def _without_hw(args: list[str]) -> list[str]:
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+            continue
+        if a == "-hwaccel":
+            skip = True
+            continue
+        out.append(a)
+    return out
+
+
 def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                cancelled: Cancelled = None) -> list[str]:
-    """Ejecuta ffmpeg informando del progreso. Devuelve el comando completo."""
+    """Ejecuta ffmpeg informando del progreso. Devuelve el comando completo. Si falla con
+    decodificación por hardware (driver raro, formato no admitido), se repite por software."""
+    try:
+        return _run_ffmpeg(args, total, progress, cancelled)
+    except RuntimeError as e:
+        if "-hwaccel" not in args or "cancelada" in str(e) or (cancelled and cancelled()):
+            raise
+        return _run_ffmpeg(_without_hw(args), total, progress, cancelled)
+
+
+def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
+                cancelled: Cancelled = None) -> list[str]:
     cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + args
     proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     import threading
@@ -340,7 +375,7 @@ def stabilize_detect(src: str, trf: Path, shakiness: int, pre: list[str], post: 
                      total: float | None, progress: Progress, cancelled: Cancelled) -> list[str]:
     vf = ([crop] if crop else []) + [f"vidstabdetect=shakiness={min(10, shakiness // 2)}:accuracy=15:"
                                      f"result={_ff_path(str(trf))}"]
-    return run_ffmpeg(pre + ["-i", src] + post + ["-map", "0:v:0", "-vf", ",".join(vf), "-f", "null", "-"],
+    return run_ffmpeg(hw_in() + pre + ["-i", src] + post + ["-map", "0:v:0", "-vf", ",".join(vf), "-f", "null", "-"],
                       total, progress, cancelled)
 
 
@@ -425,7 +460,7 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
     else:
         a = p["a"] + (["-af", ",".join(af)] if af else [])
     rate = ["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode else ["-fps_mode", "passthrough"]
-    args = (pre + ["-i", src] + post + ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0"]
+    args = (hw_in() + pre + ["-i", src] + post + ["-map", "0:v:0", "-map", "0:a?", "-map_metadata", "0"]
             + (["-vf", ",".join(vf)] if vf else []) + p["v"] + a + rate + [str(out)])
     try:
         cmd = run_ffmpeg(args, total, progress, cancelled)
@@ -449,7 +484,7 @@ def make_gif(src: str, out: Path, start: float, end: float, fps: float = 10, wid
     """GIF animado de un tramo con paleta optimizada (dos fases en un solo comando)."""
     chain = ",".join((view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
     graph = f"[0:v]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
-    cmd = run_ffmpeg(["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
+    cmd = run_ffmpeg(hw_in() + ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
                       "-loop", "0", str(out)], end - start, progress, cancelled)
     return Result([str(out)], cmd)
 
@@ -845,15 +880,16 @@ def concat_reencode(files: list[str], out: Path, progress: Progress = None, canc
     has_audio = all(any(s.get("codec_type") == "audio" for s in media.probe(f).get("streams", [])) for f in files)
     args: list[str] = []
     for f in files:
-        args += ["-i", f]
+        args += hw_in() + ["-i", f]
     parts = []
     for i in range(len(files)):
         parts.append(f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
                      f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]")
     chain = "".join(f"[v{i}]" + (f"[{i}:a:0]" if has_audio else "") for i in range(len(files)))
     graph = ";".join(parts) + f";{chain}concat=n={len(files)}:v=1:a={1 if has_audio else 0}[v]" + ("[a]" if has_audio else "")
+    venc = hw_h264() or ["-c:v", "libx264", "-preset", "medium", "-crf", "16"]
     args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if has_audio else []) + [
-        "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-fps_mode", "vfr", str(out)]
+        *venc, "-fps_mode", "vfr", str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled)
     return Result([str(out)], cmd)
 
@@ -1018,11 +1054,25 @@ def available_hw_encoders() -> dict[str, list[str]]:
 
 
 _HW_DONE: list[str] | None = None
+_HW_H264: list[str] | None = None
+_HW_LOCK = __import__("threading").Lock()
+
+
+def hw_h264() -> list[str] | None:
+    """Argumentos del codificador H.264 por hardware de este equipo, o None."""
+    register_hw_presets()
+    return list(_HW_H264) if _HW_H264 else None
 
 
 def register_hw_presets() -> list[str]:
-    """Añade a ENCODE_PRESETS los perfiles por hardware disponibles en este equipo (una sola vez)."""
-    global _HW_DONE
+    """Pone al principio de ENCODE_PRESETS los perfiles por hardware disponibles en este equipo
+    (una sola vez), para que sean la opción por defecto."""
+    with _HW_LOCK:
+        return _register_hw_presets()
+
+
+def _register_hw_presets() -> list[str]:
+    global _HW_DONE, _HW_H264
     if _HW_DONE is not None:
         return _HW_DONE
     names = {"videotoolbox": "Apple", "nvenc": "NVIDIA", "qsv": "Intel Quick Sync", "amf": "AMD"}
@@ -1030,10 +1080,18 @@ def register_hw_presets() -> list[str]:
     for enc, vargs in available_hw_encoders().items():
         codec = "H.264" if enc.startswith("h264") else "H.265"
         vendor = next(v for k, v in names.items() if k in enc)
-        label = f"{codec} por hardware {vendor} (rápido, MP4)"
-        ENCODE_PRESETS[label] = {"ext": ".mp4", "v": vargs + ["-pix_fmt", "yuv420p"] if "videotoolbox" not in enc
-                                 else vargs, "a": ["-c:a", "aac", "-b:a", "192k"], "hw": True}
+        label = f"{codec} por hardware {vendor} (rápido, MP4) · recomendado"
+        v = vargs + ["-pix_fmt", "yuv420p"] if "videotoolbox" not in enc else vargs
+        ENCODE_PRESETS[label] = {"ext": ".mp4", "v": v, "a": ["-c:a", "aac", "-b:a", "192k"], "hw": True}
+        if enc.startswith("h264") and _HW_H264 is None:
+            _HW_H264 = v
         added.append(label)
+    if added:
+        hw = {k: ENCODE_PRESETS[k] for k in added}
+        rest = {k: v for k, v in ENCODE_PRESETS.items() if k not in added}
+        ENCODE_PRESETS.clear()
+        ENCODE_PRESETS.update(hw)
+        ENCODE_PRESETS.update(rest)
     _HW_DONE = added
     return added
 

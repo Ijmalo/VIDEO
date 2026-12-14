@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.2 (prototipo)
+VISOR PERICIAL 0.8.3 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,19 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.8.3
+---------------------
+- AJUSTES POR ARCHIVO: brillo, contraste, niveles, curva, etc. afectan solo al archivo que se ve.
+  Cada pestaña guarda los suyos y un archivo nuevo se abre sin ajustes.
+- SATURACIÓN en todas las fotos: antes no hacía nada en PNG, HEIC, RAW y otras imágenes RGB.
+- AJUSTES SIN RETRASO: todos (también brillo, contraste, gamma, saturación y ecualizar histograma)
+  se calculan en la tarjeta gráfica; mover un control solo cambia un valor, sin recompilar nada.
+- ACELERACIÓN POR HARDWARE en todo lo posible: al recodificar, unir, estabilizar y crear GIF se
+  decodifica con la gráfica (si falla, se repite por software). El perfil de codificación por
+  hardware del equipo sale el primero y es el elegido por defecto. Solo usan el procesador, a
+  propósito, el análisis forense, los fotogramas exportados, el corte inteligente y las huellas,
+  porque deben dar exactamente el mismo resultado en cualquier equipo.
 
 Novedades de la 0.8.2
 ---------------------

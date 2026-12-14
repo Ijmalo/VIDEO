@@ -93,3 +93,25 @@ def test_big_images_not_rejected(tmp_path):
     ops._allow_big_images()
     from PIL import Image
     assert Image.MAX_IMAGE_PIXELS is None or Image.MAX_IMAGE_PIXELS >= 1_000_000_000
+
+
+def test_live_shader_same_code_for_any_value():
+    a = gpu_adjust.live_shader("", False, gpu_adjust.live_params(saturation=-100))
+    b = gpu_adjust.live_shader("", False, gpu_adjust.live_params(brightness=50, contrast=20))
+    code = lambda s: s.split("//!TEXTURE VISORPARAMS")[0]  # noqa: E731
+    assert code(a) == code(b) and a != b  # solo cambia la textura: mpv no recompila
+    assert "VISORCDF" in gpu_adjust.live_shader("", True)
+    assert gpu_adjust.is_neutral(gpu_adjust.live_params())
+    assert not gpu_adjust.is_neutral(gpu_adjust.live_params(saturation=-100))
+
+
+def test_hw_decode_fallback(tmp_path, media_dir):
+    out = tmp_path / "o.mp4"
+    ops.run_ffmpeg(["-hwaccel", "nonexistent_accel", "-i", str(media_dir / "cfr.mp4"), "-t", "0.5", str(out)])
+    assert out.stat().st_size > 0
+
+
+def test_hw_presets_first():
+    added = ops.register_hw_presets()
+    if added:
+        assert list(ops.ENCODE_PRESETS)[: len(added)] == added

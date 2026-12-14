@@ -85,16 +85,68 @@ def lut(black: int = 0, white: int = 100, curve: str = "") -> list[float] | None
     return out
 
 
-def shader(black: int = 0, white: int = 100, curve: str = "", gray: bool = False, sharpen: int = 0) -> str | None:
-    """Texto del sombreador de usuario de mpv, o None si no hay ajustes."""
+HIST_W, HIST_H = 128, 72  # muestra reducida para el histograma (9216 puntos)
+HISTEQ_STRENGTH = 0.25    # como histeq=strength=0.25 de FFmpeg
+
+_HIST_PASSES = f"""//!HOOK MAIN
+//!BIND HOOKED
+//!SAVE VISORSMALL
+//!WIDTH {HIST_W}
+//!HEIGHT {HIST_H}
+//!COMPONENTS 1
+//!DESC Visor Pericial: histograma (1/2)
+
+vec4 hook() {{
+    vec2 cell = 1.0 / vec2({HIST_W}.0, {HIST_H}.0);
+    float s = 0.0;
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) {{
+            vec2 p = HOOKED_pos + cell * (vec2(float(x), float(y)) - 1.5) / 4.0;
+            s += dot(HOOKED_tex(p).rgb, vec3(0.299, 0.587, 0.114));
+        }}
+    return vec4(clamp(s / 16.0, 0.0, 1.0));
+}}
+
+//!HOOK MAIN
+//!BIND VISORSMALL
+//!SAVE VISORCDF
+//!WIDTH 256
+//!HEIGHT 1
+//!COMPONENTS 1
+//!DESC Visor Pericial: histograma (2/2)
+
+vec4 hook() {{
+    float level = (floor(VISORSMALL_pos.x * 256.0) + 1.0) / 256.0;
+    float n = 0.0;
+    for (int y = 0; y < {HIST_H}; y++)
+        for (int x = 0; x < {HIST_W}; x++)
+            n += step(VISORSMALL_tex(vec2((float(x) + 0.5) / {HIST_W}.0, (float(y) + 0.5) / {HIST_H}.0)).r, level);
+    return vec4(n / {HIST_W * HIST_H}.0);
+}}
+
+"""
+
+
+def shader(black: int = 0, white: int = 100, curve: str = "", gray: bool = False, sharpen: int = 0,
+           histeq: bool = False) -> str | None:
+    """Texto del sombreador de usuario de mpv, o None si no hay ajustes. Todo se calcula en la
+    tarjeta gráfica, también «ecualizar histograma» (histograma de cada fotograma en dos pasadas)."""
     table = lut(black, white, curve)
     amount = sharpen / 10.0
-    if table is None and not gray and amount <= 0:
+    if table is None and not gray and amount <= 0 and not histeq:
         return None
-    parts = ["//!HOOK MAIN", "//!BIND HOOKED"]
+    parts = [_HIST_PASSES] if histeq else []
+    parts += ["//!HOOK MAIN", "//!BIND HOOKED"]
+    if histeq:
+        parts.append("//!BIND VISORCDF")
     if table is not None:
         parts.append("//!BIND VISORLUT")
     parts += ["//!DESC Visor Pericial: ajustes de imagen", "", "vec4 hook() {", "    vec4 c = HOOKED_texOff(0);"]
+    if histeq:
+        parts += ["    float l = dot(c.rgb, vec3(0.299, 0.587, 0.114));",
+                  "    float e = VISORCDF_tex(vec2((clamp(l, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5)).r;",
+                  f"    float t = mix(l, e, {HISTEQ_STRENGTH});",
+                  "    c.rgb = l > 0.0001 ? clamp(c.rgb * (t / l), 0.0, 1.0) : vec3(t);"]
     if amount > 0:
         # Máscara de enfoque 5×5, como unsharp=5:5:cantidad
         parts += ["    vec3 blur = vec3(0.0);",
@@ -118,3 +170,89 @@ def shader(black: int = 0, white: int = 100, curve: str = "", gray: bool = False
         parts += ["//!TEXTURE VISORLUT", f"//!SIZE {LUT_SIZE} 1", "//!FORMAT r16", "//!FILTER LINEAR",
                   "//!BORDER CLAMP", hexdata, ""]
     return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- 0.8.3: ajustes en vivo
+# Un único sombreador para todos los ajustes. Los valores de los controles van en una textura
+# diminuta (VISORPARAMS) y no en el código: al mover un control el código GLSL es idéntico, mpv
+# reutiliza el programa ya compilado y solo sube 32 bytes nuevos, así que la respuesta es inmediata.
+# Brillo, contraste, gamma y saturación también van aquí (antes eran del propio mpv, que en fotos
+# PNG, HEIC o RAW, que son imágenes RGB, no aplicaba la saturación). Las fórmulas son las del
+# filtro eq de FFmpeg que se usa al exportar.
+import struct  # noqa: E402
+
+PARAMS = ("vp_bri", "vp_con", "vp_gam", "vp_sat", "vp_blk", "vp_wht", "vp_gray", "vp_sharp")
+
+
+def live_params(brightness: int = 0, contrast: int = 0, gamma: int = 0, saturation: int = 0,
+                black: int = 0, white: int = 100, gray: bool = False, sharpen: int = 0) -> dict[str, float]:
+    """Valores de los parámetros a partir de los controles (misma escala que operations.eq_filter)."""
+    import math
+    b, w = black / 100.0, white / 100.0
+    if w - b < 0.05:
+        w = min(1.0, b + 0.05)
+    return {"vp_bri": brightness / 100.0, "vp_con": max(0.0, 1.0 + contrast / 100.0),
+            "vp_gam": math.exp(math.log(8.0) * gamma / 100.0), "vp_sat": max(0.0, 1.0 + saturation / 100.0),
+            "vp_blk": b, "vp_wht": w, "vp_gray": 1.0 if gray else 0.0, "vp_sharp": sharpen / 10.0}
+
+
+def is_neutral(params: dict[str, float], curve: str = "", histeq: bool = False) -> bool:
+    return params == live_params() and not curve_function(curve) and not histeq
+
+
+def live_shader(curve: str = "", histeq: bool = False, params: dict[str, float] | None = None) -> str:
+    """Sombreador completo con los valores de los controles en la textura VISORPARAMS."""
+    params = params or live_params()
+    cf = curve_function(curve)
+    out = [_HIST_PASSES] if histeq else []
+    out += ["//!HOOK MAIN", "//!BIND HOOKED", "//!BIND VISORPARAMS"]
+    if histeq:
+        out.append("//!BIND VISORCDF")
+    if cf:
+        out.append("//!BIND VISORCURVE")
+    out += ["//!DESC Visor Pericial: ajustes de imagen", "",
+            "vec4 hook() {",
+            "    vec4 c = HOOKED_texOff(0);",
+            "    vec4 pa = texture(VISORPARAMS, vec2(0.25, 0.5));  // brillo, contraste, gamma, saturación",
+            "    vec4 pb = texture(VISORPARAMS, vec2(0.75, 0.5));  // negro, blanco, grises, nitidez",
+            "    const vec3 W = vec3(0.299, 0.587, 0.114);",
+            "    if (pa != vec4(0.0, 1.0, 1.0, 1.0)) {",
+            "        float y = dot(c.rgb, W);",
+            "        vec3 ch = c.rgb - y;",
+            "        float y2 = clamp((y - 0.5) * pa.y + 0.5 + pa.x, 0.0, 1.0);",
+            "        y2 = pow(y2, 1.0 / pa.z);",
+            "        c.rgb = clamp(y2 + ch * pa.w, 0.0, 1.0);",
+            "    }"]
+    if histeq:
+        out += ["    float l = dot(c.rgb, W);",
+                "    float e = VISORCDF_tex(vec2((clamp(l, 0.0, 1.0) * 255.0 + 0.5) / 256.0, 0.5)).r;",
+                f"    float t = mix(l, e, {HISTEQ_STRENGTH});",
+                "    c.rgb = l > 0.0001 ? clamp(c.rgb * (t / l), 0.0, 1.0) : vec3(t);"]
+    out += ["    if (pb.w > 0.0) {",
+            "        vec3 blur = vec3(0.0);",
+            "        for (int y = -2; y <= 2; y++)",
+            "            for (int x = -2; x <= 2; x++)",
+            "                blur += HOOKED_texOff(vec2(float(x), float(y))).rgb;",
+            "        blur /= 25.0;",
+            "        c.rgb = clamp(c.rgb + pb.w * (c.rgb - blur), 0.0, 1.0);",
+            "    }",
+            "    if (pb.z > 0.5)",
+            "        c.rgb = vec3(dot(c.rgb, W));",
+            "    if (pb.x > 0.0 || pb.y < 1.0)",
+            "        c.rgb = clamp((c.rgb - pb.x) / max(pb.y - pb.x, 0.05), 0.0, 1.0);"]
+    if cf:
+        n = LUT_SIZE
+        out += [f"    vec3 p = (clamp(c.rgb, 0.0, 1.0) * {n - 1}.0 + 0.5) / {n}.0;",
+                "    c.r = texture(VISORCURVE, vec2(p.r, 0.5)).r;",
+                "    c.g = texture(VISORCURVE, vec2(p.g, 0.5)).r;",
+                "    c.b = texture(VISORCURVE, vec2(p.b, 0.5)).r;"]
+    out += ["    return c;", "}", ""]
+    vals = [params[k] for k in PARAMS]
+    out += ["//!TEXTURE VISORPARAMS", "//!SIZE 2 1", "//!FORMAT rgba32f", "//!FILTER NEAREST",
+            "//!BORDER CLAMP", struct.pack("<8f", *vals).hex(), ""]
+    if cf:
+        lv = [min(65535, max(0, round(min(1.0, max(0.0, cf(i / (LUT_SIZE - 1)))) * 65535)))
+              for i in range(LUT_SIZE)]
+        out += ["//!TEXTURE VISORCURVE", f"//!SIZE {LUT_SIZE} 1", "//!FORMAT r16", "//!FILTER LINEAR",
+                "//!BORDER CLAMP", "".join(f"{v & 0xFF:02x}{v >> 8:02x}" for v in lv), ""]
+    return "\n".join(out)

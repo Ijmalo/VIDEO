@@ -146,15 +146,20 @@ def run(W):
     S("comprobar fotograma exacto tras soltar", scrub2, wait=False)
     def adj():
         W.lv_black.setValue(10); W.gray.setChecked(True); W.curve.setCurrentIndex(1)
-        if not W.view.software_gl and not W.p["glsl-shaders"]: problem("ajustes sin sombreador en la gráfica")
+        W.sliders["saturation"].setValue(-50); W.histeq.setChecked(True)
+    S("ajustes de imagen", adj, timeout=10)
+    def adj2():
+        if not W.view.software_gl and not getattr(W, "_shader_src", None): problem("ajustes sin sombreador en la gráfica")
         if W.view.software_gl and not W.p.vf: problem("ajustes sin filtro (modo sin gráfica)")
         h = W.hw_status()
         for k in ("hwdec_on", "gl", "shaders"):
             if k not in h: problem(f"estado de aceleración sin {k}")
         W.show_hw()
         W.reset_adjust()
-        if W.p["glsl-shaders"]: problem("el sombreador no se quita al restablecer")
-    S("ajustes en la gráfica y aceleración", adj, timeout=30)
+    S("comprobar ajustes y aceleración", adj2, timeout=30)
+    def adj3():
+        if getattr(W, "_shader_src", None) or (W.view.software_gl and W.p.vf): problem("los ajustes no se quitan al restablecer")
+    S("restablecer ajustes", adj3, wait=False)
     def tabbar():
         if not W.tab_row.isVisible() or not W.new_tab_btn.isVisible(): problem("barra de pestañas o + no visibles")
     S("barra de pestañas visible con +", tabbar, wait=False)
@@ -275,10 +280,20 @@ def run(W):
     # ---------------- pestañas y fotos
     S("abrir MKV con subtítulos (pestaña 2)", lambda: W.open_file(str(A / "v2.mkv")), timeout=60)
     S("extraer subtítulos", W.extract_subs)
-    def tabs():
+    def tabadj():
         if W.doc_tabs.count() != 2: problem(f"pestañas {W.doc_tabs.count()}")
+        W.sliders["brightness"].setValue(40)
         W.doc_tabs.setCurrentIndex(0)
-    S("volver a la pestaña 1", tabs, timeout=10)
+    S("ajuste en pestaña 2 y volver a la 1", tabadj, timeout=10)
+    def tabadj2():
+        if W.sliders["brightness"].value() != 0: problem("el ajuste de la pestaña 2 se aplicó también a la 1")
+        W.doc_tabs.setCurrentIndex(1)
+    S("comprobar que la pestaña 1 no cambió", tabadj2, timeout=10)
+    def tabadj3():
+        if W.sliders["brightness"].value() != 40: problem("la pestaña 2 no recuperó su ajuste")
+        W.sliders["brightness"].setValue(0)
+    S("comprobar que la pestaña 2 conserva el suyo", tabadj3, timeout=10)
+    S("volver a la pestaña 1", lambda: W.doc_tabs.setCurrentIndex(0), timeout=10)
     def tabs2():
         if Path(W.state.path).name != "v1.mp4" or not W.state.analysis: problem("pestaña 1 no restaurada")
         if not W.segments: problem("segmentos no restaurados")
