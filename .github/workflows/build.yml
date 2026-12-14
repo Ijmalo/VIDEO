@@ -1,9 +1,8 @@
 name: Compilar
 
-# Solo se ejecuta a mano (pestaña Actions > Compilar > Run workflow) o al publicar una etiqueta v*,
-# para no gastar minutos de GitHub Actions en cada cambio. Las pruebas rápidas sí corren en cada PR.
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -25,7 +24,6 @@ jobs:
 
   windows:
     needs: tests
-    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -61,7 +59,6 @@ jobs:
 
   macos:
     needs: tests
-    if: github.event_name != 'pull_request'
     strategy:
       fail-fast: false
       matrix:
