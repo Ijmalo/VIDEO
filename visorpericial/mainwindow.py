@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QKeySequence
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QDoubleSpinBox,
                                QFileDialog, QFrame, QListWidget,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu,
@@ -210,8 +210,9 @@ class MainWindow(QMainWindow):
         # Anchos fijos: los controles no se mueven aunque cambie el texto o aparezca el aviso.
         for chip, longest in ((self.time_chip, "00:00:00.000"), (self.delta_chip, "Δ 0000.00 ms"),
                               (self.type_chip, "B · clave"), (self.dup_chip, "Repetido")):
-            fm = chip.fontMetrics()
-            chip.setFixedWidth(fm.horizontalAdvance(longest) + 28)
+            f = QFont(chip.font())
+            f.setBold(True)
+            chip.setFixedWidth(QFontMetrics(f).horizontalAdvance(longest) + 36)
             chip.setAlignment(Qt.AlignCenter)
             sp = chip.sizePolicy()
             sp.setRetainSizeWhenHidden(True)
