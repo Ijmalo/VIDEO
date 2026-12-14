@@ -814,6 +814,13 @@ class MainWindow(QMainWindow):
         self.hud_act.setChecked(self.settings.value("hud", False, bool))
         self.hud_act.toggled.connect(self._toggle_hud)
         v.addAction(self.hud_act)
+        self.dup_act = QAction("Avisar de fotogramas repetidos (en pausa)", self, checkable=True)
+        self.dup_act.setChecked(self.settings.value("dup_badge", False, bool))
+        self.dup_act.setToolTip("Muestra «Repetido» o «Idéntico» junto al tipo de fotograma al avanzar fotograma a "
+                                "fotograma. Las marcas rojas de la línea de tiempo se ven siempre.")
+        self.dup_act.toggled.connect(self._dup_badge_toggled)
+        self._dup_badge_toggled(self.dup_act.isChecked())
+        v.addAction(self.dup_act)
         self.panel_act = QAction("Mostrar panel lateral", self, checkable=True)
         self.panel_act.setChecked(True)
         self.panel_act.toggled.connect(self.dock.setVisible)
@@ -1209,8 +1216,10 @@ class MainWindow(QMainWindow):
             exact = bool(dup and a.exact_dup[i])
             self.dup_chip.setText("Idéntico" if exact else "Repetido")
             self.dup_chip.setToolTip(explain("Idéntico" if exact else "Repetido"))
-            self.dup_chip.setVisible(bool(dup))
-            self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if dup else ""))
+            # Solo en pausa y si el usuario lo activa: durante la reproducción parpadearía sin parar.
+            show = bool(dup) and self.dup_act.isChecked() and bool(self.p.pause)
+            self.dup_chip.setVisible(show)
+            self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if show else ""))
         else:
             self.hud.setText(human_time(t))
         self.hud.adjustSize()
@@ -1763,6 +1772,15 @@ class MainWindow(QMainWindow):
                           on_done=lambda r: finish(self, self.case, self.state, "Segmentos sin pérdida", r,
                                                    {"segmentos": [[s[2], s[3]] for s in segs],
                                                     "unidos": mode.startswith("Todos")}))
+
+    def _dup_badge_toggled(self, on: bool):
+        self.settings.setValue("dup_badge", on)
+        # Si el aviso está desactivado no se reserva su hueco en la barra.
+        sp = self.dup_chip.sizePolicy()
+        sp.setRetainSizeWhenHidden(on)
+        self.dup_chip.setSizePolicy(sp)
+        if not on:
+            self.dup_chip.hide()
 
     def show_glossary(self):
         from PySide6.QtWidgets import QLineEdit, QTextBrowser, QVBoxLayout

@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.7 (prototipo)
+VISOR PERICIAL 0.7.1 (prototipo)
 ==============================
 
 Windows
