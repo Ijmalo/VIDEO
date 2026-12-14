@@ -537,20 +537,24 @@ def raw_available() -> bool:
     return importlib.util.find_spec("rawpy") is not None
 
 
-def open_image(path: str):
+def open_image(path: str, half_size_over: int = 0):
     """Abre una foto con Pillow. Los RAW de cámara (CR2, NEF, ARW, DNG…) se revelan con LibRaw
     usando el balance de blancos de la cámara, sin ajustes automáticos de brillo."""
     from PIL import Image
     from .media import RAW_EXTS
+    _allow_big_images()
     if Path(path).suffix.lower() in RAW_EXTS:
         try:
             import rawpy
         except Exception as e:
             raise RuntimeError("Falta el módulo rawpy para abrir fotos RAW") from e
         with rawpy.imread(path) as raw:
-            rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8)
+            half = bool(half_size_over) and raw.sizes.width * raw.sizes.height > half_size_over
+            rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8, half_size=half)
         img = Image.fromarray(rgb)
         img.format = "RAW"
+        if half:
+            img.info["full_size"] = (rgb.shape[1] * 2, rgb.shape[0] * 2)
         return img
     _register_heif()
     return Image.open(path)
@@ -624,7 +628,29 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
     return Result([str(out)], cmd, "\n".join(notes))
 
 
-def image_to_temp_png(src: str, tmp_dir: Path) -> Path:
+# Límites de la vista de fotos: por encima se enseña una copia reducida (las exportaciones, la ficha
+# y la huella siempre usan el original). 16384 px es el tamaño máximo de textura de casi todas las
+# tarjetas gráficas; 120 MP mantiene la memoria y la fluidez razonables con fotos enormes.
+VIEW_MAX_SIDE = 16384
+VIEW_MAX_PIXELS = 120_000_000
+_LAST_REDUCED: dict[str, tuple[int, int]] = {}
+
+
+def _allow_big_images():
+    from PIL import Image
+    if Image.MAX_IMAGE_PIXELS is not None and Image.MAX_IMAGE_PIXELS < 2_000_000_000:
+        Image.MAX_IMAGE_PIXELS = 2_000_000_000  # fotos de 100+ MP no son una «bomba de descompresión»
+
+
+def _fit_limits(w: int, h: int, max_side: int, max_pixels: int) -> tuple[int, int] | None:
+    s = min(1.0, max_side / max(w, h), (max_pixels / (w * h)) ** 0.5 if w * h else 1.0)
+    if s >= 1.0:
+        return None
+    return max(1, int(w * s)), max(1, int(h * s))
+
+
+def image_to_temp_png(src: str, tmp_dir: Path, max_side: int = VIEW_MAX_SIDE,
+                      max_pixels: int = VIEW_MAX_PIXELS) -> Path:
     """Para ver formatos que mpv no abre (HEIC, AVIF, RAW, PSD, SVG…) se crea una copia temporal
     PNG fuera de la carpeta del original, girada según la orientación EXIF. Se prueba Pillow,
     luego FFmpeg y por último Qt (SVG)."""
@@ -633,12 +659,21 @@ def image_to_temp_png(src: str, tmp_dir: Path) -> Path:
     errors = []
     try:
         from PIL import ImageOps
-        img = open_image(src)
+        img = open_image(src, half_size_over=max_pixels)
         try:
             img.seek(0)
         except Exception:
             pass
+        full = img.info.get("full_size", img.size)
+        fit = _fit_limits(img.width, img.height, max_side, max_pixels)
+        if fit and getattr(img, "format", None) == "JPEG":
+            img.draft(img.mode, fit)  # JPEG: se decodifica ya reducida (mucho más rápido y menos memoria)
         img = ImageOps.exif_transpose(img) or img
+        if fit:
+            from PIL import Image
+            img.thumbnail((max(fit), max(fit)), Image.Resampling.LANCZOS, reducing_gap=3.0)
+        if fit or full != img.size:
+            _LAST_REDUCED[str(out)] = full
         if img.mode in ("I;16", "I;16B", "I;16L", "I", "F"):
             img = img.convert("I").point(lambda v: v / 256).convert("L") if img.mode != "F" else img.convert("L")
         if img.mode not in ("RGB", "RGBA", "L", "LA"):
@@ -679,11 +714,40 @@ def exif_orientation(path: str) -> int:
 def image_view_path(src: str, tmp_dir: Path) -> str:
     """Archivo que se enseña en el visor: el original si mpv lo muestra tal cual y bien orientado;
     si no, una copia temporal PNG."""
+    return image_view(src, tmp_dir)[0]
+
+
+def image_size(path: str) -> tuple[int, int] | None:
+    """Tamaño de la foto leyendo solo la cabecera."""
+    try:
+        _allow_big_images()
+        from PIL import Image
+        with Image.open(path) as im:
+            return im.size
+    except Exception:
+        return None
+
+
+def image_view(src: str, tmp_dir: Path, max_side: int = VIEW_MAX_SIDE,
+               max_pixels: int = VIEW_MAX_PIXELS) -> tuple[str, tuple[int, int] | None]:
+    """(archivo para el visor, tamaño real si la vista está reducida o None)."""
     from .media import MPV_IMAGE_EXTS
     ext = Path(src).suffix.lower()
     if ext in MPV_IMAGE_EXTS and exif_orientation(src) == 1:
-        return src
-    return str(image_to_temp_png(src, tmp_dir))
+        size = image_size(src)
+        if not size or not _fit_limits(size[0], size[1], max_side, max_pixels):
+            return src, None
+    out = image_to_temp_png(src, tmp_dir, max_side, max_pixels)
+    return str(out), _LAST_REDUCED.pop(str(out), None)
+
+
+def image_view_needs_work(src: str, max_side: int = VIEW_MAX_SIDE, max_pixels: int = VIEW_MAX_PIXELS) -> bool:
+    """True si hay que preparar una copia para el visor (se hace en segundo plano)."""
+    from .media import MPV_IMAGE_EXTS
+    if Path(src).suffix.lower() not in MPV_IMAGE_EXTS or exif_orientation(src) != 1:
+        return True
+    size = image_size(src)
+    return bool(size and _fit_limits(size[0], size[1], max_side, max_pixels))
 
 
 def pillow_exif(path: str) -> dict[str, str]:
@@ -1331,3 +1395,48 @@ def segments_from_csv(path: str) -> list[tuple[float, float, str]]:
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv",
               ".webm", ".3gp", ".m4v", ".dav", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".vob", ".mxf",
               ".dv", ".y4m"}
+
+
+# --------------------------------------------------------------------------- versión 0.8.2: exportar fotos
+
+def export_image_view(src: str, out: Path, filters: list[str], rotate: int = 0,
+                      crop: tuple[float, float, float, float] | None = None, progress: Progress = None,
+                      cancelled: Cancelled = None) -> Result:
+    """Copia de la foto tal como se ve: ajustes de imagen, giro y, si se pide, solo la zona ampliada
+    (crop = fracciones u0, v0, u1, v1 de la imagen ya girada). El original no se toca."""
+    vf = list(filters)
+    rot = int(rotate or 0) % 360
+    if rot == 90:
+        vf.append("transpose=clock")
+    elif rot == 180:
+        vf += ["hflip", "vflip"]
+    elif rot == 270:
+        vf.append("transpose=cclock")
+    if crop:
+        u0, v0, u1, v1 = crop
+        vf.append(f"crop=trunc(iw*{u1 - u0:.6f}/2)*2:trunc(ih*{v1 - v0:.6f}/2)*2:"
+                  f"trunc(iw*{u0:.6f}):trunc(ih*{v0:.6f})")
+    q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
+    args = ["-i", src, "-map", "0:v:0", "-frames:v", "1"]
+    if vf:
+        args += ["-vf", ",".join(vf)]
+    if out.suffix.lower() in (".jpg", ".jpeg"):
+        args += ["-pix_fmt", "yuvj444p"]
+    args += q + ["-update", "1", str(out)]
+    cmd = run_ffmpeg(args, None, progress, cancelled)
+    return Result([str(out)], cmd)
+
+
+def strip_metadata(src: str, out: Path, only_gps: bool = False) -> Result:
+    """Copia de la foto sin metadatos (o solo sin la ubicación). La imagen no se recodifica:
+    los píxeles son idénticos al original."""
+    cmd = tools.find_exiftool()
+    if not cmd:
+        raise RuntimeError("Hace falta ExifTool para quitar metadatos sin recodificar la imagen")
+    tags = ["-gps:all=", "-xmp:geotag=", "-xmp-exif:gps*=", "-xmp-iptcExt:LocationCreated*=",
+            "-xmp-iptcExt:LocationShown*="] if only_gps else ["-all="]
+    full = cmd + tags + ["-charset", "filename=utf8", "-o", str(out), src]
+    tools.run(full, timeout=300)
+    if not Path(out).is_file():
+        raise RuntimeError("ExifTool no creó la copia")
+    return Result([str(out)], full)

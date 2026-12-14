@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.1 (prototipo)
+VISOR PERICIAL 0.8.2 (prototipo)
 ==============================
 
 Windows
@@ -21,6 +21,23 @@ macOS
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
 
+Novedades de la 0.8.2
+---------------------
+- PESTAÑAS siempre visibles, con «+» (o Ctrl+T) para abrir otro archivo en una pestaña nueva.
+- AJUSTES DE IMAGEN instantáneos: niveles, curvas, grises y nitidez se calculan en la tarjeta
+  gráfica (antes se recalculaban con el procesador y tardaban). Solo «Ecualizar histograma»
+  sigue usando el procesador.
+- ACELERACIÓN POR HARDWARE: la barra de estado indica si el vídeo se decodifica en la gráfica
+  (⚡ GPU · VideoToolbox, Direct3D 11, NVIDIA…). Ayuda > Aceleración por hardware detalla qué va
+  por la gráfica y qué no, y qué codificadores por hardware tiene el equipo.
+- FOTOS > EXPORTAR: tal como se ve (con ajustes y giro), solo la zona ampliada, en otro formato,
+  anotada, copia sin la ubicación GPS o sin ningún metadato (la imagen queda idéntica),
+  ficha técnica y mapa.
+- ARCHIVOS GRANDES: las fotos enormes (más de 120 MP o más de 16384 px) se ven con una copia
+  reducida para ir fluido; exportaciones, ficha y huella usan siempre el original. HEIC, RAW y
+  fotos giradas se preparan en segundo plano sin congelar la ventana.
+- Icono nuevo.
+
 Uso básico
 ----------
 - Arrastre un vídeo o una foto a la ventana. El original se abre solo en lectura y se calcula su
@@ -29,8 +46,9 @@ Uso básico
   repetidos, saltos, metadatos EXIF y huellas. Exportable a PDF y CSV.
 - ← / →: fotograma anterior / siguiente. Mayús: de 10 en 10. Espacio: reproducir.
   Puede mantener pulsada la flecha: la imagen sigue sin acumular retraso. Al arrastrar la línea
-  de tiempo o las asas naranjas, el cabezal va con el ratón y la imagen muestra siempre
-  fotogramas exactos; al soltar se ve el fotograma exacto de ese punto.
+  de tiempo o las asas naranjas la imagen sigue al ratón sin saltos (se ven miniaturas que el
+  programa prepara en segundo plano al abrir el vídeo); en cuanto se para o suelta el ratón se
+  ve el fotograma exacto de ese punto.
 - Rueda del ratón: ampliar. Mayús + arrastrar: ampliar una zona. Doble clic: ver todo.
 - I / O: marcar entrada y salida de un tramo para recortarlo sin pérdida, recodificarlo o
   exportarlo como imágenes.

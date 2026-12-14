@@ -29,6 +29,7 @@ class MediaState(QObject):
         self.exif_basic: dict | None = None  # Pillow
         self.opened_at: str | None = None
         self.gps: dict | None = None  # ubicación (geo.locate)
+        self.view_full: tuple[int, int] | None = None  # tamaño real si la vista es una copia reducida
 
     @property
     def sha256(self) -> str | None:

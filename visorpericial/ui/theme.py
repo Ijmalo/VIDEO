@@ -121,6 +121,7 @@ def stylesheet() -> str:
     QMenu::separator {{ height: 1px; background: {c['border']}; margin: 4px 8px; }}
     QMenu::icon {{ padding-left: 8px; }}
     QTabWidget::pane {{ border: none; }}
+    QWidget#docTabsRow {{ background: {c['panel']}; border-bottom: 1px solid {c['border']}; min-height: 32px; }}
     QTabBar::tab {{ padding: 6px 12px; border: none; border-bottom: 2px solid transparent; color: {c['muted']}; }}
     QTabBar::tab:selected {{ color: {c['text']}; border-bottom-color: {c['accent']}; }}
     QTabBar::tab:hover {{ color: {c['text']}; }}

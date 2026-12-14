@@ -62,6 +62,7 @@ class MpvWidget(QOpenGLWidget):
         self._drag_start: QPoint | None = None
         self._drag_pan = None
         self._rubber: QRect | None = None
+        self._scrub_img = None
         self._updateRequested.connect(self._on_mpv_update, Qt.QueuedConnection)
         # Lupa: copia del fotograma a resolución original (screenshot-raw) para ver píxeles reales.
         self._mag_on = False
@@ -103,6 +104,7 @@ class MpvWidget(QOpenGLWidget):
         except Exception:
             renderer = ""
         self.gl_renderer = renderer
+        self.software_gl = any(k in renderer.lower() for k in ("llvmpipe", "softpipe", "software", "swiftshader", "gdi generic"))
         if any(k in renderer.lower() for k in ("llvmpipe", "softpipe", "software", "swiftshader", "gdi generic")):
             # Con renderizado por software (sin GPU) se usa el modo simple de mpv, que es estable.
             try:
@@ -125,6 +127,8 @@ class MpvWidget(QOpenGLWidget):
         w, h = int(self.width() * r), int(self.height() * r)
         self._clear_gl_errors()
         self._ctx.render(flip_y=True, block_for_target_time=False, opengl_fbo={"w": w, "h": h, "fbo": self.defaultFramebufferObject()})
+        if self._scrub_img is not None:
+            self._paint_scrub()
         if self._rubber is not None:
             p = QPainter(self)
             p.setPen(QPen(QColor(255, 200, 0), 2, Qt.DashLine))
@@ -133,6 +137,41 @@ class MpvWidget(QOpenGLWidget):
             p.end()
         if self._mag_on and self._mag_pos is not None and self._mag_img is not None:
             self._paint_magnifier()
+
+    # ------------------------------------------------------------------ arrastre
+    def set_scrub_image(self, img):
+        """Miniatura que se muestra encima mientras se arrastra (None la quita)."""
+        if img is self._scrub_img:
+            return
+        self._scrub_img = img
+        self.update()
+
+    def scrub_image(self):
+        return self._scrub_img
+
+    def _paint_scrub(self):
+        r = self._scaled_rect()
+        if not r:
+            return
+        x, y, w, h = r
+        try:
+            rot = int(self.player["video-rotate"] or 0) % 360
+        except Exception:
+            rot = 0
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.fillRect(QRectF(x, y, w, h), QColor(0, 0, 0))
+        if rot in (90, 270):
+            p.translate(x + w / 2, y + h / 2)
+            p.rotate(rot)
+            p.drawImage(QRectF(-h / 2, -w / 2, h, w), self._scrub_img)
+        else:
+            if rot == 180:
+                p.translate(x + w / 2, y + h / 2)
+                p.rotate(180)
+                p.translate(-(x + w / 2), -(y + h / 2))
+            p.drawImage(QRectF(x, y, w, h), self._scrub_img)
+        p.end()
 
     # ------------------------------------------------------------------ lupa
     def magnifier_on(self) -> bool:
@@ -317,6 +356,18 @@ class MpvWidget(QOpenGLWidget):
         if 0 <= u <= 1 and 0 <= v <= 1:
             return int(u * vs[0]), int(v * vs[1])
         return None
+
+    def visible_fraction(self) -> tuple[float, float, float, float] | None:
+        """Parte visible de la imagen tal como se ve (ya girada): u0, v0, u1, v1 entre 0 y 1; None sin zoom."""
+        r = self._scaled_rect()
+        if not r or self._zoom <= 0:
+            return None
+        x, y, sw, sh = r
+        u0, v0 = max(0.0, -x / sw), max(0.0, -y / sh)
+        u1, v1 = min(1.0, (self.width() - x) / sw), min(1.0, (self.height() - y) / sh)
+        if u1 <= u0 or v1 <= v0 or (u1 - u0 > 0.999 and v1 - v0 > 0.999):
+            return None
+        return u0, v0, u1, v1
 
     def visible_video_rect(self) -> tuple[int, int, int, int] | None:
         """Zona del vídeo (ancho, alto, x, y en píxeles) que se ve ahora en pantalla, o None sin zoom."""

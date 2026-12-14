@@ -9,7 +9,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QKeySequence
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QDoubleSpinBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
+                               QDoubleSpinBox,
                                QFileDialog, QFrame, QListWidget,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QSpinBox, QTableWidget,
@@ -28,6 +29,7 @@ from .media import human_size, human_time
 from .operations import CURVES, levels_filter
 from .paths import IS_MAC, config_dir, default_cases_dir
 from .player import MpvWidget
+from .scrubstrip import StripCache, Strip
 from .state import MediaState
 from .timeline import Timeline
 from .ui import theme
@@ -188,11 +190,26 @@ class MainWindow(QMainWindow):
         self.doc_tabs.currentChanged.connect(self._switch_doc)
         self.doc_tabs.tabCloseRequested.connect(self.close_doc)
         self.doc_tabs.tabMoved.connect(self._doc_moved)
-        self.doc_tabs.hide()
+        # Barra de pestañas siempre visible, con «+» para abrir otro archivo en una pestaña nueva.
+        self.tab_row = QWidget()
+        self.tab_row.setObjectName("docTabsRow")
+        self.tab_row.setAttribute(Qt.WA_StyledBackground, True)
+        tr = QHBoxLayout(self.tab_row)
+        tr.setContentsMargins(4, 0, 4, 0)
+        tr.setSpacing(2)
+        tr.addWidget(self.doc_tabs)
+        self.new_tab_btn = _tb(icon="plus", tip="Abrir en una pestaña nueva (Ctrl+T)", name="small")
+        self.new_tab_btn.setIconSize(QSize(16, 16))
+        self.new_tab_btn.clicked.connect(self.choose_file)
+        tr.addWidget(self.new_tab_btn)
+        self.tabs_hint = QLabel("Sin archivos abiertos · pulse + o arrastre aquí fotos y vídeos")
+        self.tabs_hint.setObjectName("muted")
+        tr.addWidget(self.tabs_hint)
+        tr.addStretch(1)
         self.docs: list[dict] = []  # una entrada por pestaña: ruta y estado guardado
         self._cur_doc = -1
         self._switching = False
-        v.addWidget(self.doc_tabs)
+        v.addWidget(self.tab_row)
         v.addWidget(self.video_area, 1)
 
         self.timeline = Timeline()
@@ -206,6 +223,12 @@ class MainWindow(QMainWindow):
         self._seek_guard = QTimer(self)
         self._seek_guard.setSingleShot(True)
         self._seek_guard.timeout.connect(self._seek_timeout)
+        self._overlay_wait = False
+        self.strips = StripCache()
+        self._scrub_idle = QTimer(self)
+        self._scrub_idle.setSingleShot(True)
+        self._scrub_idle.setInterval(120)
+        self._scrub_idle.timeout.connect(self._scrub_rest)
         self._step_poll = QTimer(self)
         self._step_poll.setInterval(4)
         self._step_poll.timeout.connect(self._step_check)
@@ -483,12 +506,23 @@ class MainWindow(QMainWindow):
         self._video_tb = [self._exp_act, tb.addWidget(self.edit_btn)]
 
         m_ph = QMenu(self)
-        m_ph.addAction(theme.icon("camera"), "Convertir esta foto…", self.photos)
-        m_ph.addAction(theme.icon("pen-line"), "Anotar foto…", self.annotate)
+        a = m_ph.addAction(theme.icon("image"), "Tal como se ve (ajustes y giro)…", self.export_photo_view)
+        a.setShortcut("Ctrl+E")
+        a.setShortcutContext(Qt.WidgetShortcut)
+        m_ph.addAction(theme.icon("expand"), "Solo la zona ampliada (recorte)…",
+                       lambda: self.export_photo_view(zone=True))
+        m_ph.addAction(theme.icon("camera"), "Copia en otro formato (JPG, PNG, TIFF, WebP, JPEG XL…)…", self.photos)
+        m_ph.addAction(theme.icon("pen-line"), "Anotada con los datos de la foto…", self.annotate)
         m_ph.addSeparator()
-        m_ph.addAction(theme.icon("map-pin"), "Ver dónde se tomó (mapa)", self.open_map)
+        m_ph.addAction(theme.icon("map-pin"), "Copia sin la ubicación GPS (imagen idéntica)…",
+                       lambda: self.strip_photo_meta(True))
+        m_ph.addAction(theme.icon("shield-check"), "Copia sin ningún metadato (imagen idéntica)…",
+                       lambda: self.strip_photo_meta(False))
+        m_ph.addSeparator()
         m_ph.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
-        self.photo_btn = _tb("Foto  ▾", "image", "Convertir, anotar y ubicación de la foto")
+        m_ph.addAction(theme.icon("map-pin"), "Ver dónde se tomó (mapa)", self.open_map)
+        self.photo_btn = _tb("Exportar  ▾", "download", "Exportar la foto: tal como se ve, recortada, en otro "
+                             "formato, anotada o sin metadatos; ficha técnica y mapa")
         self.photo_btn.setMenu(m_ph)
         self.photo_btn.setPopupMode(QToolButton.InstantPopup)
         self._photo_tb = [tb.addWidget(self.photo_btn)]
@@ -880,6 +914,7 @@ class MainWindow(QMainWindow):
         m.addAction("Abrir…", self.choose_file, QKeySequence.Open)
         m.addAction("Abrir varios como lista de reproducción…", self.open_playlist)
         m.addSeparator()
+        m.addAction("Abrir en pestaña nueva…", self.choose_file, "Ctrl+T")
         m.addAction("Cerrar pestaña", lambda: self.close_doc(), QKeySequence.Close)
         m.addAction("Pestaña siguiente", lambda: self._tab_step(1), "Ctrl+Tab")
         m.addAction("Pestaña anterior", lambda: self._tab_step(-1), "Ctrl+Shift+Tab")
@@ -975,6 +1010,7 @@ class MainWindow(QMainWindow):
         h = mb.addMenu("A&yuda")
         h.addAction("Atajos de teclado", self.show_keys, "?")
         h.addAction("¿Qué es cada cosa? (glosario)", self.show_glossary, "F1")
+        h.addAction("Aceleración por hardware…", self.show_hw)
         h.addAction(f"Acerca de {APP_NAME}", self.about)
         self._toggle_hud(self.hud_act.isChecked())
 
@@ -985,7 +1021,11 @@ class MainWindow(QMainWindow):
         self.pix_lbl = QLabel("")
         self.zoom_lbl = QLabel("")
         sb.addWidget(self.case_lbl, 1)
+        self.hw_lbl = QLabel("")
+        self.hw_lbl.setCursor(Qt.PointingHandCursor)
+        self.hw_lbl.mousePressEvent = lambda _e: self.show_hw()
         sb.addPermanentWidget(self.tasks)
+        sb.addPermanentWidget(self.hw_lbl)
         sb.addPermanentWidget(self.pix_lbl)
         sb.addPermanentWidget(self.zoom_lbl)
         self._update_case_lbl()
@@ -1145,11 +1185,11 @@ class MainWindow(QMainWindow):
             self.doc_tabs.setTabText(i, Path(p).name)
             self.doc_tabs.setTabToolTip(i, p)
             self.doc_tabs.setTabIcon(i, theme.icon("file-image" if media.is_image(p) else "file-video", size=16))
-        self.doc_tabs.setVisible(len(self.docs) > 1)
+        self.tabs_hint.setVisible(not self.docs)
         self._load(p)
 
     _STATE_KEYS = ("path", "view_path", "is_image", "info", "index", "analysis", "analysis_error", "hashes", "exif",
-                   "exif_basic", "opened_at", "gps")
+                   "exif_basic", "opened_at", "gps", "view_full")
 
     def _tab_of_button(self, b) -> int:
         for i in range(self.doc_tabs.count()):
@@ -1198,7 +1238,7 @@ class MainWindow(QMainWindow):
         self._switching = True
         self.doc_tabs.removeTab(i)
         self._switching = False
-        self.doc_tabs.setVisible(len(self.docs) > 1)
+        self.tabs_hint.setVisible(not self.docs)
         if not self.docs:
             self._cur_doc = -1
             self._unload()
@@ -1221,6 +1261,7 @@ class MainWindow(QMainWindow):
             pass
         self.state.reset()
         self._seek_reset()
+        self.view.set_scrub_image(None)
         self.welcome.show()
         self.hud.hide()
         self._set_enabled(False)
@@ -1274,21 +1315,28 @@ class MainWindow(QMainWindow):
         saved = (restore or {}).get("state")
         if saved and saved.get("view_path") and Path(saved["view_path"]).is_file():
             view_path = saved["view_path"]
-        elif self.state.is_image:
-            QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                view_path = ops.image_view_path(self.state.path, self.tmp)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "Abrir", f"No se pudo decodificar la imagen: {e}")
-            finally:
-                QApplication.restoreOverrideCursor()
+        elif self.state.is_image and ops.image_view_needs_work(self.state.path, *self._view_limits()):
+            # HEIC, RAW, fotos giradas o enormes: la copia para el visor se prepara en segundo plano
+            # para que la ventana no se congele (una RAW de 100 MP tarda varios segundos).
+            view_path = None
+            src = self.state.path
+            self.tasks.start("Preparando la vista de la foto",
+                             lambda progress=None, cancelled=None, src=src: ops.image_view(src, self.tmp,
+                                                                                           *self._view_limits()),
+                             on_done=lambda res, src=src: self._view_ready(src, res),
+                             on_fail=lambda m, src=src: self._view_failed(src, m))
         self.rot.setCurrentIndex(0)
         self.gps_lbl.hide()
         self._apply_mode()
         self.state.view_path = view_path
         self.p.pause = True
         ui = (restore or {}).get("ui") or {}
-        if ui.get("t"):
+        if view_path is None:
+            try:
+                self.p.command("stop")
+            except Exception:
+                pass
+        elif ui.get("t"):
             self.p.loadfile(view_path, start=f"{ui['t']:.6f}")
         else:
             self.p.loadfile(view_path)
@@ -1313,6 +1361,31 @@ class MainWindow(QMainWindow):
                                      on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
         self._jobs.append(jobs.start(self._probe_job, self.state.path, on_done=self._probe_done,
                                      on_fail=lambda m: QMessageBox.warning(self, "Abrir", m)))
+
+    def _view_limits(self) -> tuple[int, int]:
+        """Tamaño máximo de la vista de fotos. Sin tarjeta gráfica (máquina virtual, escritorio remoto)
+        las fotos enormes se reducen más para que la ventana siga fluida."""
+        if getattr(self.view, "software_gl", False):
+            return 8192, 40_000_000
+        return ops.VIEW_MAX_SIDE, ops.VIEW_MAX_PIXELS
+
+    def _view_ready(self, src: str, res):
+        view_path, full = res
+        if self.state.path != src:
+            if view_path != src:
+                Path(view_path).unlink(missing_ok=True)
+            return
+        self.state.view_path = view_path
+        self.state.view_full = full
+        self.p.loadfile(view_path)
+        QTimer.singleShot(200, self._photo_bar_update)
+        if full:
+            toast(self, f"Foto de {full[0] * full[1] / 1e6:.0f} MP: vista reducida para ir fluido",
+                  "Exportaciones, ficha técnica y huella usan siempre el original.", level="accent")
+
+    def _view_failed(self, src: str, msg: str):
+        if self.state.path == src:
+            QMessageBox.warning(self, "Abrir", f"No se pudo decodificar la imagen: {msg}")
 
     def _restore_doc(self, saved: dict, ui: dict):
         """Vuelve a una pestaña: recupera huella, análisis, tramos y vista sin recalcular nada
@@ -1363,6 +1436,8 @@ class MainWindow(QMainWindow):
         self.state.changed.emit()
         if st.is_image:
             QTimer.singleShot(200, self._photo_bar_update)
+        else:
+            self._start_strip()
 
     @staticmethod
     def _probe_job(path, progress=None, cancelled=None):
@@ -1412,6 +1487,7 @@ class MainWindow(QMainWindow):
         if not self.state.is_image and self.state.info and media.main_video_stream(self.state.info) \
                 and self.state.analysis is None:
             self._start_analysis(path)
+        self._start_strip()
 
     def _start_analysis(self, path: str):
         self.ana_bar.setValue(0)
@@ -1518,6 +1594,9 @@ class MainWindow(QMainWindow):
     def _tick(self):
         if not self.state.path:
             return
+        self._hw_n = getattr(self, "_hw_n", 0) + 1
+        if self._hw_n % 20 == 1:
+            self._hw_update()
         try:
             dur = self.p.duration or 0.0
             paused = self.p.pause
@@ -1594,7 +1673,14 @@ class MainWindow(QMainWindow):
         self.p["hr-seek-framedrop"] = "no" if on else "yes"
 
     def seek_now(self, t: float):
-        """Salto final (clic, soltar el ratón): se manda ya; mpv abandona el salto que estuviera a medias."""
+        """Salto final (clic, soltar el ratón): se manda ya; mpv abandona el salto que estuviera a medias.
+        Si hay miniatura se enseña al instante y se cambia por el fotograma exacto en cuanto llega."""
+        self._scrub_idle.stop()
+        img = self._strip_image(t)
+        if img is not None:
+            self.view.set_scrub_image(img)
+        if self.view.scrub_image() is not None:
+            self._overlay_wait = True
         self.seek_abs(t, urgent=True)
 
     def seek_abs(self, t: float, precise: bool = True, urgent: bool = False):
@@ -1646,8 +1732,12 @@ class MainWindow(QMainWindow):
         self._seek_busy = False
         if self._seek_pending is not None:
             self._seek_flush()
+        elif self.view.scrub_image() is not None and not self._overlay_wait:
+            pass  # se sigue arrastrando con miniaturas: la posición pedida es la del ratón
         else:
             self._want_t = None
+            self._overlay_wait = False
+            self.view.set_scrub_image(None)
 
     def _seek_reset(self):
         self._seek_guard.stop()
@@ -1657,11 +1747,63 @@ class MainWindow(QMainWindow):
         self._seek_busy = False
         self._seek_pending = None
         self._want_t = None
+        self._overlay_wait = False
+        if hasattr(self, "_scrub_idle"):
+            self._scrub_idle.stop()
+        self.view.set_scrub_image(None)
 
     def _scrub(self, t: float):
-        # Siempre fotograma exacto: con los fotogramas clave la imagen iba a saltos. Como solo hay
-        # un salto en curso y otro en espera, la imagen sigue al ratón sin acumular retraso.
-        self.seek_abs(t)
+        """Arrastre: se enseña la miniatura más cercana (instantánea, sin saltos) y, cuando el ratón se
+        queda quieto un momento o se suelta, mpv pone el fotograma exacto. Sin miniaturas (aún no están
+        o hay ajustes de imagen activos) se va directamente al fotograma exacto."""
+        img = self._strip_image(t)
+        if img is None:
+            if self.view.scrub_image() is not None:
+                self._overlay_wait = True
+            self.seek_abs(t)
+            return
+        self._want_t = max(0.0, t)
+        self._overlay_wait = False
+        self.view.set_scrub_image(img)
+        self._scrub_idle.start()
+
+    def _scrub_rest(self):
+        if self._want_t is not None and self.view.scrub_image() is not None:
+            self._overlay_wait = True
+            self.seek_abs(self._want_t)
+
+    def _strip_usable(self) -> bool:
+        if self.state.is_image or not self.state.path:
+            return False
+        adjusted = (any(self.view_eq()) or self.sharpen.value() or self.lv_black.value()
+                    or self.lv_white.value() != 100 or self.curve.currentIndex() or self.histeq.isChecked()
+                    or self.gray.isChecked() or self.deint.isChecked())
+        return not adjusted and not self.view.magnifier_on()
+
+    def _strip_image(self, t: float):
+        if not self._strip_usable():
+            return None
+        strip = self.strips.get(self.state.path)
+        if strip is None:
+            return None
+        return strip.image_near(t)
+
+    def _start_strip(self):
+        st = self.state
+        if st.is_image or not st.path or not st.info or not media.main_video_stream(st.info):
+            return
+        strip = self.strips.get(st.path)
+        if strip is None:
+            v = media.main_video_stream(st.info)
+            dur = media.fnum(st.info.get("format", {}).get("duration"), 0.0) or 0.0
+            fps = media.parse_rate(v.get("avg_frame_rate")) or media.parse_rate(v.get("r_frame_rate")) or 25.0
+            if dur <= 0:
+                return
+            strip = Strip(st.path, dur, fps)
+            self.strips.put(strip)
+        if strip.done or strip.failed:
+            return
+        self._jobs.append(jobs.start(strip.build))
 
     def _target_time(self) -> float | None:
         """Posición pedida más reciente (aunque mpv aún no haya llegado) o la actual."""
@@ -1916,6 +2058,40 @@ class MainWindow(QMainWindow):
 
     # ================================================================== imagen
     def _apply_filters(self, *_):
+        """Niveles, curva, grises y nitidez van en un sombreador de la tarjeta gráfica (instantáneo y sin
+        desactivar la decodificación por hardware). Solo «ecualizar histograma» necesita un filtro de
+        FFmpeg, porque depende de toda la imagen."""
+        from . import gpu_adjust
+        if getattr(self.view, "software_gl", False):
+            return self._apply_filters_vf()
+        src = gpu_adjust.shader(self.lv_black.value(), self.lv_white.value(), self.curve.currentData() or "",
+                                self.gray.isChecked(), self.sharpen.value())
+        try:
+            if src != getattr(self, "_shader_src", None):
+                self._shader_src = src
+                old = getattr(self, "_shader_file", None)
+                if src:
+                    self._shader_n = getattr(self, "_shader_n", 0) + 1
+                    f = Path(self.tmp) / f"ajustes_{self._shader_n}.glsl"
+                    f.parent.mkdir(parents=True, exist_ok=True)
+                    f.write_text(src, encoding="utf-8")
+                    self.p["glsl-shaders"] = [str(f)]
+                    self._shader_file = f
+                else:
+                    self.p["glsl-shaders"] = []
+                    self._shader_file = None
+                if old:
+                    Path(old).unlink(missing_ok=True)
+            vf = "lavfi=[histeq=strength=0.25]" if self.histeq.isChecked() else ""
+            if vf != getattr(self, "_vf_now", ""):
+                self._vf_now = vf
+                self.p.vf = vf
+        except Exception as e:  # noqa: BLE001
+            self.statusBar().showMessage(f"Ajuste no disponible: {e}", 5000)
+        self.view.refresh_magnifier()
+
+    def _apply_filters_vf(self):
+        """Sin tarjeta gráfica (renderizado por software) mpv no admite sombreadores: se usan filtros."""
         filters = []
         if self.histeq.isChecked():
             filters.append("lavfi=[histeq=strength=0.25]")
@@ -2053,7 +2229,7 @@ class MainWindow(QMainWindow):
         if not self.state.path:
             return
         if self.state.is_image:
-            self.photos()
+            self.export_photo_view()
             return
         if not self._need_video():
             return
@@ -2094,6 +2270,95 @@ class MainWindow(QMainWindow):
                           lambda progress=None, cancelled=None: ops.export_frame(src, out, t, idx.duration_of(i),
                                                                                  vs.get("index")),
                           on_done=done)
+
+    def export_photo_view(self, zone: bool = False):
+        """Exporta la foto con los ajustes, el giro y (opcional) solo la zona ampliada."""
+        if not self.state.path or not self.state.is_image:
+            return
+        frac = self.view.visible_fraction()
+        filters = self.view_filter_chain()
+        rot = int(self.rot.currentData() or 0)
+        d = QDialog(self)
+        d.setWindowTitle("Exportar foto")
+        lay = QVBoxLayout(d)
+        fmt = QComboBox()
+        fmt.addItems(list(ops.IMAGE_FORMATS))
+        fmt.setCurrentIndex(int(self.settings.value("photo_exp_fmt", 0)))
+        g = QGridLayout()
+        g.addWidget(QLabel("Formato:"), 0, 0)
+        g.addWidget(fmt, 0, 1)
+        lay.addLayout(g)
+        c_adj = QCheckBox("Aplicar los ajustes de imagen" + ("" if filters else " (no hay ninguno)"))
+        c_adj.setChecked(bool(filters))
+        c_adj.setEnabled(bool(filters))
+        c_rot = QCheckBox(f"Aplicar el giro de la vista ({rot}°)" if rot else "Giro: ninguno")
+        c_rot.setChecked(bool(rot))
+        c_rot.setEnabled(bool(rot))
+        c_zone = QCheckBox("Solo la zona ampliada que se ve en pantalla" if frac else
+                           "Solo la zona ampliada (amplíe primero con la rueda o el recuadro)")
+        c_zone.setEnabled(bool(frac))
+        c_zone.setChecked(bool(frac) and zone)
+        for c in (c_adj, c_rot, c_zone):
+            lay.addWidget(c)
+        note = QLabel("Se crea una copia nueva; el original no se modifica. Junto a la copia se guarda un "
+                      ".txt con la huella del original y lo que se ha aplicado.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(d.accept)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        ok = d.exec()
+        d.deleteLater()
+        if not ok:
+            return
+        self.settings.setValue("photo_exp_fmt", fmt.currentIndex())
+        ext = ops.IMAGE_FORMATS[fmt.currentText()]
+        use_f = filters if c_adj.isChecked() else []
+        use_r = rot if c_rot.isChecked() else 0
+        use_c = frac if c_zone.isChecked() else None
+        tag = "_vista" + ("_zona" if use_c else "")
+        src = self.state.path
+        out = ask_file(self, self.case.sub("fotos") / f"{Path(src).stem}{tag}{ext}", "Guardar foto", [src])
+        if out is None:
+            return
+        view = self.state.view_path or src
+        sha = self.state.sha256
+        applied = (["ajustes: " + ", ".join(use_f)] if use_f else []) + ([f"giro {use_r}°"] if use_r else []) + \
+                  ([f"zona {use_c[0]:.3f},{use_c[1]:.3f} – {use_c[2]:.3f},{use_c[3]:.3f} (fracciones)"] if use_c else [])
+
+        def done(res):
+            from .hashing import sha256
+            side = out.with_suffix(out.suffix + ".txt")
+            side.write_text(f"Origen: {src}\nSHA-256 origen: {sha}\nImagen: {out.name}\n"
+                            f"SHA-256 imagen: {sha256(str(out))}\n"
+                            f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
+                            f"Aplicado: {'; '.join(applied) or 'nada (imagen original decodificada)'}\n",
+                            encoding="utf-8")
+            res.outputs.append(str(side))
+            finish(self, self.case, self.state, "Exportación de foto tal como se ve", res,
+                   {"aplicado": applied})
+
+        run_with_progress(self, "Exportando foto", ops.export_image_view, view, out, use_f, use_r, use_c,
+                          on_done=done)
+
+    def strip_photo_meta(self, only_gps: bool):
+        if not self.state.path or not self.state.is_image:
+            return
+        src = self.state.path
+        tag = "_sin_gps" if only_gps else "_sin_metadatos"
+        out = ask_file(self, self.case.sub("fotos") / f"{Path(src).stem}{tag}{Path(src).suffix}",
+                       "Guardar copia sin " + ("ubicación" if only_gps else "metadatos"), [src])
+        if out is None:
+            return
+        if out.exists():
+            out.unlink()  # ExifTool no sobrescribe; ask_file ya confirmó que se puede reemplazar
+        run_with_progress(self, "Quitando metadatos",
+                          lambda progress=None, cancelled=None: ops.strip_metadata(src, out, only_gps),
+                          on_done=lambda res: finish(self, self.case, self.state,
+                                                     "Copia sin ubicación" if only_gps else "Copia sin metadatos",
+                                                     res, {"pixeles": "idénticos al original"}))
 
     def export_sequence(self):
         if not self._need_video():
@@ -2515,9 +2780,10 @@ class MainWindow(QMainWindow):
             self.photo_pos.setText(f"Foto {files.index(self.state.path) + 1} de {len(files)}")
         except ValueError:
             self.photo_pos.setText("Foto")
-        vs = self.view._video_size()
+        vs = self.state.view_full or self.view._video_size()
         if vs:
-            self.photo_size.setText(f"{vs[0]} × {vs[1]} px · {vs[0] * vs[1] / 1e6:.1f} MP")
+            self.photo_size.setText(f"{vs[0]} × {vs[1]} px · {vs[0] * vs[1] / 1e6:.1f} MP"
+                                    + (" (vista reducida)" if self.state.view_full else ""))
         self.photo_zoom.setText(self._photo_scale_text())
 
     def _fit_scale(self) -> float | None:
@@ -2945,6 +3211,99 @@ class MainWindow(QMainWindow):
         self.case.log("Medición entre fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
                       detalles={k: (round(x, 6) if isinstance(x, float) else x) for k, x in v.items()})
         toast(self, "Medición añadida al registro", self._measure_text().splitlines()[-1])
+
+    # ================================================================== aceleración
+    _HW_NAMES = {"videotoolbox": "VideoToolbox (Apple)", "d3d11va": "Direct3D 11", "dxva2": "DXVA2",
+                 "nvdec": "NVIDIA NVDEC", "cuda": "NVIDIA CUDA", "vaapi": "VA-API", "vdpau": "VDPAU",
+                 "qsv": "Intel Quick Sync", "vulkan": "Vulkan", "drm": "DRM", "mediacodec": "MediaCodec"}
+
+    def hw_status(self) -> dict:
+        """Qué está acelerado ahora mismo."""
+        try:
+            cur = str(self.p["hwdec-current"] or "")
+        except Exception:
+            cur = ""
+        base = cur.replace("-copy", "")
+        sw_gl = bool(getattr(self.view, "software_gl", False))
+        return {
+            "hwdec_on": self.settings.value("hwdec", True, bool),
+            "hwdec": cur if cur not in ("", "no") else "",
+            "hwdec_name": self._HW_NAMES.get(base, base) + (" (copia)" if cur.endswith("-copy") else ""),
+            "gl": getattr(self.view, "gl_renderer", "") or "?",
+            "software_gl": sw_gl,
+            "shaders": not sw_gl,
+            "histeq": self.histeq.isChecked(),
+        }
+
+    def _hw_update(self):
+        if self.state.is_image:
+            self.hw_lbl.setText("")
+            return
+        h = self.hw_status()
+        if h["hwdec"]:
+            self.hw_lbl.setText(f"⚡ GPU · {h['hwdec_name']}")
+            self.hw_lbl.setToolTip("El vídeo se decodifica en la tarjeta gráfica. Clic para ver el detalle.")
+        else:
+            self.hw_lbl.setText("Decodificación por software")
+            self.hw_lbl.setToolTip("Este vídeo se decodifica con el procesador (formato no admitido por la "
+                                   "gráfica, opción desactivada o filtro activo). Clic para ver el detalle.")
+
+    def show_hw(self):
+        h = self.hw_status()
+        ok, no = "✅", "—"
+        hw_txt = (f"{ok} Sí: {h['hwdec_name']}" if h["hwdec"] else
+                  (f"{no} No para este archivo (el códec o la gráfica no lo admiten, o «Ecualizar histograma» "
+                   f"está activo)" if self.state.path and not self.state.is_image else
+                   f"{no} Sin vídeo abierto") if h["hwdec_on"] else f"{no} Desactivada en Ver ▸ Decodificación por hardware")
+        rows = [
+            ("Reproducción (decodificar el vídeo)", hw_txt),
+            ("Dibujo en pantalla, zoom y giro", (f"{ok} Tarjeta gráfica (OpenGL: {h['gl']})" if not h["software_gl"]
+                                                else f"{no} Sin aceleración: {h['gl']}")),
+            ("Brillo, contraste, gamma, saturación", f"{ok} Tarjeta gráfica (instantáneo)" if not h["software_gl"]
+             else f"{no} Procesador"),
+            ("Niveles, curvas, grises, nitidez", f"{ok} Tarjeta gráfica (sombreador, instantáneo)" if h["shaders"]
+             else f"{no} Procesador (filtros de FFmpeg)"),
+            ("Ecualizar histograma", f"{no} Procesador (necesita analizar la imagen completa)"),
+            ("Codificar al exportar", "Buscando codificadores por hardware…"),
+            ("Análisis forense de fotogramas, huellas", f"{no} Procesador a propósito: decodificación exacta y "
+                                                         "reproducible, igual en cualquier equipo"),
+        ]
+        d = QDialog(self)
+        d.setWindowTitle("Aceleración por hardware")
+        d.resize(760, 360)
+        lay = QVBoxLayout(d)
+        t = QTableWidget(len(rows), 2)
+        t.horizontalHeader().setVisible(False)
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(QTableWidget.NoEditTriggers)
+        t.setWordWrap(True)
+        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        t.horizontalHeader().setStretchLastSection(True)
+        for r, (k, v) in enumerate(rows):
+            t.setItem(r, 0, QTableWidgetItem(k))
+            t.setItem(r, 1, QTableWidgetItem(v))
+        t.resizeRowsToContents()
+        lay.addWidget(t)
+        note = QLabel("Al exportar, los perfiles «por hardware» usan la gráfica; los demás perfiles usan el "
+                      "procesador porque dan más calidad por megabyte y el mismo resultado en todos los equipos.")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+
+        def enc_done(found):
+            try:
+                txt = (f"{ok} Disponibles: " + "; ".join(found)) if found else \
+                      f"{no} Este equipo no tiene codificadores por hardware compatibles"
+                t.setItem(5, 1, QTableWidgetItem(txt))
+                t.resizeRowsToContents()
+            except RuntimeError:
+                pass
+        self._jobs.append(jobs.start(lambda progress=None, cancelled=None: ops.register_hw_presets(),
+                                     on_done=enc_done))
+        d.exec()
+        d.deleteLater()
 
     # ================================================================== ayuda
     def show_keys(self):

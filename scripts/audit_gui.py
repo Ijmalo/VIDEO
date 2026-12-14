@@ -133,6 +133,31 @@ def run(W):
         if not st.gps: problem("no detecta GPS del vídeo")
         if not W.timeline.isVisible() or W.photo_bar.isVisible(): problem("modo vídeo mal")
     S("comprobar apertura", check_open, wait=False)
+    def scrub():
+        s = W.strips.get(W.state.path)
+        if not s or not s.done or not s.times: problem("sin miniaturas para arrastrar"); return
+        W._scrub(1.0)
+        if W.view.scrub_image() is None: problem("arrastre sin miniatura instantánea")
+        W.seek_now(1.0)
+    S("arrastrar con miniaturas y soltar", scrub, timeout=20)
+    def scrub2():
+        if W.view.scrub_image() is not None: problem("la miniatura no se quita al llegar el fotograma exacto")
+        if abs((W._time() or 0) - 1.0) > 0.05: problem(f"no quedó en el fotograma exacto ({W._time()})")
+    S("comprobar fotograma exacto tras soltar", scrub2, wait=False)
+    def adj():
+        W.lv_black.setValue(10); W.gray.setChecked(True); W.curve.setCurrentIndex(1)
+        if not W.view.software_gl and not W.p["glsl-shaders"]: problem("ajustes sin sombreador en la gráfica")
+        if W.view.software_gl and not W.p.vf: problem("ajustes sin filtro (modo sin gráfica)")
+        h = W.hw_status()
+        for k in ("hwdec_on", "gl", "shaders"):
+            if k not in h: problem(f"estado de aceleración sin {k}")
+        W.show_hw()
+        W.reset_adjust()
+        if W.p["glsl-shaders"]: problem("el sombreador no se quita al restablecer")
+    S("ajustes en la gráfica y aceleración", adj, timeout=30)
+    def tabbar():
+        if not W.tab_row.isVisible() or not W.new_tab_btn.isVisible(): problem("barra de pestañas o + no visibles")
+    S("barra de pestañas visible con +", tabbar, wait=False)
     def info():
         from visorpericial.dialogs.info_dialog import InfoDialog
         d = InfoDialog(W.state, W.case, W)
@@ -281,6 +306,25 @@ def run(W):
         PRE["PhotoDialog"] = pre; W.photos()
     S("convertir foto a WebP", conv)
     S("anotar foto", W.annotate)
+    def pexp():
+        W.gray.setChecked(True); W.export_photo_view()
+    S("exportar foto tal como se ve (grises)", pexp)
+    def pzone():
+        W.gray.setChecked(False); W.view.set_zoom(1.0)
+        if not W.view.visible_fraction(): problem("sin zona ampliada tras zoom")
+        W.export_photo_view(zone=True)
+    S("exportar zona ampliada de la foto", pzone)
+    S("copia sin ubicación GPS", lambda: W.strip_photo_meta(True))
+    S("copia sin metadatos", lambda: W.strip_photo_meta(False))
+    def pmeta():
+        from visorpericial import tools as _t
+        for f in OUT.rglob("*_sin_*.jpg"):
+            tags = _t.exiftool_json(str(f)) or {}
+            if any("GPS" in k for k in tags): problem(f"{f.name} conserva el GPS")
+        if not list(OUT.rglob("*_sin_gps*")) or not list(OUT.rglob("*_sin_metadatos*")): problem("faltan copias sin metadatos")
+        if not list(OUT.rglob("*_vista_zona*")): problem("falta la exportación de la zona")
+        W.view.reset_view()
+    S("comprobar copias de la foto", pmeta, wait=False)
     def browse():
         W.photo_step(1)
     S("foto siguiente (→)", browse, timeout=30)
@@ -291,6 +335,11 @@ def run(W):
             if not vs: problem(f"{f.name}: no se muestra")
             if not W.state.is_image: problem(f"{f.name}: no es foto")
         S(f"comprobar {f.name}", chkf, wait=False)
+    def plus():
+        n = W.doc_tabs.count(); OPEN_ANS["many"] = [str(A / "v2.mkv"), str(fotos[0])]
+        W.new_tab_btn.click()
+        if W.doc_tabs.count() < n: problem("el botón + no abre")
+    S("botón + de pestañas", plus, timeout=30)
     S("cerrar pestaña", lambda: W.close_doc(), timeout=10)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)

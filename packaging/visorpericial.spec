@@ -34,6 +34,7 @@ exe = EXE(
     disable_windowed_traceback=False,
     argv_emulation=False,
     upx=False,
+    icon=str(ROOT / "packaging" / "icon" / ("icono.icns" if sys.platform == "darwin" else "icono.ico")),
 )
 coll = COLLECT(exe, a.binaries, a.datas, upx=False, name=NAME)
 
@@ -42,10 +43,11 @@ if sys.platform == "darwin":
         coll,
         name="Visor Pericial.app",
         bundle_identifier="es.peritos.visorpericial",
+        icon=str(ROOT / "packaging" / "icon" / "icono.icns"),
         info_plist={
             "CFBundleName": "Visor Pericial",
             "CFBundleDisplayName": "Visor Pericial",
-            "CFBundleShortVersionString": "0.8.1",
+            "CFBundleShortVersionString": "0.8.2",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             "CFBundleDocumentTypes": [{

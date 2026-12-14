@@ -4,6 +4,7 @@ from __future__ import annotations
 import locale
 import os
 import sys
+from pathlib import Path
 
 
 def selftest(dest: str | None) -> int:
@@ -63,6 +64,8 @@ def selftest(dest: str | None) -> int:
     from pathlib import Path
     icons = Path(__file__).resolve().parent / "icons"
     res["icons"] = len(list(icons.glob("*.svg")))
+    res["app_icon"] = (icons / "app.png").is_file()
+    ok &= res["app_icon"]
     ok &= res["icons"] > 20
     res["ok"] = bool(ok)
     text = json.dumps(res, indent=2, ensure_ascii=False)
@@ -96,6 +99,10 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
     app.setStyle("Fusion")
+    from PySide6.QtGui import QIcon
+    app_icon = Path(__file__).resolve().parent / "icons" / "app.png"
+    if app_icon.is_file():
+        app.setWindowIcon(QIcon(str(app_icon)))
     # libmpv exige LC_NUMERIC=C
     locale.setlocale(locale.LC_NUMERIC, "C")
     if os.name != "nt":
