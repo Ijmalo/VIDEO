@@ -16,29 +16,44 @@ def _esc(v) -> str:
 
 
 def html_table(rows: list[tuple], headers: list[str]) -> str:
-    out = ["<table border='1' cellspacing='0' cellpadding='3' width='100%' style='border-collapse:collapse'>",
-           "<tr>" + "".join(f"<th align='left' bgcolor='#e6e9ef'>{_esc(h)}</th>" for h in headers) + "</tr>"]
-    for r in rows:
-        out.append("<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>")
+    out = ["<table cellspacing='0' cellpadding='4' width='100%'>",
+           "<tr>" + "".join(f"<th>{_esc(h)}</th>" for h in headers) + "</tr>"]
+    for n, r in enumerate(rows):
+        bg = " bgcolor='#f4f6f9'" if n % 2 else ""
+        out.append(f"<tr{bg}>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>")
     out.append("</table>")
     return "\n".join(out)
 
 
+CSS = ("body{font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:10pt;color:#111}"
+       "h1{font-size:16pt;margin-bottom:6px} h2{font-size:13pt;margin-top:18px;margin-bottom:6px;color:#1f3a68}"
+       "p{font-size:10pt} table{border-width:1px;border-style:solid;border-color:#c9ced8}"
+       "th{font-size:9.5pt;font-weight:bold;background-color:#e6e9ef;text-align:left;padding:4px}"
+       "td{font-size:9.5pt;padding:4px;vertical-align:top}")
+
+
 def write_pdf(html_body: str, dest: str, title: str) -> None:
-    doc = QTextDocument()
-    doc.setDefaultStyleSheet("body{font-family:sans-serif;font-size:9pt} h1{font-size:15pt} "
-                             "h2{font-size:12pt;margin-top:14px} td,th{font-size:8pt}")
-    footer = (f"<p style='color:#666;font-size:7pt'>Generado con {APP_NAME} {APP_VERSION} · FFmpeg "
-              f"{_esc(tools.ffmpeg_version())} · {datetime.now().astimezone().isoformat(timespec='seconds')}</p>")
-    doc.setHtml(f"<html><body><h1>{_esc(title)}</h1>{html_body}{footer}</body></html>")
+    """A4 vertical con letra legible (10 pt). El documento se maqueta con la resolución del PDF
+    para que los tamaños en puntos salgan a su tamaño real en cualquier sistema."""
+    from PySide6.QtGui import QFont
     w = QPdfWriter(dest)
-    w.setPageSize(QPageSize(QPageSize.A4))
+    w.setResolution(300)
     w.setPageLayout(QPageLayout(QPageSize(QPageSize.A4), QPageLayout.Portrait, QMarginsF(15, 15, 15, 15),
                                 QPageLayout.Millimeter))
-    w.setResolution(300)
     w.setTitle(title)
     w.setCreator(f"{APP_NAME} {APP_VERSION}")
-    doc.setPageSize(QSizeF(w.width(), w.height()))
+    doc = QTextDocument()
+    doc.documentLayout().setPaintDevice(w)
+    f = QFont("Helvetica")
+    f.setStyleHint(QFont.SansSerif)
+    f.setPointSizeF(10)
+    doc.setDefaultFont(f)
+    doc.setDefaultStyleSheet(CSS)
+    footer = (f"<p style='color:#666;font-size:8pt'>Generado con {APP_NAME} {APP_VERSION} · FFmpeg "
+              f"{_esc(tools.ffmpeg_version())} · {datetime.now().astimezone().isoformat(timespec='seconds')}</p>")
+    doc.setHtml(f"<html><body><h1>{_esc(title)}</h1>{html_body}{footer}</body></html>")
+    page = w.pageLayout().paintRectPixels(w.resolution())
+    doc.setPageSize(QSizeF(page.width(), page.height()))
     doc.print_(w)
 
 

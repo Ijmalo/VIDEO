@@ -21,7 +21,7 @@ a = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=[(str(ROOT / "visorpericial" / "icons"), "visorpericial/icons")],
-    hiddenimports=["mpv", "pillow_heif", "rawpy", "PySide6.QtOpenGLWidgets", "PySide6.QtOpenGL", "PySide6.QtSvg"],
+    hiddenimports=["mpv", "pillow_heif", "rawpy", "pillow_jxl", "PySide6.QtOpenGLWidgets", "PySide6.QtOpenGL", "PySide6.QtSvg"],
     excludes=EXCLUDES,
     noarchive=False,
 )
@@ -45,7 +45,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Visor Pericial",
             "CFBundleDisplayName": "Visor Pericial",
-            "CFBundleShortVersionString": "0.5.0",
+            "CFBundleShortVersionString": "0.6.0",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             "CFBundleDocumentTypes": [{

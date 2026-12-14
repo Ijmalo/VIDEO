@@ -109,6 +109,7 @@ class MainWindow(QMainWindow):
         self._fs_restore: dict = {}
         self.segments: list[tuple[int, int]] = []
         self.scenes: list[float] = []
+        self.events: list[tuple[float, float, str]] = []
         self.meas: dict[str, int | None] = {"a": None, "b": None}
         self.compare_file: str | None = None
         self.case = self._load_case()
@@ -204,7 +205,17 @@ class MainWindow(QMainWindow):
         self.type_chip = self._chip("—", "Tipo de fotograma: I (clave), P o B")
         self.dup_chip = QLabel("")
         self.dup_chip.setObjectName("chipWarn")
+        self.dup_chip.setAlignment(Qt.AlignCenter)
         self.dup_chip.hide()
+        # Anchos fijos: los controles no se mueven aunque cambie el texto o aparezca el aviso.
+        for chip, longest in ((self.time_chip, "00:00:00.000"), (self.delta_chip, "Δ 0000.00 ms"),
+                              (self.type_chip, "B · clave"), (self.dup_chip, "Repetido")):
+            fm = chip.fontMetrics()
+            chip.setFixedWidth(fm.horizontalAdvance(longest) + 28)
+            chip.setAlignment(Qt.AlignCenter)
+            sp = chip.sizePolicy()
+            sp.setRetainSizeWhenHidden(True)
+            chip.setSizePolicy(sp)
         for w in (self.time_chip, self.delta_chip, self.type_chip, self.dup_chip):
             info.addWidget(w)
         h.addLayout(info)
@@ -363,6 +374,7 @@ class MainWindow(QMainWindow):
         m_exp.addSeparator()
         m_exp.addAction(theme.icon("volume-2"), "Extraer audio…", self.extract_audio)
         m_exp.addAction(theme.icon("list-video"), "Extraer subtítulos", self.extract_subs)
+        m_exp.addAction(theme.icon("list-video"), "Extraer todas las pistas por separado", self.extract_all)
         m_exp.addSeparator()
         self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
         self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas o la ficha técnica")
@@ -757,6 +769,9 @@ class MainWindow(QMainWindow):
         v.addAction("Detectar cambios de escena", self.detect_scenes)
         v.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "PgDown")
         v.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "PgUp")
+        v.addAction("Detectar imagen negra", lambda: self.detect_events("black"))
+        v.addAction("Detectar imagen congelada", lambda: self.detect_events("freeze"))
+        v.addAction("Lista de eventos detectados…", self.show_events)
         self.sub_menu = v.addMenu("Subtítulos")
         self.sub_menu.aboutToShow.connect(self._fill_sub_menu)
         v.addSeparator()
@@ -786,6 +801,17 @@ class MainWindow(QMainWindow):
         a.addAction("Bajar volumen", lambda: self.vol.setValue(self.vol.value() - 10), "Ctrl+Down")
         self.audio_menu = a.addMenu("Pista de audio")
         self.audio_menu.aboutToShow.connect(self._fill_audio_menu)
+        a.addSeparator()
+        self.wave_act = QAction("Mostrar forma de onda en la línea de tiempo", self, checkable=True)
+        self.wave_act.toggled.connect(self.toggle_wave)
+        a.addAction(self.wave_act)
+        a.addAction("Desfase de audio…", self.set_audio_delay)
+        a.addAction("Desfase de subtítulos…", self.set_sub_delay)
+        a.addAction("Guardar copia con el desfase de audio aplicado…", self.save_av_offset)
+        a.addSeparator()
+        a.addAction("Sustituir o añadir audio (copia)…", self.replace_audio)
+        a.addAction("Normalizar sonoridad (copia para escuchar)…", self.normalize_audio)
+        a.addAction("Detectar silencios", lambda: self.detect_events("silence"))
         h = mb.addMenu("A&yuda")
         h.addAction("Atajos de teclado", self.show_keys, "?")
         h.addAction(f"Acerca de {APP_NAME}", self.about)
@@ -916,6 +942,11 @@ class MainWindow(QMainWindow):
         self.seg_list.clear()
         self.scenes = []
         self.timeline.set_scenes([])
+        self.events = []
+        self.timeline.set_events([])
+        self.timeline.set_wave([], 0.0)
+        if self.wave_act.isChecked():
+            QTimer.singleShot(1500, lambda: self.toggle_wave(True))
         self.clear_measure()
         if self.compare_file:
             self.compare_file = None
@@ -1138,7 +1169,10 @@ class MainWindow(QMainWindow):
             self.delta_chip.setText(f"Δ {d * 1000:.2f} ms")
             a = self.state.analysis
             dup = a and i < len(a.near_dup) and a.near_dup[i]
-            self.dup_chip.setText("Idéntico al anterior" if dup and a.exact_dup[i] else "Repetido / sin cambios")
+            exact = bool(dup and a.exact_dup[i])
+            self.dup_chip.setText("Idéntico" if exact else "Repetido")
+            self.dup_chip.setToolTip("Idéntico bit a bit al fotograma anterior" if exact
+                                     else "Repetido: sin cambios apreciables respecto al anterior")
             self.dup_chip.setVisible(bool(dup))
             self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if dup else ""))
         else:
@@ -1709,14 +1743,159 @@ class MainWindow(QMainWindow):
     def extract_audio(self):
         if not self._need_video():
             return
-        mode, ok = QInputDialog.getItem(self, "Extraer audio", "Formato:",
-                                        ["Copia exacta de la pista original", "WAV sin compresión"], 0, False)
+        mode, ok = QInputDialog.getItem(self, "Extraer audio", "Formato:", list(ops.AUDIO_FORMATS), 0, False)
         if not ok:
             return
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         run_with_progress(self, "Extrayendo audio", ops.extract_audio, self.state.path, self.case.sub("audio"),
-                          Path(self.state.path).stem, "copy" if mode.startswith("Copia") else "wav", duration=dur,
+                          Path(self.state.path).stem, ops.AUDIO_FORMATS[mode], duration=dur,
                           on_done=lambda r: finish(self, self.case, self.state, "Extracción de audio", r))
+
+    # ================================================================== versión 0.6
+    EVENT_KINDS = {"silence": ("Silencio", "#f59e0b"), "black": ("Imagen negra", "#64748b"),
+                   "freeze": ("Imagen congelada", "#ef4444")}
+
+    def _dur(self) -> float | None:
+        return media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+
+    def extract_all(self):
+        if self._need_video():
+            run_with_progress(self, "Extrayendo pistas", ops.extract_all_streams, self.state.path,
+                              self.case.sub("pistas"), Path(self.state.path).stem,
+                              on_done=lambda r: finish(self, self.case, self.state, "Extracción de todas las pistas", r))
+
+    def toggle_wave(self, on: bool):
+        if not on or not self.state.path or self.state.is_image:
+            self.timeline.set_wave([], 0.0)
+            return
+        if not any(s.get("codec_type") == "audio" for s in (self.state.info or {}).get("streams", [])):
+            self.statusBar().showMessage("Este archivo no tiene audio", 4000)
+            self.wave_act.setChecked(False)
+            return
+        path = self.state.path
+
+        def done(res):
+            if path == self.state.path and self.wave_act.isChecked():
+                self.timeline.set_wave(*res)
+
+        run_with_progress(self, "Calculando forma de onda", ops.audio_envelope, path, 6000, duration=self._dur(),
+                          on_done=done)
+
+    def set_audio_delay(self):
+        cur = float(self.p.audio_delay or 0.0) * 1000
+        v, ok = QInputDialog.getDouble(self, "Desfase de audio", "Milisegundos (+ el audio suena más tarde, − antes):",
+                                       cur, -60000, 60000, 1)
+        if ok:
+            self.p.audio_delay = v / 1000.0
+            self.statusBar().showMessage(f"Desfase de audio: {v:+.0f} ms (solo en la reproducción)", 5000)
+
+    def set_sub_delay(self):
+        cur = float(self.p.sub_delay or 0.0) * 1000
+        v, ok = QInputDialog.getDouble(self, "Desfase de subtítulos", "Milisegundos (+ más tarde, − antes):",
+                                       cur, -60000, 60000, 1)
+        if ok:
+            self.p.sub_delay = v / 1000.0
+
+    def save_av_offset(self):
+        if not self._need_video():
+            return
+        off = float(self.p.audio_delay or 0.0)
+        v, ok = QInputDialog.getDouble(self, "Copia con desfase", "Desfase del audio en milisegundos:", off * 1000,
+                                       -60000, 60000, 1)
+        if not ok:
+            return
+        ext = Path(self.state.path).suffix if Path(self.state.path).suffix.lower() in (".mp4", ".mkv", ".mov") else ".mkv"
+        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_desfase{v:+.0f}ms{ext}")
+        run_with_progress(self, "Aplicando desfase", ops.apply_av_offset, self.state.path, out, v / 1000.0,
+                          duration=self._dur(),
+                          on_done=lambda r: finish(self, self.case, self.state, "Copia con desfase de audio", r,
+                                                   {"desfase_ms": v}))
+
+    def replace_audio(self):
+        if not self._need_video():
+            return
+        from PySide6.QtWidgets import QFileDialog
+        f, _ = QFileDialog.getOpenFileName(self, "Audio nuevo", str(Path(self.state.path).parent),
+                                           "Audio o vídeo (*.wav *.mp3 *.m4a *.aac *.flac *.ogg *.opus *.wma *.mp4 "
+                                           "*.mov *.mkv);;Todos (*)")
+        if not f:
+            return
+        mode, ok = QInputDialog.getItem(self, "Sustituir o añadir audio", "Qué hacer:",
+                                        ["Sustituir el audio original", "Añadir como pista adicional"], 0, False)
+        if not ok:
+            return
+        off, ok = QInputDialog.getDouble(self, "Sustituir o añadir audio", "Desfase del audio nuevo (ms):", 0,
+                                         -600000, 600000, 1)
+        if not ok:
+            return
+        m = "replace" if mode.startswith("Sustituir") else "add"
+        ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
+        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_audio_{m}{ext}")
+        from .hashing import sha256
+        details = {"audio": f, "audio_sha256": sha256(f), "modo": m, "desfase_ms": off}
+        run_with_progress(self, "Audio", ops.replace_audio, self.state.path, f, out, m, off / 1000.0,
+                          duration=self._dur(),
+                          on_done=lambda r: finish(self, self.case, self.state, "Sustitución/adición de audio", r,
+                                                   details))
+
+    def normalize_audio(self):
+        if not self._need_video() and not self.state.path:
+            return
+        if not any(s.get("codec_type") == "audio" for s in (self.state.info or {}).get("streams", [])):
+            QMessageBox.information(self, "Normalizar", "Este archivo no tiene audio.")
+            return
+        ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
+        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_normalizado{ext}")
+        run_with_progress(self, "Normalizando sonoridad", ops.normalize_audio, self.state.path, out,
+                          duration=self._dur(),
+                          on_done=lambda r: finish(self, self.case, self.state, "Normalización de sonoridad", r,
+                                                   {"objetivo_lufs": -16}))
+
+    def detect_events(self, kind: str):
+        if not self.state.path or self.state.is_image:
+            return
+        if kind == "silence" and not any(s.get("codec_type") == "audio"
+                                         for s in (self.state.info or {}).get("streams", [])):
+            QMessageBox.information(self, "Detectar silencios", "Este archivo no tiene audio.")
+            return
+        label, color = self.EVENT_KINDS[kind]
+        path = self.state.path
+
+        def done(evs):
+            if path != self.state.path:
+                return
+            self.events = [e for e in self.events if e[2] != kind] + [(a, b, kind) for a, b in evs]
+            self.events.sort()
+            self.timeline.set_events([(a, b, self.EVENT_KINDS[k][1]) for a, b, k in self.events])
+            self.case.log(f"Detección: {label.lower()}", entrada=path, entrada_sha256=self.state.sha256,
+                          detalles={"tramos": [[round(a, 3), round(b, 3)] for a, b in evs[:1000]]})
+            total = sum(b - a for a, b in evs)
+            toast(self, f"{label}: {len(evs)} tramo(s)",
+                  f"{total:.1f} s en total. Marcados en la línea de tiempo · Ver > Lista de eventos detectados."
+                  if evs else "No se ha encontrado ninguno.")
+
+        run_with_progress(self, f"Detectando {label.lower()}", ops.detect_events, path, kind,
+                          duration=self._dur(), on_done=done)
+
+    def show_events(self):
+        if not self.events:
+            QMessageBox.information(self, "Eventos", "Todavía no hay eventos detectados. Use Ver > Detectar imagen "
+                                                     "negra / congelada o Audio > Detectar silencios.")
+            return
+        from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Eventos detectados")
+        dlg.resize(460, 420)
+        lay = QVBoxLayout(dlg)
+        lst = QListWidget()
+        for a, b, k in self.events:
+            it = QListWidgetItem(f"{self.EVENT_KINDS[k][0]}:  {human_time(a)} – {human_time(b)}  ({b - a:.2f} s)")
+            it.setData(Qt.UserRole, a)
+            lst.addItem(it)
+        lst.itemDoubleClicked.connect(lambda it: self.seek_abs(it.data(Qt.UserRole)))
+        lay.addWidget(QLabel("Doble clic para ir al inicio del tramo:"))
+        lay.addWidget(lst)
+        dlg.show()
 
     def extract_subs(self):
         if self._need_video():

@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.5 (prototipo)
+VISOR PERICIAL 0.6 (prototipo)
 ==============================
 
 Windows
@@ -52,6 +52,13 @@ Uso básico
   cambiar los fps, invertir, e incrustar el tiempo del original, el nº de fotograma, el nombre del
   archivo y un texto libre.
 - GIF animado de un tramo (Exportar) y vídeo a partir de una serie de imágenes (Editar vídeo).
+- AUDIO: forma de onda en la línea de tiempo, desfase de audio y subtítulos (y copia con el
+  desfase aplicado), sustituir o añadir una pista de audio, normalizar la sonoridad (copia para
+  escuchar) y detectar silencios.
+- PISTAS: al recortar o cambiar de formato puede elegir qué pistas se copian; también se pueden
+  extraer todas por separado (Exportar). «Reparar marcas de tiempo» ayuda con vídeos de DVR dañados.
+- VER > Detectar imagen negra / imagen congelada, con lista de eventos para saltar a cada uno.
+- FOTOS: conversión por lotes también a WebP y JPEG XL (calidad 100 = sin pérdida).
 - Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
   registro_custodia.jsonl.
 

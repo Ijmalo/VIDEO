@@ -32,6 +32,9 @@ class Timeline(QWidget):
         self.key_times: list[float] = []
         self.marks: list[float] = []
         self.scenes: list[float] = []
+        self.wave: list[float] = []          # picos de audio 0..1
+        self.wave_step = 0.0                 # segundos por pico
+        self.events: list[tuple[float, float, str]] = []   # (inicio, fin, color)
         self.measure: list[float] = []
         self.view0 = 0.0  # ventana visible (zoom de la línea de tiempo)
         self.view1 = 0.0
@@ -70,6 +73,15 @@ class Timeline(QWidget):
         self.scenes = times
         self.update()
 
+    def set_wave(self, peaks: list[float], step: float):
+        self.wave, self.wave_step = peaks, step
+        self.setMinimumHeight(68 if peaks else 56)
+        self.update()
+
+    def set_events(self, events: list[tuple[float, float, str]]):
+        self.events = events
+        self.update()
+
     def set_measure(self, times: list[float]):
         self.measure = times
         self.update()
@@ -88,7 +100,7 @@ class Timeline(QWidget):
         return max(0.0, min(self.duration, t))
 
     def _track(self) -> QRectF:
-        return QRectF(M, 26, self.width() - 2 * M, 14)
+        return QRectF(M, 26, self.width() - 2 * M, 26 if self.wave else 14)
 
     # ------------------------------------------------------------------ dibujo
     def paintEvent(self, _):
@@ -139,6 +151,30 @@ class Timeline(QWidget):
                 p.drawRect(QRectF(x - (0 if sign > 0 else 3), tr.top() - 4, 3, tr.height() + 8))
                 p.drawPolygon(QPolygonF([QPointF(x, tr.bottom() + 4), QPointF(x + 7 * sign, tr.bottom() + 4),
                                          QPointF(x, tr.bottom() + 11)]))
+        # forma de onda del audio
+        if self.wave and self.wave_step > 0:
+            wc = QColor(c["muted"])
+            wc.setAlpha(150)
+            p.setPen(QPen(wc, 1))
+            mid, half = tr.center().y(), tr.height() / 2 - 1
+            x0, x1 = int(max(tr.left(), self._x(self.view0))), int(min(tr.right(), self._x(self.view1)))
+            for xi in range(x0, x1 + 1):
+                ta, tb = self._t(xi), self._t(xi + 1)
+                i0, i1 = int(ta / self.wave_step), max(int(ta / self.wave_step) + 1, int(tb / self.wave_step))
+                seg = self.wave[max(0, i0):min(len(self.wave), i1)]
+                if seg:
+                    h = max(seg) * half
+                    p.drawLine(QPointF(xi, mid - h), QPointF(xi, mid + h))
+        # eventos detectados (silencio, negro, congelado)
+        for a, b, color in self.events:
+            if b < self.view0 or a > self.view1:
+                continue
+            col = QColor(color)
+            col.setAlpha(120)
+            p.setPen(Qt.NoPen)
+            p.setBrush(col)
+            xa, xb = self._x(max(a, self.view0)), self._x(min(b, self.view1))
+            p.drawRect(QRectF(xa, tr.bottom() - 6, max(2.0, xb - xa), 6))
         # reproducido
         played = QColor(c["accent"])
         played.setAlpha(160)

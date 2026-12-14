@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
-                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMessageBox,
+                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QProgressDialog, QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -56,6 +56,31 @@ def finish(parent, case, state, action: str, res: ops.Result, details: dict | No
           folder=folder_of([o["archivo"] for o in outs]), timeout_ms=0 if res.notes else 9000)
 
 
+class TrackPicker(QListWidget):
+    """Lista de pistas del archivo con casillas para elegir cuáles se copian."""
+
+    def __init__(self, info: dict | None, parent=None):
+        super().__init__(parent)
+        self.streams = [st for st in (info or {}).get("streams", []) if st.get("codec_type") != "attachment"]
+        for st in self.streams:
+            it = QListWidgetItem(ops.stream_label(st))
+            it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked)
+            it.setData(Qt.UserRole, st.get("index"))
+            self.addItem(it)
+        self.setMaximumHeight(min(140, 24 * max(1, len(self.streams)) + 8))
+
+    def selected(self) -> list[int] | None:
+        """None si están todas marcadas (se copia todo)."""
+        idx = [self.item(i).data(Qt.UserRole) for i in range(self.count())
+               if self.item(i).checkState() == Qt.Checked]
+        if len(idx) == self.count():
+            return None
+        if not idx:
+            raise ValueError("Marque al menos una pista")
+        return idx
+
+
 class CutDialog(QDialog):
     """Recorte de un tramo sin pérdida (copia de flujos)."""
 
@@ -90,9 +115,8 @@ class CutDialog(QDialog):
         for k, v in ops.CONTAINERS.items():
             self.container.addItem(k, v)
         form.addRow("Formato de salida:", self.container)
-        self.all_streams = QCheckBox("Conservar todas las pistas (audio, subtítulos, datos)")
-        self.all_streams.setChecked(True)
-        form.addRow(self.all_streams)
+        self.tracks = TrackPicker(state.info)
+        form.addRow("Pistas:", self.tracks)
         lay.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Recortar")
@@ -108,11 +132,16 @@ class CutDialog(QDialog):
         ext = self.container.currentData()
         out = ops.unique_path(self.case.sub("cortes") /
                               f"{Path(self.state.path).stem}_tramo_f{start_f:06d}-f{self.out_f:06d}{ext}")
+        try:
+            streams = self.tracks.selected()
+        except ValueError as e:
+            QMessageBox.warning(self, "Pistas", str(e))
+            return
         details = {"fotograma_inicio": start_f, "fotograma_fin": self.out_f, "tiempo_inicio": start,
-                   "tiempo_fin": end, "sin_recodificar": True}
+                   "tiempo_fin": end, "sin_recodificar": True, "pistas": streams or "todas"}
         self.accept()
         run_with_progress(self.parent(), "Recortar sin pérdida", ops.cut_lossless, self.state.path, out, start, end,
-                          self.all_streams.isChecked(), expected_frames=self.out_f - start_f + 1,
+                          True, expected_frames=self.out_f - start_f + 1, streams=streams,
                           on_done=lambda r: finish(self.parent(), self.case, self.state, "Recorte sin pérdida", r,
                                                    details))
 
@@ -134,9 +163,10 @@ class RemuxDialog(QDialog):
         for k, v in ops.CONTAINERS.items():
             self.container.addItem(k, v)
         form.addRow("Nuevo formato:", self.container)
-        self.all_streams = QCheckBox("Conservar todas las pistas (si falla, desmárquelo para copiar solo vídeo y audio)")
-        self.all_streams.setChecked(True)
-        form.addRow(self.all_streams)
+        self.tracks = TrackPicker(state.info)
+        form.addRow("Pistas:", self.tracks)
+        self.fix_ts = QCheckBox("Reparar marcas de tiempo (vídeos de DVR que saltan, duran mal o no avanzan)")
+        form.addRow(self.fix_ts)
         fmt = (state.info or {}).get("format", {}).get("format_name", "")
         self.raw = any(f in media.RAW_STREAM_FORMATS for f in fmt.split(","))
         self.fps = QDoubleSpinBox()
@@ -162,12 +192,19 @@ class RemuxDialog(QDialog):
         out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_remux{ext}")
         dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
         fps = self.fps.value() if self.raw else None
+        try:
+            streams = self.tracks.selected()
+        except ValueError as e:
+            QMessageBox.warning(self, "Pistas", str(e))
+            return
+        fix = self.fix_ts.isChecked()
         self.accept()
         run_with_progress(self.parent(), "Cambiar formato", ops.remux, self.state.path, out,
-                          self.all_streams.isChecked(), fps, duration=dur,
+                          True, fps, duration=dur, streams=streams, fix_timestamps=fix,
                           on_done=lambda r: finish(self.parent(), self.case, self.state,
                                                    "Cambio de contenedor sin recodificar", r,
-                                                   {"formato": ext, "fps_entrada": fps}))
+                                                   {"formato": ext, "fps_entrada": fps, "pistas": streams or "todas",
+                                                    "reparar_marcas_de_tiempo": fix}))
 
 
 class EncodeDialog(QDialog):
@@ -243,7 +280,7 @@ class PhotoDialog(QDialog):
         self.list = QListWidget()
         for f in initial or []:
             self.list.addItem(f)
-        lay.addWidget(QLabel("Fotografías a convertir (HEIC, HEIF, AVIF, JPG, PNG, TIFF, WebP, BMP…):"))
+        lay.addWidget(QLabel("Fotografías a convertir (HEIC, HEIF, AVIF, RAW, JPG, PNG, TIFF, WebP, JPEG XL…):"))
         lay.addWidget(self.list, 1)
         row = QHBoxLayout()
         b1 = QPushButton("Añadir fotos…")
@@ -270,7 +307,7 @@ class PhotoDialog(QDialog):
         qrow.addWidget(self.qlabel)
         qw = QWidget()
         qw.setLayout(qrow)
-        form.addRow("Calidad JPG:", qw)
+        form.addRow("Calidad (JPG, WebP, JPEG XL; 100 = sin pérdida en WebP y JPEG XL):", qw)
         self.exif = QCheckBox("Conservar metadatos EXIF (fecha, GPS, cámara)")
         self.exif.setChecked(True)
         form.addRow(self.exif)

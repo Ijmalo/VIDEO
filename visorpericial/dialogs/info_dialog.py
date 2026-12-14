@@ -246,9 +246,16 @@ class InfoDialog(QDialog):
         body = []
         if s.analysis:
             level, text = s.analysis.verdict()
-            body.append(f"<p style='background:{LEVEL_COLORS[level]};color:white;padding:6px'><b>{report._esc(text)}</b></p>")
+            body.append(f"<table width='100%' cellpadding='8'><tr><td bgcolor='{LEVEL_COLORS[level]}' "
+                        f"style='color:white;font-size:11pt'><b>{report._esc(text)}</b></td></tr></table>")
         body.append("<h2>Características del archivo</h2>")
-        body.append(report.html_table(self.summary_rows(), ["Sección", "Campo", "Valor"]))
+        # Una tabla de dos columnas por sección, más fácil de leer que repetir la sección en cada fila.
+        sections: dict[str, list] = {}
+        for sec, field, value in self.summary_rows():
+            sections.setdefault(sec, []).append((field, value))
+        for sec, rows in sections.items():
+            body.append(f"<h3 style='font-size:11pt;margin-top:10px;margin-bottom:4px'>{report._esc(sec)}</h3>")
+            body.append(report.html_table(rows, ["Campo", "Valor"]))
         if s.analysis:
             body.append("<h2>Análisis de fotogramas</h2>")
             body.append(report.html_table(self.analysis_rows(), ["Medida", "Valor"]))

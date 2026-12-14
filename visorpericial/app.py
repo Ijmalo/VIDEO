@@ -44,6 +44,12 @@ def selftest(dest: str | None) -> int:
     except Exception as e:  # noqa: BLE001
         res["rawpy_error"] = str(e)
         ok = False
+    try:
+        import pillow_jxl
+        res["jpeg_xl"] = getattr(pillow_jxl, "__name__", "ok")
+    except Exception as e:  # noqa: BLE001
+        res["jpeg_xl_error"] = str(e)
+        ok = False
     res["exiftool"] = find_exiftool() and tools.exiftool_version()
     from pathlib import Path
     icons = Path(__file__).resolve().parent / "icons"

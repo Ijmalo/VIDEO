@@ -81,13 +81,36 @@ CONTAINERS = {
 }
 
 
+def _maps(all_streams: bool, streams: list[int] | None) -> list[str]:
+    if streams:
+        out: list[str] = []
+        for i in streams:
+            out += ["-map", f"0:{i}"]
+        return out
+    return ["-map", "0"] if all_streams else ["-map", "0:v?", "-map", "0:a?"]
+
+
+def _sub_codec_for(src: str, out: Path) -> list[str]:
+    """MP4/MOV solo admiten subtítulos mov_text: los subtítulos de texto se convierten (sin tocar
+    vídeo ni audio)."""
+    if out.suffix.lower() not in (".mp4", ".m4v", ".mov"):
+        return []
+    try:
+        from . import media
+        subs = [st for st in media.probe(src).get("streams", []) if st.get("codec_type") == "subtitle"]
+    except Exception:
+        return []
+    return ["-c:s", "mov_text"] if subs else []
+
+
 def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: bool = True,
-                 progress: Progress = None, cancelled: Cancelled = None, expected_frames: int | None = None) -> Result:
+                 progress: Progress = None, cancelled: Cancelled = None, expected_frames: int | None = None,
+                 streams: list[int] | None = None) -> Result:
     """Copia un tramo sin recodificar. `start` debe ser un fotograma clave para un corte exacto."""
     dur = max(0.001, end - start)
-    maps = ["-map", "0"] if all_streams else ["-map", "0:v?", "-map", "0:a?"]
+    maps = _maps(all_streams, streams)
     args = ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(dur)] + maps + [
-        "-c", "copy", "-map_metadata", "0", "-avoid_negative_ts", "make_zero", "-ignore_unknown",
+        "-c", "copy"] + _sub_codec_for(src, out) + ["-map_metadata", "0", "-avoid_negative_ts", "make_zero", "-ignore_unknown",
         str(out)]
     cmd = run_ffmpeg(args, dur, progress, cancelled)
     notes = ""
@@ -106,14 +129,19 @@ def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: boo
 
 
 def remux(src: str, out: Path, all_streams: bool = True, input_fps: float | None = None,
-          progress: Progress = None, cancelled: Cancelled = None, duration: float | None = None) -> Result:
-    """Cambia el contenedor copiando los flujos tal cual (sin recodificar)."""
+          progress: Progress = None, cancelled: Cancelled = None, duration: float | None = None,
+          streams: list[int] | None = None, fix_timestamps: bool = False) -> Result:
+    """Cambia el contenedor copiando los flujos tal cual (sin recodificar). Con `fix_timestamps`
+    se regeneran las marcas de tiempo que falten o estén desordenadas (vídeos de DVR dañados)."""
     pre = ["-r", str(input_fps)] if input_fps else []
-    maps = ["-map", "0"] if all_streams else ["-map", "0:v?", "-map", "0:a?"]
+    if fix_timestamps:
+        pre = ["-fflags", "+genpts+igndts", "-err_detect", "ignore_err"] + pre
+    maps = _maps(all_streams, streams)
     extra = []
     if out.suffix.lower() in (".mp4", ".mov", ".m4v"):
         extra = ["-movflags", "+faststart"]
-    args = pre + ["-i", src] + maps + ["-c", "copy", "-map_metadata", "0", "-ignore_unknown"] + extra + [str(out)]
+    args = pre + ["-i", src] + maps + ["-c", "copy"] + _sub_codec_for(src, out) + [
+        "-map_metadata", "0", "-ignore_unknown"] + extra + [str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled)
     return Result([str(out)], cmd)
 
@@ -482,10 +510,15 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
 
 # --------------------------------------------------------------------------- fotografías
 
-PHOTO_FORMATS = {"JPG": ".jpg", "PNG": ".png", "TIFF": ".tiff"}
+PHOTO_FORMATS = {"JPG": ".jpg", "PNG": ".png", "TIFF": ".tiff", "WebP": ".webp", "JPEG XL": ".jxl"}
 
 
 def _register_heif():
+    try:
+        import importlib
+        importlib.import_module("pillow_jxl")  # registra JPEG XL en Pillow
+    except Exception:
+        pass
     try:
         import pillow_heif
         pillow_heif.register_heif_opener()
@@ -556,6 +589,21 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
     elif ext in (".tif", ".tiff"):
         kw["compression"] = "tiff_lzw"
         img.save(out, "TIFF", **kw)
+    elif ext in (".webp", ".jxl"):
+        if img.mode not in ("RGB", "RGBA", "L"):
+            img = img.convert("RGB")
+        if xmp:
+            kw["xmp"] = xmp
+        if quality >= 100:
+            kw["lossless"] = True
+        else:
+            kw["quality"] = quality
+        if ext == ".webp":
+            kw["method"] = 6
+            img.save(out, "WEBP", **kw)
+        else:
+            _register_heif()
+            img.save(out, "JXL", **kw)
     else:
         img.save(out, **kw)
     cmd = ["Pillow", "convert", src, str(out), f"quality={quality}", f"exif={keep_exif}"]
@@ -740,9 +788,11 @@ def extract_audio(src: str, out_dir: Path, stem: str, mode: str = "copy", stream
     if mode == "copy":
         ext = AUDIO_EXT.get(s.get("codec_name", ""), ".mka")
         codec = ["-c:a", "copy"]
-    else:
+    elif mode == "wav":
         ext = ".wav"
         codec = ["-c:a", "pcm_s16le" if int(s.get("bits_per_raw_sample") or 16) <= 16 else "pcm_s24le"]
+    else:
+        codec, ext = convert_audio_args(mode)
     out = unique_path(out_dir / f"{stem}_audio{s.get('index')}{ext}")
     args = ["-i", src, "-map", f"0:{s['index']}", "-vn", "-sn", "-dn", "-map_metadata", "0"] + codec + [str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled)
@@ -892,3 +942,212 @@ def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:
     p.end()
     res.save(str(out))
     return out
+
+
+# --------------------------------------------------------------------------- versión 0.6: audio y pistas
+
+def stream_label(st: dict) -> str:
+    kind = {"video": "Vídeo", "audio": "Audio", "subtitle": "Subtítulos", "data": "Datos",
+            "attachment": "Adjunto"}.get(st.get("codec_type", ""), st.get("codec_type", "?"))
+    parts = [f"#{st.get('index')} {kind}", (st.get("codec_name") or "").upper()]
+    if st.get("codec_type") == "video" and st.get("width"):
+        parts.append(f"{st.get('width')}×{st.get('height')}")
+    if st.get("codec_type") == "audio":
+        if st.get("channels"):
+            parts.append(f"{st.get('channels')} canales")
+        if st.get("sample_rate"):
+            parts.append(f"{int(st['sample_rate']) / 1000:g} kHz")
+    tags = st.get("tags") or {}
+    for k in ("language", "title", "handler_name"):
+        if tags.get(k) and tags[k] not in ("und", "SoundHandler", "VideoHandler"):
+            parts.append(str(tags[k]))
+    return " · ".join(p for p in parts if p)
+
+
+EXT_BY_CODEC = {"h264": ".h264", "hevc": ".hevc", "mpeg4": ".m4v", "mjpeg": ".mjpeg", "mpeg2video": ".m2v",
+                "av1": ".mkv", "vp9": ".webm", "vp8": ".webm", "subrip": ".srt", "ass": ".ass", "webvtt": ".vtt",
+                "mov_text": ".srt", "dvd_subtitle": ".mks", "hdmv_pgs_subtitle": ".sup", "bin_data": ".bin"}
+
+
+def extract_all_streams(src: str, out_dir: Path, stem: str, progress: Progress = None,
+                        cancelled: Cancelled = None) -> Result:
+    """Cada pista (vídeo, audio, subtítulos, datos) en su propio archivo, sin recodificar."""
+    from . import media
+    info = media.probe(src)
+    outs, cmds, notes = [], [], []
+    streams = [s for s in info.get("streams", []) if s.get("codec_type") != "attachment"]
+    for n, st in enumerate(streams):
+        if cancelled and cancelled():
+            raise RuntimeError("Operación cancelada")
+        codec = st.get("codec_name") or "datos"
+        kind = st.get("codec_type")
+        ext = AUDIO_EXT.get(codec, ".mka") if kind == "audio" else EXT_BY_CODEC.get(codec, ".mkv")
+        if kind == "subtitle" and codec == "mov_text":
+            cc = ["-c:s", "srt"]
+        else:
+            cc = ["-c", "copy"]
+        if kind == "data":
+            ext = ".bin"
+            cc = ["-c", "copy", "-f", "data"]
+        out = unique_path(out_dir / f"{stem}_pista{st.get('index')}_{kind}_{codec}{ext}")
+        try:
+            cmd = run_ffmpeg(["-i", src, "-map", f"0:{st['index']}"] + cc + [str(out)], None, None, cancelled)
+            outs.append(str(out))
+            cmds.append(" ".join(cmd))
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"Pista {st.get('index')} ({codec}): no se pudo extraer ({str(e).splitlines()[-1]})")
+            out.unlink(missing_ok=True)
+        if progress:
+            progress((n + 1) / max(1, len(streams)))
+    return Result(outs, " ; ".join(cmds), "\n".join(notes))
+
+
+AUDIO_FORMATS = {"Copiar tal cual": "copy", "WAV sin pérdida": "wav", "FLAC sin pérdida": "flac",
+                 "MP3 (compatible)": "mp3", "AAC / M4A": "aac"}
+
+
+def convert_audio_args(mode: str) -> tuple[list[str], str]:
+    return {"wav": (["-c:a", "pcm_s16le"], ".wav"), "flac": (["-c:a", "flac"], ".flac"),
+            "mp3": (["-c:a", "libmp3lame", "-q:a", "2"], ".mp3"),
+            "aac": (["-c:a", "aac", "-b:a", "192k"], ".m4a")}[mode]
+
+
+def replace_audio(video: str, audio: str, out: Path, mode: str = "replace", offset: float = 0.0,
+                  progress: Progress = None, cancelled: Cancelled = None, duration: float | None = None) -> Result:
+    """Sustituye el audio de un vídeo por otro archivo («replace») o lo añade como pista nueva («add»).
+    El vídeo se copia sin recodificar. `offset` (s) retrasa (+) o adelanta (−) el audio nuevo."""
+    off = ["-itsoffset", f"{offset:.6f}"] if offset else []
+    maps = ["-map", "0:v", "-map", "1:a:0"] if mode == "replace" else ["-map", "0", "-map", "1:a:0"]
+    ext = out.suffix.lower()
+    acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
+    if mode == "add":
+        # Las pistas originales se copian; solo se codifica la nueva.
+        from . import media
+        n_orig = sum(1 for s in media.probe(video)["streams"] if s.get("codec_type") == "audio")
+        acodec = ["-c:a", "copy", f"-c:a:{n_orig}", acodec[1]] + acodec[2:]
+    args = ["-i", video] + off + ["-i", audio] + maps + ["-c:v", "copy", "-c:s", "copy"] + acodec + [
+        "-map_metadata", "0", "-shortest" if mode == "replace" else "-ignore_unknown", str(out)]
+    cmd = run_ffmpeg(args, duration, progress, cancelled)
+    return Result([str(out)], cmd)
+
+
+def normalize_audio(src: str, out: Path, target: float = -16.0, progress: Progress = None,
+                    cancelled: Cancelled = None, duration: float | None = None) -> Result:
+    """Normaliza la sonoridad (EBU R128, loudnorm en dos pasadas). El vídeo se copia."""
+    import json as _json
+    first = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-i", src, "-map", "0:a:0", "-af",
+             f"loudnorm=I={target}:TP=-1.5:LRA=11:print_format=json", "-f", "null", "-"]
+    res = tools.run(first, timeout=None)
+    err = res.stderr.decode("utf-8", "replace")
+    j = err[err.rfind("{"):err.rfind("}") + 1]
+    m = _json.loads(j)
+    if progress:
+        progress(0.4)
+    af = (f"loudnorm=I={target}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
+          f"measured_LRA={m['input_lra']}:measured_thresh={m['input_thresh']}:offset={m['target_offset']}:"
+          f"linear=true")
+    ext = out.suffix.lower()
+    acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
+    sr = ["-ar", "48000"]
+    args = ["-i", src, "-map", "0:v?", "-map", "0:a:0", "-c:v", "copy", "-af", af] + acodec + sr + [
+        "-map_metadata", "0", str(out)]
+    sub = (lambda v: progress(0.4 + 0.6 * v)) if progress else None
+    cmd = run_ffmpeg(args, duration, sub, cancelled)
+    note = (f"Sonoridad original {m['input_i']} LUFS (pico {m['input_tp']} dBTP) → objetivo {target:g} LUFS. "
+            "Solo para escuchar mejor: no use la copia normalizada para medir niveles.")
+    return Result([str(out)], " ".join(first) + " ; " + " ".join(cmd), note)
+
+
+def apply_av_offset(src: str, out: Path, offset: float, progress: Progress = None, cancelled: Cancelled = None,
+                    duration: float | None = None) -> Result:
+    """Copia sin recodificar desplazando el audio `offset` segundos (+ más tarde, − antes)."""
+    args = ["-i", src, "-itsoffset", f"{offset:.6f}", "-i", src, "-map", "0:v", "-map", "1:a?", "-map", "0:s?",
+            "-c", "copy", "-map_metadata", "0", "-ignore_unknown", str(out)]
+    cmd = run_ffmpeg(args, duration, progress, cancelled)
+    return Result([str(out)], cmd)
+
+
+def audio_envelope(src: str, bins: int = 4000, progress: Progress = None, cancelled: Cancelled = None,
+                   duration: float | None = None) -> tuple[list[float], float]:
+    """Picos de la primera pista de audio, normalizados a 0..1, repartidos en `bins` tramos iguales.
+    Devuelve (picos, segundos por tramo)."""
+    import array
+    rate = 2000
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-v", "error", "-i", src, "-map", "0:a:0", "-ac", "1",
+           "-ar", str(rate), "-f", "s16le", "-"]
+    proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    assert proc.stdout is not None
+    samples = array.array("h")
+    while True:
+        chunk = proc.stdout.read(rate * 2 * 10)
+        if not chunk:
+            break
+        a = array.array("h")
+        a.frombytes(chunk[: len(chunk) // 2 * 2])
+        samples.extend(a)
+        if cancelled and cancelled():
+            proc.kill()
+            raise RuntimeError("Operación cancelada")
+        if progress and duration:
+            progress(min(1.0, len(samples) / rate / duration))
+    proc.wait()
+    if not samples:
+        return [], 0.0
+    n = len(samples)
+    bins = max(1, min(bins, n))
+    step = n / bins
+    peaks = []
+    for b in range(bins):
+        seg = samples[int(b * step): int((b + 1) * step)] or samples[int(b * step): int(b * step) + 1]
+        peaks.append(max(abs(min(seg)), abs(max(seg))) / 32768.0)
+    top = max(peaks) or 1.0
+    return [p / top for p in peaks], step / rate
+
+
+def _detect(src: str, args: list[str], pattern_start: str, pattern_end: str, progress: Progress,
+            cancelled: Cancelled, duration: float | None) -> list[tuple[float, float]]:
+    import re
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-i", src] + args + ["-f", "null", "-"]
+    proc = tools.popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    assert proc.stderr is not None
+    out: list[tuple[float, float]] = []
+    cur = None
+    for raw in proc.stderr:
+        line = raw.decode("utf-8", "replace")
+        m = re.search(pattern_start + r"\s*:?\s*(-?[\d.]+)", line)
+        if m:
+            cur = float(m.group(1))
+        m = re.search(pattern_end + r"\s*:?\s*(-?[\d.]+)", line)
+        if m and cur is not None:
+            out.append((cur, float(m.group(1))))
+            cur = None
+        m = re.search(r"time=(\d+):(\d+):([\d.]+)", line)
+        if m and progress and duration:
+            t = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+            progress(min(1.0, t / duration))
+        if cancelled and cancelled():
+            proc.kill()
+            raise RuntimeError("Operación cancelada")
+    proc.wait()
+    if cur is not None and duration:
+        out.append((cur, duration))
+    return out
+
+
+def detect_events(src: str, kind: str, start_time: float = 0.0, progress: Progress = None,
+                  cancelled: Cancelled = None, duration: float | None = None) -> list[tuple[float, float]]:
+    """Detecta tramos de silencio («silence»), imagen negra («black») o imagen congelada («freeze»).
+    Devuelve (inicio, fin) en segundos relativos al inicio del archivo."""
+    if kind == "silence":
+        ev = _detect(src, ["-map", "0:a:0", "-af", "silencedetect=noise=-50dB:d=0.5", "-vn"], "silence_start",
+                     "silence_end", progress, cancelled, duration)
+    elif kind == "black":
+        ev = _detect(src, ["-map", "0:v:0", "-vf", "blackdetect=d=0.2:pix_th=0.10", "-an"], "black_start",
+                     "black_end", progress, cancelled, duration)
+    elif kind == "freeze":
+        ev = _detect(src, ["-map", "0:v:0", "-vf", "freezedetect=n=0.001:d=0.5", "-an"],
+                     "lavfi.freezedetect.freeze_start", "lavfi.freezedetect.freeze_end", progress, cancelled,
+                     duration)
+    else:
+        raise ValueError(kind)
+    return [(max(0.0, a - start_time), max(0.0, b - start_time)) for a, b in ev]

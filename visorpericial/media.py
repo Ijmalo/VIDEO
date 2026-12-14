@@ -15,13 +15,36 @@ from typing import Callable
 from . import tools
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif",
-              ".avif", ".dng", ".jfif", ".jp2"}
+              ".avif", ".dng", ".jfif", ".jp2", ".jxl"}
 RAW_EXTS = {".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2",
             ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".erf", ".mrw", ".kdc", ".dcr", ".mos", ".rwl"}
 IMAGE_EXTS |= RAW_EXTS
 # Formatos que mpv no abre: se decodifican con Pillow (HEIC/AVIF) o LibRaw (RAW) a un PNG temporal.
-PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif"} | RAW_EXTS
+PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif", ".jxl"} | RAW_EXTS
 RAW_STREAM_FORMATS = {"h264", "hevc", "mjpeg", "mpegvideo", "m4v", "rawvideo", "vvc", "cavsvideo", "dirac"}
+
+
+BRANDS = {
+    "qt": "QuickTime MOV (Apple)", "isom": "MP4 (ISO/IEC 14496-14)", "iso2": "MP4 (ISO/IEC 14496-14)",
+    "iso4": "MP4 (ISO/IEC 14496-14)", "iso5": "MP4 (ISO/IEC 14496-14)", "iso6": "MP4 (ISO/IEC 14496-14)",
+    "mp41": "MP4 versión 1", "mp42": "MP4 versión 2", "avc1": "MP4 (H.264)", "M4V": "M4V (Apple iTunes)",
+    "M4V ": "M4V (Apple iTunes)", "M4A": "M4A (audio Apple)", "M4A ": "M4A (audio Apple)", "3gp4": "3GP (móvil)",
+    "3gp5": "3GP (móvil)", "3gp6": "3GP (móvil)", "3g2a": "3G2 (móvil)", "dash": "MP4 fragmentado (DASH)",
+    "msnv": "MP4 (Sony PSP)", "XAVC": "MP4 XAVC (Sony)", "heic": "HEIF / HEIC", "mif1": "HEIF", "crx": "Canon CR3",
+}
+
+
+def real_container(fmt: dict) -> str:
+    """Formato real del archivo. FFmpeg usa el mismo lector para MOV, MP4, M4A, 3GP… y lo llama
+    «QuickTime / MOV»; la marca (major_brand) dice cuál es en realidad."""
+    tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+    brand = str(tags.get("major_brand", "")).strip()
+    if brand:
+        name = BRANDS.get(brand) or BRANDS.get(brand.strip()) or "Familia MP4/MOV"
+        compat = tags.get("compatible_brands", "")
+        extra = f", compatibles: {compat}" if compat else ""
+        return f"{name} (marca «{brand}»{extra})"
+    return f"{fmt.get('format_long_name', '—')}"
 
 
 def is_image(path: str) -> bool:
@@ -356,7 +379,8 @@ def summary(info: dict) -> list[tuple[str, str, str]]:
     out: list[tuple[str, str, str]] = []
     fmt = info.get("format", {})
     sec = "Archivo"
-    out.append((sec, "Contenedor", f"{fmt.get('format_long_name', '—')} ({fmt.get('format_name', '—')})"))
+    out.append((sec, "Formato", real_container(fmt)))
+    out.append((sec, "Lector de FFmpeg", f"{fmt.get('format_long_name', '—')} ({fmt.get('format_name', '—')})"))
     out.append((sec, "Tamaño", f"{human_size(fnum(fmt.get('size')))} ({fmt.get('size', '—')} bytes)"))
     out.append((sec, "Duración", human_time(fnum(fmt.get("duration")))))
     br = fnum(fmt.get("bit_rate"))
