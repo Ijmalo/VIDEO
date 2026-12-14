@@ -1,12 +1,18 @@
-VISOR PERICIAL 0.1 (prototipo)
+VISOR PERICIAL 0.2 (prototipo)
 ==============================
 
 Windows
 -------
 1. Descomprima el ZIP en cualquier carpeta (escritorio, memoria USB…). No hace falta instalar
    nada ni tener permisos de administrador.
-2. Abra VisorPericial.exe. La primera vez Windows puede mostrar «Windows protegió su PC»:
-   pulse «Más información» y «Ejecutar de todas formas» (el programa todavía no está firmado).
+2. Abra VisorPericial.exe. El programa no está firmado, así que la primera vez Windows puede
+   mostrar «Windows protegió su PC». Para evitarlo:
+   - ANTES de descomprimir: clic derecho sobre el ZIP > Propiedades > marque «Desbloquear» >
+     Aceptar. Así ningún archivo de dentro queda marcado como descargado de Internet.
+   - Si ya aparece el aviso: pulse «Más información» y «Ejecutar de todas formas» (solo la
+     primera vez en cada equipo).
+   - Si lo reparte a otros peritos, copiarlo por memoria USB, red local o una carpeta de
+     OneDrive sincronizada no añade la marca de «descargado de Internet».
 3. La configuración se guarda en la subcarpeta «config» junto al programa.
 
 macOS

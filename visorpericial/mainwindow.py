@@ -1,27 +1,31 @@
 """Ventana principal."""
 from __future__ import annotations
 
+import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QKeySequence
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDockWidget, QFileDialog, QFormLayout, QHBoxLayout,
-                               QInputDialog, QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton, QSlider,
-                               QToolBar, QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QKeySequence
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDockWidget, QFileDialog, QFrame,
+                               QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu,
+                               QMessageBox, QProgressBar, QPushButton, QSizePolicy, QSlider, QSpinBox, QTableWidget,
+                               QTableWidgetItem, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from . import APP_NAME, APP_VERSION, jobs, media, operations as ops, tools
 from .custody import CaseFolder
 from .dialogs.info_dialog import InfoDialog
-from .dialogs.ops_dialogs import (CutDialog, EncodeDialog, GotoDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
+from .dialogs.ops_dialogs import (CutDialog, EncodeDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
                                   run_with_progress)
 from .hashing import file_hashes
-from .media import human_time
-from .paths import config_dir, default_cases_dir
+from .media import human_size, human_time
+from .paths import IS_MAC, config_dir, default_cases_dir
 from .player import MpvWidget
 from .state import MediaState
 from .timeline import Timeline
+from .ui import theme
+from .ui.feedback import TaskBar, toast
 
 VIDEO_FILTER = ("Vídeos e imágenes (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.asf *.flv *.webm "
                 "*.3gp *.m4v *.dav *.264 *.h264 *.265 *.h265 *.hevc *.mjpeg *.mjpg *.vob *.mxf *.ogv *.dv *.rm "
@@ -29,220 +33,567 @@ VIDEO_FILTER = ("Vídeos e imágenes (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts 
                 "Todos los archivos (*)")
 
 SPEEDS = [0.05, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
+MAX_RECENT = 10
+MOD = "Cmd" if IS_MAC else "Ctrl"
+
+SHORTCUTS = [
+    ("Reproducción", [("Espacio", "Reproducir / pausa"), ("← / →", "Fotograma anterior / siguiente"),
+                      ("Mayús + ← / →", "10 fotogramas atrás / adelante"),
+                      (f"{MOD} + ← / →", "Fotograma clave anterior / siguiente"),
+                      ("↑ / ↓", "1 segundo adelante / atrás"), ("Inicio / Fin", "Primer / último fotograma"),
+                      (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"), ("L", "Repetir el tramo en bucle")]),
+    ("Vista", [("F", "Pantalla completa"), ("Esc", "Salir de pantalla completa"),
+               ("Rueda", "Ampliar hacia el puntero"), ("Arrastrar", "Mover la imagen ampliada"),
+               ("Mayús + arrastrar", "Ampliar una zona"), ("Doble clic", "Ver la imagen completa"),
+               ("+ / − / 0", "Ampliar / reducir / ver todo"),
+               (f"{MOD} + rueda en la línea de tiempo", "Ampliar la línea de tiempo")]),
+    ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), (f"{MOD}+O", "Abrir"),
+                         (f"{MOD}+I", "Ficha técnica"), (f"{MOD}+E", "Exportar fotograma"),
+                         (f"{MOD}+K", "Recortar sin pérdida"), ("?", "Esta ayuda")]),
+]
+
+
+def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name: str | None = None,
+        checkable: bool = False) -> QToolButton:
+    b = QToolButton()
+    if text:
+        b.setText(" " + text)
+        b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    else:
+        b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+    if icon:
+        b.setProperty("iconName", icon)
+        b.setIcon(theme.icon(icon, "#ffffff" if name in ("play", "primary") else None))
+        b.setIconSize(theme.icon_size())
+    if tip:
+        b.setToolTip(tip)
+    if name:
+        b.setObjectName(name)
+    elif not text:
+        b.setObjectName("icon")
+    if checkable:
+        b.setCheckable(True)
+    if slot:
+        b.clicked.connect(slot)
+    b.setFocusPolicy(Qt.NoFocus)
+    return b
+
+
+def _section(text: str) -> QLabel:
+    lab = QLabel(text)
+    lab.setObjectName("section")
+    return lab
 
 
 class MainWindow(QMainWindow):
     def __init__(self, initial: str | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
-        self.resize(1400, 860)
+        self.setAcceptDrops(True)
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
+        theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         self.state = MediaState()
         self.tmp = Path(tempfile.mkdtemp(prefix="visorpericial_"))
         self.in_f: int | None = None
         self.out_f: int | None = None
         self._jobs: list = []
         self._info_dlg = None
+        self._fs_restore: dict = {}
         self.case = self._load_case()
+        self.tasks = TaskBar()
 
-        # --- visor
         self.view = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
-        self.view.fileDropped.connect(self.open_file)
-        self.view.zoomChanged.connect(lambda z: self.zoom_lbl.setText(f"Zoom {z * 100:.0f} %"))
-        self.view.cursorVideoPos.connect(self._cursor_pos)
-        self.hint = QLabel("Arrastre aquí un vídeo o una fotografía\n\no pulse «Abrir» (Ctrl+O)", self.view)
-        self.hint.setAlignment(Qt.AlignCenter)
-        self.hint.setStyleSheet("color:#9aa3b2;font-size:20px;background:transparent")
         self.p = self.view.player
+        self.view.fileDropped.connect(self.open_file)
+        self.view.zoomChanged.connect(self._zoom_changed)
+        self.view.cursorVideoPos.connect(self._cursor_pos)
 
-        # --- línea de tiempo y controles
-        self.timeline = Timeline()
-        self.timeline.seekRequested.connect(self.seek_abs)
-        self.frame_lbl = QLabel("—")
-        self.frame_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.frame_lbl.setStyleSheet("font-family:Menlo,Consolas,monospace;font-size:13px")
-        self.range_lbl = QLabel("")
-        self.range_lbl.setStyleSheet("color:#ffb000")
-
-        ctr = QHBoxLayout()
-
-        def btn(text, tip, slot, w=None):
-            b = QToolButton()
-            b.setText(text)
-            b.setToolTip(tip)
-            b.clicked.connect(slot)
-            b.setMinimumHeight(32)
-            if w:
-                b.setMinimumWidth(w)
-            ctr.addWidget(b)
-            return b
-
-        btn("⏮", "Ir al inicio (Inicio)", lambda: self.goto_frame(0), 36)
-        btn("−10", "Retroceder 10 fotogramas (Mayús+←)", lambda: self.step(-10), 40)
-        btn("◀|", "Fotograma anterior (←)", lambda: self.step(-1), 40)
-        self.play_btn = btn("▶", "Reproducir / pausa (Espacio)", self.toggle_play, 48)
-        btn("|▶", "Fotograma siguiente (→)", lambda: self.step(1), 40)
-        btn("+10", "Avanzar 10 fotogramas (Mayús+→)", lambda: self.step(10), 40)
-        btn("⏭", "Ir al final (Fin)", lambda: self.goto_frame(len(self.state.index) - 1), 36)
-        ctr.addSpacing(10)
-        self.speed = QComboBox()
-        for s in SPEEDS:
-            self.speed.addItem(f"{s:g}×", s)
-        self.speed.setCurrentIndex(SPEEDS.index(1.0))
-        self.speed.currentIndexChanged.connect(lambda _: setattr(self.p, "speed", self.speed.currentData()))
-        self.speed.setToolTip("Velocidad de reproducción")
-        ctr.addWidget(self.speed)
-        ctr.addSpacing(10)
-        btn("[ Entrada", "Marcar entrada del tramo (I)", self.mark_in)
-        btn("Salida ]", "Marcar salida del tramo (O)", self.mark_out)
-        btn("✕", "Quitar tramo", self.clear_range, 28)
-        ctr.addWidget(self.range_lbl)
-        ctr.addStretch(1)
-        self.mute = QCheckBox("Silencio")
-        self.mute.toggled.connect(lambda v: setattr(self.p, "mute", v))
-        ctr.addWidget(self.mute)
-
-        central = QWidget()
-        cl = QVBoxLayout(central)
-        cl.setContentsMargins(4, 4, 4, 4)
-        cl.addWidget(self.view, 1)
-        cl.addWidget(self.timeline)
-        cl.addWidget(self.frame_lbl)
-        cl.addLayout(ctr)
-        self.setCentralWidget(central)
-
+        self._build_central()
         self._build_toolbar()
-        self._build_adjust_dock()
+        self._build_side_panel()
         self._build_menu()
         self._build_status()
+
+        vol = int(self.settings.value("volume", 100))
+        self.vol.setValue(vol)
+        self.p.volume = vol
+
+        geo = self.settings.value("geometry")
+        if geo is not None:
+            self.restoreGeometry(geo)
+        else:
+            self.resize(1440, 900)
+        st = self.settings.value("windowState")
+        if st is not None:
+            self.restoreState(st)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(50)
         self._set_enabled(False)
+        self._refresh_welcome()
         if initial:
             QTimer.singleShot(200, lambda: self.open_file(initial))
 
     # ================================================================== construcción
+    def _build_central(self):
+        central = QWidget()
+        v = QVBoxLayout(central)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+
+        # zona de vídeo con capas: visor, pantalla de inicio y datos sobre el vídeo
+        self.video_area = QWidget()
+        self.video_area.setObjectName("videoArea")
+        self.video_area.setAttribute(Qt.WA_StyledBackground, True)
+        grid = QGridLayout(self.video_area)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.addWidget(self.view, 0, 0)
+        self.welcome = self._build_welcome()
+        grid.addWidget(self.welcome, 0, 0)
+        self.hud = QLabel(self.view)
+        self.hud.setObjectName("hud")
+        self.hud.setFont(theme.mono_font(theme.FONT_S))
+        self.hud.move(12, 12)
+        self.hud.setVisible(False)
+        v.addWidget(self.video_area, 1)
+
+        self.timeline = Timeline()
+        self.timeline.seekRequested.connect(self.seek_abs)
+        self.timeline.rangeEdited.connect(self._range_dragged)
+        v.addWidget(self.timeline)
+
+        self.transport = QWidget()
+        self.transport.setObjectName("transport")
+        h = QHBoxLayout(self.transport)
+        h.setContentsMargins(12, 8, 12, 8)
+        h.setSpacing(8)
+
+        # fichas de información del fotograma
+        info = QHBoxLayout()
+        info.setSpacing(6)
+        lab = QLabel("Fotograma")
+        lab.setObjectName("muted")
+        info.addWidget(lab)
+        self.frame_spin = QSpinBox()
+        self.frame_spin.setObjectName("frame")
+        self.frame_spin.setFont(theme.mono_font())
+        self.frame_spin.setButtonSymbols(QSpinBox.NoButtons)
+        self.frame_spin.setKeyboardTracking(False)
+        self.frame_spin.setToolTip("Escriba un número y pulse Intro para ir a ese fotograma")
+        self.frame_spin.editingFinished.connect(lambda: self.goto_frame(self.frame_spin.value()))
+        info.addWidget(self.frame_spin)
+        self.total_lbl = QLabel("/ —")
+        self.total_lbl.setObjectName("muted")
+        self.total_lbl.setFont(theme.mono_font(theme.FONT_S))
+        info.addWidget(self.total_lbl)
+        self.time_chip = self._chip("00:00:00.000", "Tiempo desde el inicio (PTS en la descripción)")
+        self.delta_chip = self._chip("Δ —", "Duración de este fotograma hasta el siguiente")
+        self.type_chip = self._chip("—", "Tipo de fotograma: I (clave), P o B")
+        self.dup_chip = QLabel("")
+        self.dup_chip.setObjectName("chipWarn")
+        self.dup_chip.hide()
+        for w in (self.time_chip, self.delta_chip, self.type_chip, self.dup_chip):
+            info.addWidget(w)
+        h.addLayout(info)
+        h.addStretch(1)
+
+        # botones de transporte
+        tr = QHBoxLayout()
+        tr.setSpacing(4)
+        tr.addWidget(_tb(icon="chevron-first", tip="Primer fotograma (Inicio)", slot=lambda: self.goto_frame(0)))
+        tr.addWidget(_tb(icon="chevrons-left", tip="10 fotogramas atrás (Mayús+←)", slot=lambda: self.step(-10)))
+        tr.addWidget(_tb(icon="step-back", tip="Fotograma anterior (←)", slot=lambda: self.step(-1)))
+        self.play_btn = _tb(icon="play", tip="Reproducir / pausa (Espacio)", slot=self.toggle_play, name="play")
+        tr.addWidget(self.play_btn)
+        tr.addWidget(_tb(icon="step-forward", tip="Fotograma siguiente (→)", slot=lambda: self.step(1)))
+        tr.addWidget(_tb(icon="chevrons-right", tip="10 fotogramas adelante (Mayús+→)", slot=lambda: self.step(10)))
+        tr.addWidget(_tb(icon="chevron-last", tip="Último fotograma (Fin)",
+                         slot=lambda: self.goto_frame(len(self.state.index) - 1)))
+        h.addLayout(tr)
+        h.addStretch(1)
+
+        # controles de la derecha
+        rt = QHBoxLayout()
+        rt.setSpacing(4)
+        self.speed = QComboBox()
+        for s in SPEEDS:
+            self.speed.addItem(f"{s:g}×", s)
+        self.speed.setCurrentIndex(SPEEDS.index(1.0))
+        self.speed.setToolTip("Velocidad de reproducción")
+        self.speed.setFocusPolicy(Qt.NoFocus)
+        self.speed.currentIndexChanged.connect(lambda _: setattr(self.p, "speed", self.speed.currentData()))
+        rt.addWidget(self.speed)
+        self.loop_btn = _tb(icon="repeat", tip="Repetir el tramo en bucle (L)", checkable=True)
+        self.loop_btn.toggled.connect(self._apply_loop)
+        rt.addWidget(self.loop_btn)
+        self.mute_btn = _tb(icon="volume-2", tip="Silenciar (M)", checkable=True)
+        self.mute_btn.toggled.connect(self._set_mute)
+        rt.addWidget(self.mute_btn)
+        self.vol = QSlider(Qt.Horizontal)
+        self.vol.setRange(0, 130)
+        self.vol.setFixedWidth(90)
+        self.vol.setToolTip("Volumen")
+        self.vol.setFocusPolicy(Qt.NoFocus)
+        self.vol.valueChanged.connect(self._set_volume)
+        rt.addWidget(self.vol)
+        self.fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
+        rt.addWidget(self.fs_btn)
+        h.addLayout(rt)
+        v.addWidget(self.transport)
+        self.setCentralWidget(central)
+
+    def _chip(self, text: str, tip: str) -> QLabel:
+        c = QLabel(text)
+        c.setObjectName("chip")
+        c.setFont(theme.mono_font(theme.FONT_S))
+        c.setToolTip(tip)
+        c.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        return c
+
+    def _build_welcome(self) -> QWidget:
+        w = QWidget()
+        w.setObjectName("welcome")
+        w.setAttribute(Qt.WA_StyledBackground, True)
+        outer = QVBoxLayout(w)
+        outer.addStretch(1)
+        card = QFrame()
+        card.setObjectName("card")
+        card.setFixedWidth(520)
+        cl = QVBoxLayout(card)
+        cl.setContentsMargins(24, 24, 24, 24)
+        cl.setSpacing(12)
+        title = QLabel(f"<span style='font-size:{theme.FONT_L + 5}pt;font-weight:600'>{APP_NAME}</span>")
+        cl.addWidget(title)
+        sub = QLabel("Arrastre aquí un vídeo o una fotografía, o ábralo desde el botón.")
+        sub.setObjectName("muted")
+        sub.setWordWrap(True)
+        cl.addWidget(sub)
+        b = QPushButton("  Abrir archivo…")
+        b.setObjectName("primary")
+        b.setIcon(theme.icon("folder-open", "#ffffff"))
+        b.setProperty("iconName", "folder-open")
+        b.clicked.connect(self.choose_file)
+        cl.addWidget(b)
+        cl.addSpacing(8)
+        cl.addWidget(_section("Recientes"))
+        self.recent_box = QVBoxLayout()
+        self.recent_box.setSpacing(2)
+        cl.addLayout(self.recent_box)
+        cl.addSpacing(8)
+        cl.addWidget(_section("Caso activo"))
+        row = QHBoxLayout()
+        self.welcome_case = QLabel()
+        self.welcome_case.setObjectName("muted")
+        self.welcome_case.setWordWrap(True)
+        row.addWidget(self.welcome_case, 1)
+        ch = QPushButton("Cambiar…")
+        ch.clicked.connect(self.choose_case)
+        row.addWidget(ch)
+        cl.addLayout(row)
+        hl = QHBoxLayout()
+        hl.addStretch(1)
+        hl.addWidget(card)
+        hl.addStretch(1)
+        outer.addLayout(hl)
+        outer.addStretch(2)
+        return w
+
+    def _refresh_welcome(self):
+        while self.recent_box.count():
+            it = self.recent_box.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        recent = [r for r in self._recent() if Path(r).is_file()][:6]
+        if not recent:
+            lab = QLabel("Todavía no hay archivos recientes.")
+            lab.setObjectName("muted")
+            self.recent_box.addWidget(lab)
+        for r in recent:
+            b = QToolButton()
+            b.setText(f"{Path(r).name}   ·   {Path(r).parent}")
+            b.setIcon(theme.icon("file-image" if media.is_image(r) else "file-video", size=16))
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.setToolTip(r)
+            b.setStyleSheet("text-align:left")
+            b.clicked.connect(lambda _=False, path=r: self.open_file(path))
+            self.recent_box.addWidget(b)
+        self.welcome_case.setText(str(self.case.root))
+
     def _build_toolbar(self):
-        tb = QToolBar("Principal")
+        tb = self.addToolBar("Principal")
+        tb.setObjectName("toolbar")
         tb.setMovable(False)
-        tb.setIconSize(QSize(20, 20))
-        tb.setToolButtonStyle(Qt.ToolButtonTextOnly)
-        self.addToolBar(tb)
+        tb.setIconSize(theme.icon_size())
+        self.toolbar = tb
 
-        def act(text, tip, slot, shortcut=None):
-            a = QAction(text, self)
-            a.setToolTip(tip + (f" ({QKeySequence(shortcut).toString(QKeySequence.NativeText)})" if shortcut else ""))
-            if shortcut:
-                a.setShortcut(shortcut)
-            a.triggered.connect(slot)
-            tb.addAction(a)
-            return a
-
-        act("📂 Abrir", "Abrir vídeo o fotografía", self.choose_file, QKeySequence.Open)
-        self.info_btn = QPushButton("ℹ  FICHA TÉCNICA")
-        self.info_btn.setToolTip("Formato, códec, frecuencia real, CFR/VFR, duplicados, EXIF y huella (F)")
-        self.info_btn.setStyleSheet("QPushButton{background:#1f6feb;color:white;font-weight:bold;padding:6px 16px;"
-                                    "border-radius:6px;font-size:14px} QPushButton:disabled{background:#3a3f4b;"
-                                    "color:#888}")
-        self.info_btn.clicked.connect(self.show_info)
+        self.open_btn = _tb("Abrir", "folder-open", f"Abrir vídeo o fotografía ({MOD}+O)", self.choose_file)
+        self.recent_menu = QMenu(self)
+        self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
+        self.open_btn.setMenu(self.recent_menu)
+        self.open_btn.setPopupMode(QToolButton.MenuButtonPopup)
+        tb.addWidget(self.open_btn)
+        tb.addSeparator()
+        self.info_btn = _tb("Ficha técnica", "info",
+                            f"Formato, códec, frecuencia real, CFR/VFR, repetidos, EXIF y huella ({MOD}+I)",
+                            self.show_info, name="primary")
         tb.addWidget(self.info_btn)
         tb.addSeparator()
-        self.a_frame = act("🖼 Exportar fotograma", "Guardar el fotograma actual (original, sin ajustes)",
-                           self.export_frame, "Ctrl+E")
-        self.a_seq = act("🎞 Exportar tramo como imágenes", "Guardar todos los fotogramas del tramo marcado",
-                         self.export_sequence)
-        self.a_cut = act("✂ Recortar sin pérdida", "Guardar el tramo marcado sin recodificar", self.cut, "Ctrl+K")
-        self.a_remux = act("⇄ Cambiar formato", "Cambiar de contenedor (MP4, MKV, MOV…) sin recodificar", self.remux)
-        self.a_enc = act("⚙ Recodificar", "Convertir a otro códec (crea un archivo derivado)", self.encode)
-        tb.addSeparator()
-        act("📷 Convertir fotos", "HEIC → JPG/PNG/TIFF conservando EXIF", self.photos)
-        act("📋 Registro", "Registro de cadena de custodia del caso", self.show_log)
 
-    def _build_adjust_dock(self):
-        dock = QDockWidget("Imagen (solo en pantalla)", self)
-        dock.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
+        m_exp = QMenu(self)
+        self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
+        self.a_frame.setShortcut("Ctrl+E")
+        self.a_seq = m_exp.addAction(theme.icon("images"), "Tramo como imágenes…", self.export_sequence)
+        m_exp.addSeparator()
+        self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
+        self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas o la ficha técnica")
+        self.exp_btn.setMenu(m_exp)
+        self.exp_btn.setPopupMode(QToolButton.InstantPopup)
+        tb.addWidget(self.exp_btn)
+
+        m_ed = QMenu(self)
+        self.a_cut = m_ed.addAction(theme.icon("scissors"), "Recortar tramo sin pérdida…", self.cut)
+        self.a_cut.setShortcut("Ctrl+K")
+        self.a_remux = m_ed.addAction(theme.icon("repeat-2"), "Cambiar formato sin recodificar…", self.remux)
+        self.a_enc = m_ed.addAction(theme.icon("cpu"), "Recodificar…", self.encode)
+        self.edit_btn = _tb("Editar vídeo  ▾", "film", "Recortar, cambiar de contenedor o recodificar")
+        self.edit_btn.setMenu(m_ed)
+        self.edit_btn.setPopupMode(QToolButton.InstantPopup)
+        tb.addWidget(self.edit_btn)
+
+        tb.addWidget(_tb("Fotos", "camera", "Convertir fotos HEIC → JPG/PNG/TIFF conservando EXIF", self.photos))
+        tb.addSeparator()
+
+        m_case = QMenu(self)
+        m_case.addAction(theme.icon("clipboard-list"), "Registro de custodia…", self.show_log)
+        m_case.addAction(theme.icon("shield-check"), "Verificar integridad del original", self.verify_hash)
+        m_case.addSeparator()
+        m_case.addAction(theme.icon("folder"), "Mostrar carpeta del caso",
+                         lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
+        m_case.addAction("Nuevo caso…", self.new_case)
+        m_case.addAction("Abrir carpeta de caso…", self.choose_case)
+        case_btn = _tb("Caso  ▾", "folder-cog", "Carpeta del caso y registro de cadena de custodia")
+        case_btn.setMenu(m_case)
+        case_btn.setPopupMode(QToolButton.InstantPopup)
+        tb.addWidget(case_btn)
+
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        tb.addWidget(spacer)
+        tb.addWidget(_tb(icon="keyboard", tip="Atajos de teclado (?)", slot=self.show_keys))
+
+    def _build_side_panel(self):
+        dock = QDockWidget("", self)
+        dock.setObjectName("panel_dock")
+        dock.setTitleBarWidget(QWidget())
+        dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.addTab(self._tab_image(), "Imagen")
+        self.tabs.addTab(self._tab_file(), "Archivo")
+        self.tabs.addTab(self._tab_range(), "Tramo")
+        panel = QWidget()
+        panel.setObjectName("panel")
+        panel.setAttribute(Qt.WA_StyledBackground, True)
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(0, 4, 0, 0)
+        pl.addWidget(self.tabs)
+        dock.setWidget(panel)
+        dock.setMinimumWidth(330)
+        dock.setMaximumWidth(400)
+        self.dock = dock
+        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+
+    def _page(self) -> tuple[QWidget, QVBoxLayout]:
         w = QWidget()
-        form = QFormLayout(w)
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(8)
+        return w, lay
+
+    def _adj_row(self, lay: QVBoxLayout, label: str, lo: int, hi: int, on_change) -> QSlider:
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        lab = QLabel(label)
+        lab.setFixedWidth(88)
+        s = QSlider(Qt.Horizontal)
+        s.setRange(lo, hi)
+        s.setFocusPolicy(Qt.NoFocus)
+        sp = QSpinBox()
+        sp.setRange(lo, hi)
+        sp.setFixedWidth(48)
+        sp.setButtonSymbols(QSpinBox.NoButtons)
+        sp.setAlignment(Qt.AlignRight)
+        s.valueChanged.connect(sp.setValue)
+        sp.valueChanged.connect(s.setValue)
+        s.valueChanged.connect(on_change)
+        r = _tb(icon="undo-2", tip="Restablecer", slot=lambda: s.setValue(0), name="small")
+        r.setIconSize(QSize(14, 14))
+        for wdg in (lab, s, sp, r):
+            row.addWidget(wdg)
+        lay.addLayout(row)
+        return s
+
+    def _tab_image(self) -> QWidget:
+        w, lay = self._page()
+        lay.addWidget(_section("Ajustes (solo en pantalla)"))
         self.sliders = {}
         for prop, label in (("brightness", "Brillo"), ("contrast", "Contraste"), ("gamma", "Gamma"),
                             ("saturation", "Saturación")):
-            s = QSlider(Qt.Horizontal)
-            s.setRange(-100, 100)
-            s.setValue(0)
-            val = QLabel("0")
-            val.setMinimumWidth(32)
-            s.valueChanged.connect(lambda v, p=prop, l=val: (setattr(self.p, p, v), l.setText(str(v))))
-            row = QHBoxLayout()
-            row.addWidget(s)
-            row.addWidget(val)
-            rw = QWidget()
-            rw.setLayout(row)
-            form.addRow(label, rw)
-            self.sliders[prop] = s
-        self.sharpen = QSlider(Qt.Horizontal)
-        self.sharpen.setRange(0, 20)
-        self.sharpen.valueChanged.connect(self._apply_filters)
-        form.addRow("Nitidez", self.sharpen)
+            self.sliders[prop] = self._adj_row(lay, label, -100, 100, lambda v, p=prop: setattr(self.p, p, v))
+        self.sharpen = self._adj_row(lay, "Nitidez", 0, 20, self._apply_filters)
+        lay.addSpacing(4)
         self.histeq = QCheckBox("Ecualizar histograma (zonas oscuras)")
         self.histeq.toggled.connect(self._apply_filters)
-        form.addRow(self.histeq)
         self.deint = QCheckBox("Desentrelazar")
         self.deint.toggled.connect(lambda v: setattr(self.p, "deinterlace", "yes" if v else "no"))
-        form.addRow(self.deint)
         self.gray = QCheckBox("Escala de grises")
         self.gray.toggled.connect(self._apply_filters)
-        form.addRow(self.gray)
-        rot = QComboBox()
+        for cb in (self.histeq, self.deint, self.gray):
+            cb.setFocusPolicy(Qt.NoFocus)
+            lay.addWidget(cb)
+        row = QHBoxLayout()
+        lab = QLabel("Girar")
+        lab.setFixedWidth(88)
+        row.addWidget(lab)
+        self.rot = QComboBox()
         for d in (0, 90, 180, 270):
-            rot.addItem(f"{d}°", d)
-        rot.currentIndexChanged.connect(lambda _: setattr(self.p, "video_rotate", rot.currentData()))
-        self.rot = rot
-        form.addRow("Girar vista", rot)
-        reset = QPushButton("Restablecer imagen")
+            self.rot.addItem(f"{d}°", d)
+        self.rot.setFocusPolicy(Qt.NoFocus)
+        self.rot.currentIndexChanged.connect(lambda _: setattr(self.p, "video_rotate", self.rot.currentData()))
+        row.addWidget(self.rot, 1)
+        lay.addLayout(row)
+        reset = QPushButton("Restablecer todo")
+        reset.setIcon(theme.icon("undo-2"))
+        reset.setProperty("iconName", "undo-2")
         reset.clicked.connect(self.reset_adjust)
-        form.addRow(reset)
-        zrow = QHBoxLayout()
-        for text, slot in (("−", self.view.zoom_out), ("1:1", self.view.reset_view), ("+", self.view.zoom_in)):
-            b = QPushButton(text)
-            b.clicked.connect(slot)
-            zrow.addWidget(b)
-        zw = QWidget()
-        zw.setLayout(zrow)
-        form.addRow("Zoom", zw)
-        tip = QLabel("Rueda: ampliar hacia el puntero · Arrastrar: mover · Mayús+arrastrar: ampliar zona · "
+        lay.addWidget(reset)
+        lay.addSpacing(12)
+        lay.addWidget(_section("Zoom"))
+        zr = QHBoxLayout()
+        zr.addWidget(_tb(icon="zoom-out", tip="Reducir (−)", slot=self.view.zoom_out))
+        self.zoom_val = QLabel("100 %")
+        self.zoom_val.setAlignment(Qt.AlignCenter)
+        self.zoom_val.setFont(theme.mono_font())
+        zr.addWidget(self.zoom_val, 1)
+        zr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=self.view.zoom_in))
+        zr.addWidget(_tb(icon="scan", tip="Ver la imagen completa (0)", slot=self.view.reset_view))
+        lay.addLayout(zr)
+        tip = QLabel("Rueda: ampliar hacia el puntero · Arrastrar: mover · Mayús + arrastrar: ampliar una zona · "
                      "Doble clic: ver todo")
+        tip.setObjectName("muted")
         tip.setWordWrap(True)
-        tip.setStyleSheet("color:#8b93a1;font-size:11px")
-        form.addRow(tip)
-        # Archivo
-        self.file_lbl = QLabel("—")
-        self.file_lbl.setWordWrap(True)
-        self.file_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(tip)
+        lay.addStretch(1)
+        return w
+
+    def _tab_file(self) -> QWidget:
+        w, lay = self._page()
+        lay.addWidget(_section("Archivo"))
+        self.file_name = QLabel("Ningún archivo abierto")
+        self.file_name.setWordWrap(True)
+        self.file_name.setStyleSheet(f"font-size:{theme.FONT_L}pt;font-weight:600")
+        self.file_name.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.file_name)
+        self.file_dir = QLabel("")
+        self.file_dir.setObjectName("muted")
+        self.file_dir.setWordWrap(True)
+        self.file_dir.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.file_dir)
+        self.file_meta = QLabel("")
+        self.file_meta.setWordWrap(True)
+        lay.addWidget(self.file_meta)
+        lay.addSpacing(8)
+        lay.addWidget(_section("Huella SHA-256"))
+        self.hash_lbl = QLabel("—")
+        self.hash_lbl.setFont(theme.mono_font(theme.FONT_S - 1))
+        self.hash_lbl.setWordWrap(True)
+        self.hash_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addWidget(self.hash_lbl)
         self.hash_bar = QProgressBar()
-        self.hash_bar.setFormat("Huella SHA-256 %p %")
         self.hash_bar.hide()
-        self.ana_bar = QProgressBar()
-        self.ana_bar.setFormat("Análisis de fotogramas %p %")
-        self.ana_bar.hide()
-        form.addRow(QLabel("<b>Archivo</b>"))
-        form.addRow(self.file_lbl)
-        form.addRow(self.hash_bar)
-        form.addRow(self.ana_bar)
-        self.verdict_lbl = QLabel("")
+        lay.addWidget(self.hash_bar)
+        lay.addSpacing(8)
+        lay.addWidget(_section("Análisis de fotogramas"))
+        self.verdict_lbl = QLabel("—")
         self.verdict_lbl.setWordWrap(True)
-        form.addRow(self.verdict_lbl)
-        dock.setWidget(w)
-        dock.setMinimumWidth(300)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        lay.addWidget(self.verdict_lbl)
+        self.ana_bar = QProgressBar()
+        self.ana_bar.hide()
+        lay.addWidget(self.ana_bar)
+        lay.addSpacing(8)
+        b = QPushButton("  Ficha técnica completa")
+        b.setObjectName("primary")
+        b.setIcon(theme.icon("info", "#ffffff"))
+        b.setProperty("iconName", "info")
+        b.clicked.connect(self.show_info)
+        lay.addWidget(b)
+        b2 = QPushButton("  Verificar integridad del original")
+        b2.setIcon(theme.icon("shield-check"))
+        b2.setProperty("iconName", "shield-check")
+        b2.clicked.connect(self.verify_hash)
+        lay.addWidget(b2)
+        lay.addStretch(1)
+        return w
+
+    def _tab_range(self) -> QWidget:
+        w, lay = self._page()
+        lay.addWidget(_section("Tramo"))
+        self.range_rows = {}
+        for key, label, mark, tip in (("in", "Entrada", self.mark_in, "Marcar entrada aquí (I)"),
+                                      ("out", "Salida", self.mark_out, "Marcar salida aquí (O)")):
+            row = QHBoxLayout()
+            lab = QLabel(label)
+            lab.setFixedWidth(64)
+            val = QLabel("—")
+            val.setFont(theme.mono_font(theme.FONT_S - 1))
+            row.addWidget(lab)
+            row.addWidget(val, 1)
+            row.addWidget(_tb(icon="flag", tip=tip, slot=mark))
+            row.addWidget(_tb(icon="crosshair", tip="Ir a este punto",
+                              slot=lambda _=False, k=key: self._goto_mark(k)))
+            lay.addLayout(row)
+            self.range_rows[key] = val
+        self.range_len = QLabel("Marque la entrada (I) y la salida (O), o arrastre las asas naranjas de la línea de "
+                                "tiempo.")
+        self.range_len.setObjectName("muted")
+        self.range_len.setWordWrap(True)
+        lay.addWidget(self.range_len)
+        lay.addSpacing(8)
+        lay.addWidget(_section("Con este tramo"))
+        for text, ic, slot in (("Recortar sin pérdida", "scissors", self.cut),
+                               ("Exportar como imágenes", "images", self.export_sequence),
+                               ("Recodificar el tramo", "cpu", self.encode)):
+            b = QPushButton("  " + text)
+            b.setIcon(theme.icon(ic))
+            b.setProperty("iconName", ic)
+            b.clicked.connect(slot)
+            b.setStyleSheet("text-align:left;padding-left:12px")
+            lay.addWidget(b)
+        row = QHBoxLayout()
+        loop = QPushButton("  Repetir en bucle")
+        loop.setIcon(theme.icon("repeat"))
+        loop.setProperty("iconName", "repeat")
+        loop.clicked.connect(lambda: self.loop_btn.toggle())
+        clear = QPushButton("  Quitar tramo")
+        clear.setIcon(theme.icon("x"))
+        clear.setProperty("iconName", "x")
+        clear.clicked.connect(self.clear_range)
+        row.addWidget(loop)
+        row.addWidget(clear)
+        lay.addLayout(row)
+        lay.addStretch(1)
+        return w
 
     def _build_menu(self):
         mb = self.menuBar()
         m = mb.addMenu("&Archivo")
         m.addAction("Abrir…", self.choose_file, QKeySequence.Open)
-        m.addAction("Ficha técnica", self.show_info, "F")
-        m.addAction("Verificar integridad del original (recalcular huella)", self.verify_hash)
+        self.recent_menu2 = m.addMenu("Abrir reciente")
+        self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
+        m.addAction("Ficha técnica", self.show_info, "Ctrl+I")
+        m.addAction("Verificar integridad del original", self.verify_hash)
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
         c = mb.addMenu("&Caso")
@@ -251,27 +602,84 @@ class MainWindow(QMainWindow):
         c.addAction("Mostrar carpeta del caso", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         c.addAction("Registro de custodia…", self.show_log)
         v = mb.addMenu("&Ver")
-        v.addAction("Ir a fotograma…", self.goto_dialog, "Ctrl+G")
+        v.addAction("Pantalla completa", self.toggle_fullscreen, "F")
+        v.addAction("Ir a fotograma…", self.focus_frame_box, "Ctrl+G")
+        v.addAction("Fotograma clave anterior", lambda: self.goto_key(-1), "Ctrl+Left")
+        v.addAction("Fotograma clave siguiente", lambda: self.goto_key(1), "Ctrl+Right")
+        v.addSeparator()
         v.addAction("Ampliar", self.view.zoom_in, "+")
         v.addAction("Reducir", self.view.zoom_out, "-")
-        v.addAction("Ver todo (zoom 1:1)", self.view.reset_view, "0")
-        hw = QAction("Decodificación por hardware (requiere reiniciar)", self, checkable=True)
+        v.addAction("Ver la imagen completa", self.view.reset_view, "0")
+        v.addAction("Línea de tiempo completa", self.timeline.reset_zoom)
+        v.addSeparator()
+        self.hud_act = QAction("Mostrar datos sobre el vídeo", self, checkable=True)
+        self.hud_act.setChecked(self.settings.value("hud", False, bool))
+        self.hud_act.toggled.connect(self._toggle_hud)
+        v.addAction(self.hud_act)
+        self.panel_act = QAction("Mostrar panel lateral", self, checkable=True)
+        self.panel_act.setChecked(True)
+        self.panel_act.toggled.connect(self.dock.setVisible)
+        v.addAction(self.panel_act)
+        tm = v.addMenu("Tema")
+        grp = QActionGroup(self)
+        for name, label in (("oscuro", "Oscuro"), ("claro", "Claro")):
+            a = QAction(label, self, checkable=True)
+            a.setChecked(theme.current_theme() == name)
+            a.triggered.connect(lambda _=False, n=name: self.set_theme(n))
+            grp.addAction(a)
+            tm.addAction(a)
+        hw = QAction("Decodificación por hardware (al reiniciar)", self, checkable=True)
         hw.setChecked(self.settings.value("hwdec", True, bool))
         hw.toggled.connect(lambda val: self.settings.setValue("hwdec", val))
         v.addAction(hw)
+        a = mb.addMenu("A&udio")
+        a.addAction("Silenciar", lambda: self.mute_btn.toggle(), "M")
+        a.addAction("Subir volumen", lambda: self.vol.setValue(self.vol.value() + 10), "Ctrl+Up")
+        a.addAction("Bajar volumen", lambda: self.vol.setValue(self.vol.value() - 10), "Ctrl+Down")
+        self.audio_menu = a.addMenu("Pista de audio")
+        self.audio_menu.aboutToShow.connect(self._fill_audio_menu)
         h = mb.addMenu("A&yuda")
-        h.addAction("Atajos de teclado", self.show_keys)
+        h.addAction("Atajos de teclado", self.show_keys, "?")
         h.addAction(f"Acerca de {APP_NAME}", self.about)
+        self._toggle_hud(self.hud_act.isChecked())
 
     def _build_status(self):
         sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
         self.case_lbl = QLabel()
         self.pix_lbl = QLabel("")
-        self.zoom_lbl = QLabel("Zoom 100 %")
+        self.zoom_lbl = QLabel("")
         sb.addWidget(self.case_lbl, 1)
+        sb.addPermanentWidget(self.tasks)
         sb.addPermanentWidget(self.pix_lbl)
         sb.addPermanentWidget(self.zoom_lbl)
         self._update_case_lbl()
+
+    # ================================================================== tema y capas
+    def set_theme(self, name: str):
+        self.settings.setValue("theme", name)
+        theme.apply_theme(QApplication.instance(), name)
+        for b in self.findChildren(QToolButton) + self.findChildren(QPushButton):
+            ic = b.property("iconName")
+            if ic:
+                b.setIcon(theme.icon(ic, "#ffffff" if b.objectName() in ("play", "primary") else None))
+        self.timeline.update()
+        self._refresh_welcome()
+
+    def _toggle_hud(self, on: bool):
+        self.settings.setValue("hud", on)
+        self.hud.setVisible(on and bool(self.state.path))
+
+    def toast_anchor(self):
+        """Esquina inferior derecha de la zona de vídeo, en coordenadas de la ventana."""
+        r = self.video_area.geometry()
+        tl = self.video_area.mapTo(self, r.topLeft() - r.topLeft())
+        return tl.x() + r.width(), tl.y() + r.height()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        from .ui.feedback import _relayout
+        _relayout(self)
 
     # ================================================================== caso
     def _load_case(self) -> CaseFolder:
@@ -282,7 +690,7 @@ class MainWindow(QMainWindow):
         return CaseFolder(d)
 
     def _update_case_lbl(self):
-        self.case_lbl.setText(f"Carpeta del caso: {self.case.root}")
+        self.case_lbl.setText(f"Caso: {self.case.root}")
 
     def new_case(self):
         name, ok = QInputDialog.getText(self, "Nuevo caso", "Nombre o número del caso:")
@@ -303,6 +711,38 @@ class MainWindow(QMainWindow):
         self.case = CaseFolder(d)
         self.settings.setValue("case_dir", d)
         self._update_case_lbl()
+        self._refresh_welcome()
+        toast(self, "Caso activo", d)
+
+    # ================================================================== recientes y arrastrar
+    def _recent(self) -> list[str]:
+        r = self.settings.value("recent", [])
+        if isinstance(r, str):
+            r = [r]
+        return list(r or [])
+
+    def _add_recent(self, path: str):
+        r = [p for p in self._recent() if p != path]
+        r.insert(0, path)
+        self.settings.setValue("recent", r[:MAX_RECENT])
+
+    def _fill_recent_menu(self, menu: QMenu | None = None):
+        menu = menu or self.recent_menu
+        menu.clear()
+        rec = [r for r in self._recent() if Path(r).is_file()]
+        if not rec:
+            menu.addAction("Sin archivos recientes").setEnabled(False)
+        for r in rec:
+            menu.addAction(Path(r).name, lambda path=r: self.open_file(path)).setToolTip(r)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        urls = e.mimeData().urls()
+        if urls:
+            self.open_file(urls[0].toLocalFile())
 
     # ================================================================== abrir
     def choose_file(self):
@@ -322,11 +762,13 @@ class MainWindow(QMainWindow):
         self.state.path = str(Path(path).resolve())
         self.state.is_image = media.is_image(path)
         self.state.opened_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        self._add_recent(self.state.path)
         self.in_f = self.out_f = None
+        self.loop_btn.setChecked(False)
         self.timeline.set_range(None, None)
         self.timeline.set_keyframes([])
         self.timeline.set_marks([])
-        self.range_lbl.setText("")
+        self._update_range()
         self.view.reset_view()
         view_path = self.state.path
         if Path(path).suffix.lower() in media.PILLOW_ONLY_EXTS:
@@ -337,26 +779,27 @@ class MainWindow(QMainWindow):
         self.state.view_path = view_path
         self.p.pause = True
         self.p.loadfile(view_path)
-        self.hint.hide()
+        self.welcome.hide()
+        self.hud.setVisible(self.hud_act.isChecked())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
-        self.file_lbl.setText(f"<b>{Path(path).name}</b><br><span style='color:#8b93a1'>{Path(path).parent}</span>")
-        self.verdict_lbl.setText("")
+        self.file_name.setText(Path(path).name)
+        self.file_dir.setText(str(Path(path).parent))
+        self.file_meta.setText(human_size(Path(path).stat().st_size))
+        self.hash_lbl.setText("calculando…")
+        self.verdict_lbl.setText("—")
         self._set_enabled(True)
         self.state.changed.emit()
 
-        # huella
         self.hash_bar.setValue(0)
         self.hash_bar.show()
         self._jobs.append(jobs.start(file_hashes, self.state.path, on_done=self._hash_done,
                                      on_progress=lambda v: self.hash_bar.setValue(int(v * 100)),
-                                     on_fail=lambda m: self.hash_bar.setFormat("Error: " + m)))
-        # características
+                                     on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
         self._jobs.append(jobs.start(self._probe_job, self.state.path, on_done=self._probe_done,
-                                     on_fail=self._probe_failed))
+                                     on_fail=lambda m: QMessageBox.warning(self, "Abrir", m)))
 
     @staticmethod
     def _probe_job(path, progress=None, cancelled=None):
-        info = None
         try:
             info = media.probe(path)
         except Exception as e:  # noqa: BLE001
@@ -381,6 +824,7 @@ class MainWindow(QMainWindow):
         if not self.state.analysis:
             self.state.index = idx
         self.timeline.set_keyframes([idx.times[k] for k in idx.keyframes if k < len(idx.times)])
+        self._update_file_meta()
         self.state.changed.emit()
         if info and "error" in info and not self.state.is_image:
             QMessageBox.warning(self, "Abrir", "FFmpeg no reconoce este archivo:\n" + info["error"])
@@ -388,12 +832,25 @@ class MainWindow(QMainWindow):
         if not self.state.is_image and self.state.info and media.main_video_stream(self.state.info):
             self.ana_bar.setValue(0)
             self.ana_bar.show()
+            self.verdict_lbl.setText("Analizando la cadencia de fotogramas…")
             self.state.analysis_running = True
             self._jobs.append(jobs.start(media.analyze_frames, path, self.state.info, on_done=self._analysis_done,
                                          on_fail=self._analysis_failed, on_progress=self._analysis_progress))
 
-    def _probe_failed(self, msg):
-        QMessageBox.warning(self, "Abrir", msg)
+    def _update_file_meta(self):
+        info = self.state.info or {}
+        parts = [human_size(media.fnum(info.get("format", {}).get("size")))]
+        vs = media.main_video_stream(info)
+        if vs:
+            parts.append(f"{vs.get('width')}×{vs.get('height')}")
+            parts.append((vs.get("codec_name") or "").upper())
+            fps = media.parse_rate(vs.get("avg_frame_rate")) or media.parse_rate(vs.get("r_frame_rate"))
+            if fps and not self.state.is_image:
+                parts.append(f"{fps:.3f} fps")
+        dur = media.fnum(info.get("format", {}).get("duration"))
+        if dur and not self.state.is_image:
+            parts.append(human_time(dur))
+        self.file_meta.setText(" · ".join(p for p in parts if p))
 
     def _analysis_progress(self, v):
         self.ana_bar.setValue(int(v * 100))
@@ -409,18 +866,22 @@ class MainWindow(QMainWindow):
             self.state.index = a.to_index()
         self.timeline.set_marks([t for t, d in zip(a.times, a.near_dup) if d])
         level, text = a.verdict()
-        color = {"ok": "#1f9d55", "aviso": "#d98e04", "alerta": "#d64545"}[level]
-        self.verdict_lbl.setText(f"<span style='color:{color}'>●</span> {text}")
+        color = theme.colors()[{"ok": "ok", "aviso": "warn", "alerta": "alert"}[level]]
+        self.verdict_lbl.setText(f"<span style='color:{color};font-size:16pt'>●</span> {text}")
         self.state.changed.emit()
         st = a.stats()
         self.case.log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
                       detalles={k: st.get(k) for k in ("frames", "nominal_fps", "real_fps", "fps_from_median", "cfr",
                                                        "exact_duplicates", "near_duplicates", "gaps")})
+        if level != "ok":
+            toast(self, "Atención a la cadencia de fotogramas", text, level="warn" if level == "aviso" else "alert",
+                  timeout_ms=12000)
 
     def _analysis_failed(self, msg):
         self.ana_bar.hide()
         self.state.analysis_running = False
         self.state.analysis_error = msg
+        self.verdict_lbl.setText("No se pudo analizar: " + msg)
         self.state.changed.emit()
 
     def _hash_done(self, h):
@@ -428,9 +889,7 @@ class MainWindow(QMainWindow):
         if not h:
             return
         self.state.hashes = h
-        self.file_lbl.setText(self.file_lbl.text().split("<br><span style='font-family")[0] +
-                              f"<br><span style='font-family:Menlo,Consolas,monospace;font-size:10px'>SHA-256: "
-                              f"{h['sha256']}</span>")
+        self.hash_lbl.setText(h["sha256"])
         self.case.log("Archivo abierto (solo lectura)", entrada=self.state.path, entrada_sha256=h["sha256"],
                       detalles={"md5": h["md5"], "tamaño_bytes": Path(self.state.path).stat().st_size})
         self.state.changed.emit()
@@ -441,28 +900,20 @@ class MainWindow(QMainWindow):
         path, before = self.state.path, self.state.sha256
 
         def done(h):
-            ok = h and h["sha256"] == before
+            ok = bool(h and h["sha256"] == before)
             self.case.log("Verificación de integridad", entrada=path, entrada_sha256=h["sha256"] if h else None,
-                          detalles={"sha256_al_abrir": before, "coincide": bool(ok)})
-            (QMessageBox.information if ok else QMessageBox.critical)(
-                self, "Integridad", "La huella coincide: el original no ha cambiado." if ok
-                else "¡La huella NO coincide con la calculada al abrir!")
+                          detalles={"sha256_al_abrir": before, "coincide": ok})
+            if ok:
+                toast(self, "Integridad verificada", "La huella coincide: el original no ha cambiado.")
+            else:
+                QMessageBox.critical(self, "Integridad", "¡La huella NO coincide con la calculada al abrir!")
 
         run_with_progress(self, "Recalculando huella", file_hashes, path, on_done=done)
 
     # ================================================================== reproducción
     def _set_enabled(self, on: bool):
-        for a in (self.a_frame, self.a_seq, self.a_cut, self.a_remux, self.a_enc):
-            a.setEnabled(on)
-        self.info_btn.setEnabled(on)
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        self.hint.setGeometry(self.view.rect())
-
-    def showEvent(self, e):
-        super().showEvent(e)
-        self.hint.setGeometry(self.view.rect())
+        for wdg in (self.info_btn, self.exp_btn, self.edit_btn, self.transport, self.timeline):
+            wdg.setEnabled(on)
 
     def _time(self) -> float | None:
         try:
@@ -479,38 +930,56 @@ class MainWindow(QMainWindow):
     def _tick(self):
         if not self.state.path:
             return
-        t = self._time()
         try:
             dur = self.p.duration or 0.0
             paused = self.p.pause
         except Exception:
             return
-        self.play_btn.setText("▶" if paused else "⏸")
+        want = "play" if paused else "pause"
+        if self.play_btn.property("iconName") != want:
+            self.play_btn.setProperty("iconName", want)
+            self.play_btn.setIcon(theme.icon(want, "#ffffff"))
         if self.timeline.duration != dur:
             self.timeline.set_duration(dur)
+        t = self._time()
         if t is None:
             return
         self.timeline.set_position(t)
         idx = self.state.index
         if self.state.is_image:
-            self.frame_lbl.setText("Imagen fija")
+            self.time_chip.setText("Imagen fija")
+            for wdg in (self.delta_chip, self.type_chip, self.dup_chip):
+                wdg.hide()
+            self.hud.setText(Path(self.state.path).name)
+            self.hud.adjustSize()
             return
+        self.delta_chip.show()
+        self.type_chip.show()
         st = media.start_time(self.state.info) if self.state.info else 0.0
+        self.time_chip.setText(human_time(t))
+        self.time_chip.setToolTip(f"t = {t:.6f} s · PTS {t + st:.6f}")
         if len(idx):
             i = idx.frame_at(t)
+            if self.frame_spin.maximum() != len(idx) - 1:
+                self.frame_spin.setMaximum(len(idx) - 1)
+            if not self.frame_spin.hasFocus():
+                self.frame_spin.blockSignals(True)
+                self.frame_spin.setValue(i)
+                self.frame_spin.blockSignals(False)
+            self.total_lbl.setText(f"/ {len(idx) - 1}" + ("" if idx.exact else " *"))
+            self.total_lbl.setToolTip("" if idx.exact else "Índice provisional: el análisis completo aún no ha terminado")
             ftype = idx.types[i] if idx.types and i < len(idx.types) else ("I" if idx.is_key(i) else "")
-            key = " clave" if idx.is_key(i) else ""
+            self.type_chip.setText(f"{ftype}{' · clave' if idx.is_key(i) else ''}" or "—")
             d = idx.duration_of(i)
-            dup = ""
+            self.delta_chip.setText(f"Δ {d * 1000:.2f} ms")
             a = self.state.analysis
-            if a and i < len(a.near_dup) and a.near_dup[i]:
-                dup = "  ⚠ repetido" if a.exact_dup[i] else "  ⚠ sin cambios"
-            exact = "" if idx.exact else " (índice provisional)"
-            self.frame_lbl.setText(
-                f"Fotograma {i:>6} / {len(idx) - 1}   ·   {human_time(t)}   ·   t = {t:.6f} s   ·   "
-                f"PTS {t + st:.6f}   ·   duración {d * 1000:.2f} ms   ·   tipo {ftype}{key}{dup}{exact}")
+            dup = a and i < len(a.near_dup) and a.near_dup[i]
+            self.dup_chip.setText("Idéntico al anterior" if dup and a.exact_dup[i] else "Repetido / sin cambios")
+            self.dup_chip.setVisible(bool(dup))
+            self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if dup else ""))
         else:
-            self.frame_lbl.setText(f"{human_time(t)}   ·   t = {t:.6f} s")
+            self.hud.setText(human_time(t))
+        self.hud.adjustSize()
 
     def toggle_play(self):
         if self.state.path:
@@ -530,6 +999,19 @@ class MainWindow(QMainWindow):
         self.p.pause = True
         self.seek_abs(idx.times[i])
 
+    def goto_key(self, direction: int):
+        idx = self.state.index
+        if not len(idx):
+            return
+        i = self.current_frame()
+        k = idx.prev_key(i - 1) if direction < 0 else idx.next_key(i + 1)
+        if k is not None:
+            self.goto_frame(k)
+
+    def focus_frame_box(self):
+        self.frame_spin.setFocus()
+        self.frame_spin.selectAll()
+
     def step(self, n: int):
         if not self.state.path or self.state.is_image:
             return
@@ -548,14 +1030,53 @@ class MainWindow(QMainWindow):
                 pass
         self.goto_frame(self.current_frame() + n)
 
-    def goto_dialog(self):
-        n = len(self.state.index)
-        if not n:
-            return
-        d = GotoDialog(n, self.current_frame(), self)
-        if d.exec():
-            self.goto_frame(d.spin.value())
+    def _set_mute(self, on: bool):
+        self.p.mute = on
+        self.mute_btn.setProperty("iconName", "volume-x" if on else "volume-2")
+        self.mute_btn.setIcon(theme.icon("volume-x" if on else "volume-2"))
 
+    def _set_volume(self, v: int):
+        self.p.volume = v
+        self.settings.setValue("volume", v)
+        if v > 0 and self.mute_btn.isChecked():
+            self.mute_btn.setChecked(False)
+
+    def _fill_audio_menu(self):
+        self.audio_menu.clear()
+        tracks = [t for t in (self.p.track_list or []) if t.get("type") == "audio"]
+        if not tracks:
+            self.audio_menu.addAction("Sin pistas de audio").setEnabled(False)
+        for t in tracks:
+            label = f"{t.get('id')}: {t.get('lang') or ''} {t.get('title') or ''} ({t.get('codec')})"
+            a = self.audio_menu.addAction(label, lambda tid=t.get("id"): setattr(self.p, "aid", tid))
+            a.setCheckable(True)
+            a.setChecked(bool(t.get("selected")))
+
+    # ------------------------------------------------------------------ pantalla completa
+    def toggle_fullscreen(self):
+        if self.isFullScreen():
+            self.showNormal() if not self._fs_restore.get("max") else self.showMaximized()
+            self.toolbar.show()
+            self.statusBar().show()
+            self.dock.setVisible(self._fs_restore.get("dock", True))
+            if not IS_MAC:
+                self.menuBar().show()
+            self.fs_btn.setProperty("iconName", "maximize")
+            self.fs_btn.setIcon(theme.icon("maximize"))
+        else:
+            self._fs_restore = {"dock": self.dock.isVisible(), "max": self.isMaximized()}
+            self.toolbar.hide()
+            self.statusBar().hide()
+            self.dock.hide()
+            if not IS_MAC:
+                self.menuBar().hide()
+            self.showFullScreen()
+            self.fs_btn.setProperty("iconName", "minimize")
+            self.fs_btn.setIcon(theme.icon("minimize"))
+        from .ui.feedback import _relayout
+        QTimer.singleShot(150, lambda: _relayout(self))
+
+    # ------------------------------------------------------------------ tramo
     def mark_in(self):
         if len(self.state.index):
             self.in_f = self.current_frame()
@@ -572,7 +1093,23 @@ class MainWindow(QMainWindow):
 
     def clear_range(self):
         self.in_f = self.out_f = None
+        self.loop_btn.setChecked(False)
         self._update_range()
+
+    def _range_dragged(self, a, b):
+        idx = self.state.index
+        if not len(idx):
+            return
+        if a is not None:
+            self.in_f = idx.frame_at(a)
+        if b is not None:
+            self.out_f = idx.frame_at(b)
+        self._update_range()
+
+    def _goto_mark(self, key: str):
+        f = self.in_f if key == "in" else self.out_f
+        if f is not None:
+            self.goto_frame(f)
 
     def _range(self) -> tuple[int, int] | None:
         n = len(self.state.index)
@@ -583,24 +1120,47 @@ class MainWindow(QMainWindow):
     def _update_range(self):
         r = self._range()
         idx = self.state.index
+        for key, f in (("in", self.in_f), ("out", self.out_f)):
+            self.range_rows[key].setText(f"{f} · {human_time(idx.times[f])}" if f is not None and len(idx) else "—")
         if not r:
             self.timeline.set_range(None, None)
-            self.range_lbl.setText("")
+            self.range_len.setText("Marque la entrada (I) y la salida (O), o arrastre las asas naranjas de la línea "
+                                   "de tiempo.")
+            self._apply_loop(self.loop_btn.isChecked())
             return
         a, b = r
         ta, tb = idx.times[a], idx.times[b] + idx.duration_of(b)
         self.timeline.set_range(idx.times[a], tb)
-        self.range_lbl.setText(f"Tramo: fotogramas {a}–{b} ({b - a + 1} fotogramas, {tb - ta:.3f} s)")
+        self.range_len.setText(f"{b - a + 1} fotogramas · {tb - ta:.3f} s")
+        self.tabs.setCurrentIndex(2)
+        self._apply_loop(self.loop_btn.isChecked())
 
+    def _apply_loop(self, on: bool):
+        r = self._range()
+        try:
+            if on and r:
+                idx = self.state.index
+                self.p["ab-loop-a"] = idx.times[r[0]]
+                self.p["ab-loop-b"] = idx.times[r[1]] + idx.duration_of(r[1]) * 0.5
+            else:
+                self.p["ab-loop-a"] = "no"
+                self.p["ab-loop-b"] = "no"
+        except Exception:
+            pass
+        if on and not r:
+            self.statusBar().showMessage("Marque antes un tramo para repetirlo en bucle", 4000)
+
+    # ------------------------------------------------------------------ teclado
     def keyPressEvent(self, e):
         k, mod = e.key(), e.modifiers()
         big = bool(mod & Qt.ShiftModifier)
+        ctrl = bool(mod & (Qt.ControlModifier | Qt.MetaModifier))
         if k == Qt.Key_Space:
             self.toggle_play()
         elif k == Qt.Key_Right:
-            self.step(10 if big else 1)
+            self.goto_key(1) if ctrl else self.step(10 if big else 1)
         elif k == Qt.Key_Left:
-            self.step(-10 if big else -1)
+            self.goto_key(-1) if ctrl else self.step(-10 if big else -1)
         elif k == Qt.Key_Up:
             self.seek_abs((self._time() or 0) + 1.0)
         elif k == Qt.Key_Down:
@@ -609,10 +1169,14 @@ class MainWindow(QMainWindow):
             self.goto_frame(0)
         elif k == Qt.Key_End:
             self.goto_frame(len(self.state.index) - 1)
-        elif k == Qt.Key_I:
+        elif k == Qt.Key_I and not ctrl:
             self.mark_in()
-        elif k == Qt.Key_O:
+        elif k == Qt.Key_O and not ctrl:
             self.mark_out()
+        elif k == Qt.Key_L:
+            self.loop_btn.toggle()
+        elif k == Qt.Key_Escape and self.isFullScreen():
+            self.toggle_fullscreen()
         else:
             super().keyPressEvent(e)
 
@@ -622,8 +1186,7 @@ class MainWindow(QMainWindow):
         if self.histeq.isChecked():
             filters.append("lavfi=[histeq=strength=0.25]")
         if self.sharpen.value():
-            amt = self.sharpen.value() / 10.0
-            filters.append(f"lavfi=[unsharp=5:5:{amt:.2f}:5:5:0]")
+            filters.append(f"lavfi=[unsharp=5:5:{self.sharpen.value() / 10.0:.2f}:5:5:0]")
         if self.gray.isChecked():
             filters.append("lavfi=[hue=s=0]")
         try:
@@ -644,20 +1207,32 @@ class MainWindow(QMainWindow):
     def view_eq(self) -> tuple[int, int, int, int]:
         return tuple(self.sliders[k].value() for k in ("brightness", "contrast", "gamma", "saturation"))
 
+    def _zoom_changed(self, z: float):
+        self.zoom_val.setText(f"{z * 100:.0f} %")
+        self.zoom_lbl.setText(f"Zoom {z * 100:.0f} %")
+
     def _cursor_pos(self, pos):
-        self.pix_lbl.setText(f"Píxel x={pos[0]} y={pos[1]}" if pos else "")
+        self.pix_lbl.setText(f"Píxel x={pos[0]}  y={pos[1]}" if pos else "")
 
     # ================================================================== operaciones
     def _need_video(self) -> bool:
         if not self.state.path:
             return False
         if self.state.is_image:
-            QMessageBox.information(self, APP_NAME, "Esta función es para vídeo. Para fotos use «Convertir fotos».")
+            QMessageBox.information(self, APP_NAME, "Esta función es para vídeo. Para fotos use «Fotos».")
             return False
         if not len(self.state.index):
             QMessageBox.information(self, APP_NAME, "Espere a que termine de leerse el archivo.")
             return False
         return True
+
+    def _need_range(self, what: str) -> tuple[int, int] | None:
+        r = self._range()
+        if not r:
+            self.tabs.setCurrentIndex(2)
+            QMessageBox.information(self, what, "Marque antes la entrada (I) y la salida (O) del tramo, o arrastre las "
+                                                "asas naranjas de la línea de tiempo.")
+        return r
 
     def show_info(self):
         if not self.state.path:
@@ -686,29 +1261,29 @@ class MainWindow(QMainWindow):
         t = idx.times[i]
         out = ops.unique_path(self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{i:06d}{ext}")
         vs = media.main_video_stream(self.state.info or {}) or {}
+        src, sha = self.state.path, self.state.sha256
 
         def done(res):
-            sidecar = out.with_suffix(out.suffix + ".txt")
             from .hashing import sha256
+            sidecar = out.with_suffix(out.suffix + ".txt")
             sidecar.write_text(
-                f"Origen: {self.state.path}\nSHA-256 origen: {self.state.sha256}\nFotograma: {i}\n"
+                f"Origen: {src}\nSHA-256 origen: {sha}\nFotograma: {i}\n"
                 f"Tiempo: {human_time(t)} ({t:.6f} s)\nImagen: {out.name}\nSHA-256 imagen: {sha256(str(out))}\n"
                 f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
                 f"Sin ajustes de imagen (fotograma original decodificado)\n", encoding="utf-8")
             res.outputs.append(str(sidecar))
             finish(self, self.case, self.state, "Exportación de fotograma", res, {"fotograma": i, "tiempo": t})
 
-        run_with_progress(self, "Exportar fotograma",
-                          lambda progress=None, cancelled=None: ops.export_frame(self.state.path, out, t,
-                                                                                 idx.duration_of(i), vs.get("index")),
+        run_with_progress(self, f"Exportando fotograma {i}",
+                          lambda progress=None, cancelled=None: ops.export_frame(src, out, t, idx.duration_of(i),
+                                                                                 vs.get("index")),
                           on_done=done)
 
     def export_sequence(self):
         if not self._need_video():
             return
-        r = self._range()
+        r = self._need_range("Exportar tramo")
         if not r:
-            QMessageBox.information(self, "Exportar tramo", "Marque antes la entrada (I) y la salida (O) del tramo.")
             return
         a, b = r
         if b - a > 3000 and QMessageBox.question(self, "Exportar tramo",
@@ -722,20 +1297,17 @@ class MainWindow(QMainWindow):
         stem = Path(self.state.path).stem
         out_dir = self.case.sub("fotogramas") / f"{stem}_f{a:06d}-f{b:06d}"
         out_dir.mkdir(parents=True, exist_ok=True)
-        run_with_progress(self, "Exportar tramo como imágenes", ops.export_sequence, self.state.path, out_dir, stem,
-                          ext, idx.times[a], idx.times[b], a, idx.duration_of(a),
+        run_with_progress(self, f"Exportando {b - a + 1} fotogramas", ops.export_sequence, self.state.path, out_dir,
+                          stem, ext, idx.times[a], idx.times[b], a, idx.duration_of(a),
                           on_done=lambda res: finish(self, self.case, self.state, "Exportación de secuencia", res,
                                                      {"desde": a, "hasta": b}))
 
     def cut(self):
         if not self._need_video():
             return
-        r = self._range()
-        if not r:
-            QMessageBox.information(self, "Recortar", "Marque la entrada (I) y la salida (O) del tramo que quiere "
-                                                      "guardar.")
-            return
-        CutDialog(self.state, self.case, r[0], r[1], self).exec()
+        r = self._need_range("Recortar")
+        if r:
+            CutDialog(self.state, self.case, r[0], r[1], self).exec()
 
     def remux(self):
         if self._need_video():
@@ -760,23 +1332,58 @@ class MainWindow(QMainWindow):
 
     # ================================================================== ayuda
     def show_keys(self):
-        QMessageBox.information(self, "Atajos de teclado", (
-            "Espacio: reproducir / pausa\n← / →: fotograma anterior / siguiente\nMayús + ← / →: 10 fotogramas\n"
-            "↑ / ↓: ±1 segundo\nInicio / Fin: primer / último fotograma\nCtrl+G: ir a un fotograma\n"
-            "I / O: marcar entrada / salida del tramo\nCtrl+E: exportar fotograma\nCtrl+K: recortar sin pérdida\n"
-            "F: ficha técnica\nRueda del ratón: zoom · Mayús+arrastrar: ampliar zona · Doble clic: ver todo"))
+        d = QDialog(self)
+        d.setWindowTitle("Atajos de teclado")
+        d.resize(560, 620)
+        lay = QVBoxLayout(d)
+        rows = []
+        for sec, items in SHORTCUTS:
+            rows.append((sec, None))
+            rows += items
+        t = QTableWidget(len(rows), 2)
+        t.horizontalHeader().setVisible(False)
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(QTableWidget.NoEditTriggers)
+        t.setShowGrid(False)
+        t.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
+        t.horizontalHeader().setStretchLastSection(True)
+        for r, (k, desc) in enumerate(rows):
+            it = QTableWidgetItem(k)
+            if desc is None:
+                f = it.font()
+                f.setBold(True)
+                it.setFont(f)
+                t.setSpan(r, 0, 1, 2)
+            else:
+                it.setFont(theme.mono_font(theme.FONT_S))
+                t.setItem(r, 1, QTableWidgetItem(desc))
+            t.setItem(r, 0, it)
+        lay.addWidget(t)
+        b = QPushButton("Cerrar")
+        b.clicked.connect(d.accept)
+        lay.addWidget(b, 0, Qt.AlignRight)
+        d.exec()
 
     def about(self):
         QMessageBox.about(self, APP_NAME, (
             f"<b>{APP_NAME} {APP_VERSION}</b><br>Reproductor, analizador y conversor de vídeo para peritos.<br><br>"
             f"Motor de vídeo: libmpv · FFmpeg {tools.ffmpeg_version()}<br>"
             f"exiftool: {tools.exiftool_version() or 'no incluido'}<br>"
-            f"Configuración: {config_dir()}"))
+            f"Iconos: Lucide (ISC)<br>Configuración: {config_dir()}"))
 
     def closeEvent(self, e):
+        if self.isFullScreen():
+            self.toggle_fullscreen()
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("windowState", self.saveState())
         jobs.cancel_all()
         self.timer.stop()
         self.view.shutdown()
-        import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
         super().closeEvent(e)
+
+    def event(self, e):
+        if e.type() == QEvent.WindowStateChange and not self.isFullScreen() and self.toolbar.isHidden():
+            self.toolbar.show()
+            self.statusBar().show()
+        return super().event(e)

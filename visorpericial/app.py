@@ -39,6 +39,10 @@ def selftest(dest: str | None) -> int:
         res["pillow_heif_error"] = str(e)
         ok = False
     res["exiftool"] = find_exiftool() and tools.exiftool_version()
+    from pathlib import Path
+    icons = Path(__file__).resolve().parent / "icons"
+    res["icons"] = len(list(icons.glob("*.svg")))
+    ok &= res["icons"] > 20
     res["ok"] = bool(ok)
     text = json.dumps(res, indent=2, ensure_ascii=False)
     if dest:
@@ -54,7 +58,7 @@ def main():
         i = sys.argv.index("--selftest")
         sys.exit(selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else None))
     from PySide6.QtCore import Qt
-    from PySide6.QtGui import QColor, QPalette, QSurfaceFormat
+    from PySide6.QtGui import QSurfaceFormat
     from PySide6.QtWidgets import QApplication
 
     from . import APP_ID, APP_NAME
@@ -71,16 +75,6 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
     app.setStyle("Fusion")
-    pal = QPalette()
-    for role, col in ((QPalette.Window, "#23262e"), (QPalette.WindowText, "#e6e6e6"), (QPalette.Base, "#1b1d23"),
-                      (QPalette.AlternateBase, "#262a33"), (QPalette.Text, "#e6e6e6"), (QPalette.Button, "#2f333d"),
-                      (QPalette.ButtonText, "#e6e6e6"), (QPalette.Highlight, "#1f6feb"),
-                      (QPalette.HighlightedText, "#ffffff"), (QPalette.ToolTipBase, "#2f333d"),
-                      (QPalette.ToolTipText, "#e6e6e6"), (QPalette.PlaceholderText, "#7a8290")):
-        pal.setColor(role, QColor(col))
-    pal.setColor(QPalette.Disabled, QPalette.ButtonText, QColor("#6b7280"))
-    pal.setColor(QPalette.Disabled, QPalette.Text, QColor("#6b7280"))
-    app.setPalette(pal)
     # libmpv exige LC_NUMERIC=C
     locale.setlocale(locale.LC_NUMERIC, "C")
     if os.name != "nt":

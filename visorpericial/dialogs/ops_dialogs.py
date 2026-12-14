@@ -16,13 +16,18 @@ from ..media import human_time
 
 
 def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
+    """Ejecuta en segundo plano mostrando el progreso en la barra de estado de la ventana principal."""
+    win = parent.window() if parent else None
+    tasks = getattr(win, "tasks", None)
+    if tasks is not None:
+        return tasks.start(title, fn, *args, on_done=on_done,
+                           on_fail=lambda m: QMessageBox.critical(win, title, m), **kwargs)
     dlg = QProgressDialog(title, "Cancelar", 0, 1000, parent)
     dlg.setWindowTitle(title)
     dlg.setWindowModality(Qt.WindowModal)
     dlg.setMinimumDuration(0)
     dlg.setAutoClose(False)
     dlg.setAutoReset(False)
-    dlg.setValue(0)
 
     def done(res):
         dlg.close()
@@ -41,22 +46,14 @@ def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
 
 
 def finish(parent, case, state, action: str, res: ops.Result, details: dict | None = None):
+    from ..ui.feedback import folder_of, toast
     outs = ops.outputs_with_hash(res.outputs)
     case.log(action, entrada=state.path, entrada_sha256=state.sha256, salidas=outs, comando=res.command,
              detalles=details)
-    names = "\n".join(Path(o["archivo"]).name for o in outs[:12]) + ("\n…" if len(outs) > 12 else "")
-    box = QMessageBox(parent)
-    box.setWindowTitle(action)
-    box.setText(f"Terminado. {len(outs)} archivo(s) en la carpeta del caso:\n\n{names}")
-    if res.notes:
-        box.setInformativeText(res.notes)
-    open_btn = box.addButton("Mostrar carpeta", QMessageBox.ActionRole)
-    box.addButton(QMessageBox.Ok)
-    box.exec()
-    if box.clickedButton() is open_btn and outs:
-        from PySide6.QtCore import QUrl
-        from PySide6.QtGui import QDesktopServices
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(outs[0]["archivo"]).parent)))
+    names = ", ".join(Path(o["archivo"]).name for o in outs[:3]) + (f" y {len(outs) - 3} más" if len(outs) > 3 else "")
+    text = names + (f"\n{res.notes}" if res.notes else "")
+    toast(parent, f"{action}: terminado", text, level="warn" if res.notes else "ok",
+          folder=folder_of([o["archivo"] for o in outs]), timeout_ms=0 if res.notes else 9000)
 
 
 class CutDialog(QDialog):
@@ -333,10 +330,12 @@ class PhotoDialog(QDialog):
                 case.log("Conversión de fotografía", entrada=f, entrada_sha256=h,
                          salidas=ops.outputs_with_hash(res.outputs), comando=res.command,
                          detalles={"formato": ext, "calidad": q, "exif": keep})
-            msg = f"{len(done)} foto(s) convertidas en:\n{out_dir}"
+            from ..ui.feedback import toast
+            msg = f"{len(done)} foto(s) en {out_dir.name}"
             if errors:
-                msg += "\n\nErrores:\n" + "\n".join(errors[:10])
-            QMessageBox.information(parent, "Convertir fotografías", msg)
+                msg += "\nErrores: " + "; ".join(errors[:5])
+            toast(parent, "Fotos convertidas", msg, level="warn" if errors else "ok", folder=str(out_dir),
+                  timeout_ms=0 if errors else 9000)
 
         run_with_progress(parent, "Convertir fotografías", work, on_done=on_done)
 

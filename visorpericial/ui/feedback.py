@@ -1,0 +1,157 @@
+"""Tareas en segundo plano con progreso en la barra de estado y avisos discretos (toasts)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget
+
+from .. import jobs
+from . import theme
+
+
+class Toast(QFrame):
+    """Aviso flotante en la esquina inferior derecha de la ventana."""
+
+    def __init__(self, parent: QWidget, title: str, text: str = "", level: str = "ok", folder: str | None = None,
+                 timeout_ms: int = 7000):
+        super().__init__(parent)
+        self.setObjectName("toast")
+        c = theme.colors()
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 10, 8, 10)
+        lay.setSpacing(12)
+        dot = QLabel()
+        dot.setFixedSize(10, 10)
+        dot.setStyleSheet(f"background:{c.get(level, c['ok'])};border-radius:5px")
+        lay.addWidget(dot, 0, Qt.AlignTop)
+        col = QVBoxLayout()
+        col.setSpacing(2)
+        t = QLabel(f"<b>{title}</b>")
+        col.addWidget(t)
+        if text:
+            m = QLabel(text)
+            m.setObjectName("muted")
+            m.setWordWrap(True)
+            col.addWidget(m)
+        lay.addLayout(col, 1)
+        if folder:
+            b = QPushButton("Mostrar en carpeta")
+            b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
+            lay.addWidget(b, 0, Qt.AlignVCenter)
+        x = QToolButton()
+        x.setObjectName("small")
+        x.setIcon(theme.icon("x", size=14))
+        x.clicked.connect(self.close_toast)
+        lay.addWidget(x, 0, Qt.AlignTop)
+        self.setFixedWidth(min(460, max(320, parent.width() // 3)))
+        self.adjustSize()
+        _stack(parent).append(self)
+        _relayout(parent)
+        self.show()
+        self.raise_()
+        if timeout_ms:
+            QTimer.singleShot(timeout_ms, self.close_toast)
+
+    def close_toast(self):
+        p = self.parentWidget()
+        st = _stack(p)
+        if self in st:
+            st.remove(self)
+        self.deleteLater()
+        _relayout(p)
+
+
+def _stack(parent) -> list:
+    if not hasattr(parent, "_toasts"):
+        parent._toasts = []
+    return parent._toasts
+
+
+def _relayout(parent):
+    if hasattr(parent, "toast_anchor"):
+        right, bottom = parent.toast_anchor()
+    else:
+        right, bottom = parent.width(), parent.height() - 36
+    y = bottom - 4
+    for t in reversed(_stack(parent)):
+        y -= t.height() + 8
+        t.move(right - t.width() - 16, y)
+
+
+def toast(parent, title, text="", level="ok", folder=None, timeout_ms=7000):
+    win = parent.window() if parent else None
+    return Toast(win, title, text, level, folder, timeout_ms)
+
+
+class TaskBar(QWidget):
+    """Indicador de tareas en la barra de estado (nombre, progreso y cancelar)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(8)
+        self.label = QLabel()
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(140)
+        self.bar.setRange(0, 1000)
+        self.cancel = QToolButton()
+        self.cancel.setObjectName("small")
+        self.cancel.setIcon(theme.icon("x", size=14))
+        self.cancel.setToolTip("Cancelar")
+        self.cancel.clicked.connect(self._cancel)
+        for w in (self.label, self.bar, self.cancel):
+            lay.addWidget(w)
+        self.tasks: list[tuple[str, jobs.Job, list]] = []
+        self.hide()
+
+    def start(self, title: str, fn, *args, on_done=None, on_fail=None, **kwargs) -> jobs.Job:
+        prog = [0.0]
+        entry = None
+
+        def progress(v):
+            prog[0] = v
+            self._refresh()
+
+        def finished(*_):
+            if entry in self.tasks:
+                self.tasks.remove(entry)
+            self._refresh()
+
+        def done(res):
+            finished()
+            if on_done:
+                on_done(res)
+
+        def fail(msg):
+            finished()
+            if on_fail:
+                on_fail(msg)
+            else:
+                toast(self, title, msg, level="alert", timeout_ms=0)
+
+        job = jobs.start(fn, *args, on_done=done, on_fail=fail, on_progress=progress, **kwargs)
+        entry = (title, job, prog)
+        self.tasks.append(entry)
+        self._refresh()
+        return job
+
+    def _cancel(self):
+        if self.tasks:
+            self.tasks[-1][1].cancel()
+
+    def _refresh(self):
+        if not self.tasks:
+            self.hide()
+            return
+        title, _job, prog = self.tasks[-1]
+        extra = f" (+{len(self.tasks) - 1})" if len(self.tasks) > 1 else ""
+        self.label.setText(f"{title}{extra}")
+        self.bar.setValue(int(prog[0] * 1000))
+        self.show()
+
+
+def folder_of(paths: list[str]) -> str | None:
+    return str(Path(paths[0]).parent) if paths else None
