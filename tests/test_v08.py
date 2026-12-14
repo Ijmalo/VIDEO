@@ -140,3 +140,18 @@ def test_smart_cut_exact_with_bframes(tmp_path):
     r = subprocess.run([tools.ffprobe(), "-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
                         "stream=nb_read_frames", "-of", "json", str(out)], capture_output=True, check=True)
     assert int(json.loads(r.stdout)["streams"][0]["nb_read_frames"]) == b - a + 1
+
+
+def test_case_folder_unwritable_does_not_break(tmp_path):
+    from visorpericial.custody import CaseFolder
+    blocker = tmp_path / "no_es_carpeta"
+    blocker.write_text("x")  # un archivo donde debería ir la carpeta: no se puede escribir dentro
+    seen = []
+    c = CaseFolder(blocker / "caso")
+    c.on_error = seen.append
+    c.log("Prueba", detalles={"x": 1})  # no debe lanzar
+    assert c.error and len(c.pending) == 2
+    ok = CaseFolder(tmp_path / "otro")
+    ok.adopt(c.pending)
+    acciones = [e["accion"] for e in ok.entries()]
+    assert "Prueba" in acciones and ok.writable

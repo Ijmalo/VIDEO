@@ -18,7 +18,8 @@ WORK = Path(tempfile.mkdtemp(prefix="visor_auditoria_"))
 OUT = WORK / "salidas"; OUT.mkdir()
 A = WORK / "videos"; A.mkdir()
 FOT = WORK / "fotos"; FOT.mkdir()
-os.environ.setdefault("HOME", str(WORK))
+os.environ["HOME"] = str(WORK)  # el caso de prueba se crea aquí, nunca en la carpeta real del usuario
+os.environ["USERPROFILE"] = str(WORK)
 
 
 def make_samples():
@@ -358,6 +359,10 @@ def report():
     print(f"\n=== {len(PROBLEMS)} PROBLEMAS ===")
     for p in PROBLEMS: print(" -", p)
 
+# No tocar el caso real ni la lista de recientes del usuario.
+from visorpericial.custody import CaseFolder  # noqa: E402
+mainwindow.MainWindow._load_case = lambda self: CaseFolder(WORK / "caso_auditoria")
+mainwindow.MainWindow._add_recent = lambda self, path: None
 orig_init = mainwindow.MainWindow.__init__
 def init(self, initial=None):
     orig_init(self, initial); self.resize(1500, 950)

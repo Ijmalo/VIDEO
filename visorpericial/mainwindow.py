@@ -117,6 +117,9 @@ class MainWindow(QMainWindow):
         self.meas: dict[str, int | None] = {"a": None, "b": None}
         self.compare_file: str | None = None
         self.case = self._load_case()
+        self.case.on_error = self._case_error
+        if self.case.error:
+            QTimer.singleShot(1200, lambda: self._case_error(self.case.error))
         self.tasks = TaskBar()
 
         self.view = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
@@ -1039,8 +1042,32 @@ class MainWindow(QMainWindow):
         if d:
             self._set_case(d)
 
+    def _case_error(self, msg: str):
+        """La carpeta del caso no admite escritura: avisar una vez y ofrecer otra."""
+        if getattr(self, "_case_error_shown", None) == str(self.case.root):
+            return
+        self._case_error_shown = str(self.case.root)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Carpeta del caso")
+        box.setText(f"No se puede escribir en la carpeta del caso:\n{self.case.root}\n\nMotivo: {msg}")
+        box.setInformativeText("El registro de custodia se guarda en memoria hasta que elija una carpeta en la que "
+                               "se pueda escribir; entonces se copia allí sin perder nada. En macOS, también puede "
+                               "permitir el acceso en Ajustes del Sistema > Privacidad y seguridad > Archivos y carpetas.")
+        choose = box.addButton("Elegir otra carpeta…", QMessageBox.AcceptRole)
+        box.addButton("Más tarde", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is choose:
+            self.choose_case()
+
     def _set_case(self, d: str):
+        pending = list(self.case.pending) if getattr(self, "case", None) else []
         self.case = CaseFolder(d)
+        self.case.on_error = self._case_error
+        if pending:
+            self.case.adopt(pending)
+        if self.case.error:
+            QTimer.singleShot(0, lambda: self._case_error(self.case.error))
         self.settings.setValue("case_dir", d)
         self._update_case_lbl()
         self._refresh_welcome()
