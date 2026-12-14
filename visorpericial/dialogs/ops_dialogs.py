@@ -1,0 +1,421 @@
+"""Diálogos de recorte sin pérdida, cambio de contenedor, recodificación,
+conversión de fotos y registro de custodia."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QMessageBox,
+                               QProgressDialog, QPushButton, QSlider, QSpinBox, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout, QWidget)
+
+from .. import jobs, media, operations as ops, report
+from ..media import human_time
+
+
+def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
+    dlg = QProgressDialog(title, "Cancelar", 0, 1000, parent)
+    dlg.setWindowTitle(title)
+    dlg.setWindowModality(Qt.WindowModal)
+    dlg.setMinimumDuration(0)
+    dlg.setAutoClose(False)
+    dlg.setAutoReset(False)
+    dlg.setValue(0)
+
+    def done(res):
+        dlg.close()
+        if on_done:
+            on_done(res)
+
+    def failed(msg):
+        dlg.close()
+        QMessageBox.critical(parent, title, msg)
+
+    job = jobs.start(fn, *args, on_done=done, on_fail=failed,
+                     on_progress=lambda v: dlg.setValue(int(v * 1000)), **kwargs)
+    dlg.canceled.connect(job.cancel)
+    dlg.show()
+    return job
+
+
+def finish(parent, case, state, action: str, res: ops.Result, details: dict | None = None):
+    outs = ops.outputs_with_hash(res.outputs)
+    case.log(action, entrada=state.path, entrada_sha256=state.sha256, salidas=outs, comando=res.command,
+             detalles=details)
+    names = "\n".join(Path(o["archivo"]).name for o in outs[:12]) + ("\n…" if len(outs) > 12 else "")
+    box = QMessageBox(parent)
+    box.setWindowTitle(action)
+    box.setText(f"Terminado. {len(outs)} archivo(s) en la carpeta del caso:\n\n{names}")
+    if res.notes:
+        box.setInformativeText(res.notes)
+    open_btn = box.addButton("Mostrar carpeta", QMessageBox.ActionRole)
+    box.addButton(QMessageBox.Ok)
+    box.exec()
+    if box.clickedButton() is open_btn and outs:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(outs[0]["archivo"]).parent)))
+
+
+class CutDialog(QDialog):
+    """Recorte de un tramo sin pérdida (copia de flujos)."""
+
+    def __init__(self, state, case, in_f: int, out_f: int, parent=None):
+        super().__init__(parent)
+        self.state, self.case = state, case
+        self.setWindowTitle("Recortar tramo sin pérdida")
+        idx = state.index
+        self.in_f, self.out_f = in_f, out_f
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        t_in, t_out = idx.times[in_f], idx.times[out_f]
+        form.addRow("Entrada:", QLabel(f"fotograma {in_f} · {human_time(t_in)}"))
+        form.addRow("Salida:", QLabel(f"fotograma {out_f} · {human_time(t_out)}"))
+        self.key = idx.prev_key(in_f)
+        info = QLabel()
+        info.setWordWrap(True)
+        if idx.is_key(in_f):
+            info.setText("✔ La entrada es un fotograma clave: el corte será exacto.")
+        else:
+            info.setText(f"⚠ Sin recodificar, un vídeo solo puede empezar en un fotograma clave. El clave anterior "
+                         f"es el fotograma {self.key} ({human_time(idx.times[self.key])}), "
+                         f"{in_f - self.key} fotogramas antes de la entrada.")
+        form.addRow(info)
+        self.snap = QCheckBox("Empezar en el fotograma clave anterior (recomendado: el archivo resultante "
+                              "contiene todos los fotogramas reales del tramo)")
+        self.snap.setChecked(not idx.is_key(in_f))
+        self.snap.setEnabled(not idx.is_key(in_f))
+        form.addRow(self.snap)
+        self.container = QComboBox()
+        self.container.addItem(f"Mismo formato ({Path(state.path).suffix})", Path(state.path).suffix)
+        for k, v in ops.CONTAINERS.items():
+            self.container.addItem(k, v)
+        form.addRow("Formato de salida:", self.container)
+        self.all_streams = QCheckBox("Conservar todas las pistas (audio, subtítulos, datos)")
+        self.all_streams.setChecked(True)
+        form.addRow(self.all_streams)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Recortar")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def go(self):
+        idx = self.state.index
+        start_f = self.key if self.snap.isChecked() else self.in_f
+        start = idx.times[start_f]
+        end = idx.times[self.out_f] + idx.duration_of(self.out_f)
+        ext = self.container.currentData()
+        out = ops.unique_path(self.case.sub("cortes") /
+                              f"{Path(self.state.path).stem}_tramo_f{start_f:06d}-f{self.out_f:06d}{ext}")
+        details = {"fotograma_inicio": start_f, "fotograma_fin": self.out_f, "tiempo_inicio": start,
+                   "tiempo_fin": end, "sin_recodificar": True}
+        self.accept()
+        run_with_progress(self.parent(), "Recortar sin pérdida", ops.cut_lossless, self.state.path, out, start, end,
+                          self.all_streams.isChecked(), expected_frames=self.out_f - start_f + 1,
+                          on_done=lambda r: finish(self.parent(), self.case, self.state, "Recorte sin pérdida", r,
+                                                   details))
+
+
+class RemuxDialog(QDialog):
+    """Cambio de contenedor sin recodificar."""
+
+    def __init__(self, state, case, parent=None):
+        super().__init__(parent)
+        self.state, self.case = state, case
+        self.setWindowTitle("Cambiar formato sin recodificar")
+        lay = QVBoxLayout(self)
+        lbl = QLabel("Copia los flujos de vídeo y audio tal cual a otro contenedor. La imagen no cambia "
+                     "ni un bit; solo cambia la «caja» del archivo.")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        form = QFormLayout()
+        self.container = QComboBox()
+        for k, v in ops.CONTAINERS.items():
+            self.container.addItem(k, v)
+        form.addRow("Nuevo formato:", self.container)
+        self.all_streams = QCheckBox("Conservar todas las pistas (si falla, desmárquelo para copiar solo vídeo y audio)")
+        self.all_streams.setChecked(True)
+        form.addRow(self.all_streams)
+        fmt = (state.info or {}).get("format", {}).get("format_name", "")
+        self.raw = any(f in media.RAW_STREAM_FORMATS for f in fmt.split(","))
+        self.fps = QDoubleSpinBox()
+        self.fps.setRange(0.5, 1000)
+        self.fps.setDecimals(3)
+        vs = media.main_video_stream(state.info or {}) or {}
+        self.fps.setValue(media.parse_rate(vs.get("r_frame_rate")) or 25.0)
+        if self.raw:
+            note = QLabel("Este archivo es un flujo de vídeo sin contenedor (habitual en DVR): no tiene marcas de "
+                          "tiempo. Indique la frecuencia real de grabación.")
+            note.setWordWrap(True)
+            form.addRow(note)
+            form.addRow("Frecuencia (fps):", self.fps)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Convertir")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def go(self):
+        ext = self.container.currentData()
+        out = ops.unique_path(self.case.sub("conversiones") / f"{Path(self.state.path).stem}_remux{ext}")
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        fps = self.fps.value() if self.raw else None
+        self.accept()
+        run_with_progress(self.parent(), "Cambiar formato", ops.remux, self.state.path, out,
+                          self.all_streams.isChecked(), fps, duration=dur,
+                          on_done=lambda r: finish(self.parent(), self.case, self.state,
+                                                   "Cambio de contenedor sin recodificar", r,
+                                                   {"formato": ext, "fps_entrada": fps}))
+
+
+class EncodeDialog(QDialog):
+    """Recodificación con perfiles."""
+
+    def __init__(self, state, case, rng: tuple[float, float] | None, view_eq: tuple[int, int, int, int],
+                 parent=None):
+        super().__init__(parent)
+        self.state, self.case, self.rng, self.view_eq = state, case, rng, view_eq
+        self.setWindowTitle("Recodificar vídeo")
+        lay = QVBoxLayout(self)
+        lbl = QLabel("Genera un archivo nuevo (derivado) con otro códec. El original no se modifica y la operación "
+                     "queda anotada en el registro con todos sus parámetros.")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+        form = QFormLayout()
+        self.preset = QComboBox()
+        self.preset.addItems(list(ops.ENCODE_PRESETS))
+        form.addRow("Perfil:", self.preset)
+        self.range = QComboBox()
+        self.range.addItem("Vídeo completo", False)
+        if rng:
+            self.range.addItem(f"Solo el tramo marcado ({human_time(rng[0])} – {human_time(rng[1])})", True)
+            self.range.setCurrentIndex(1)
+        form.addRow("Alcance:", self.range)
+        self.scale = QComboBox()
+        self.scale.addItems(list(ops.SCALES))
+        form.addRow("Tamaño:", self.scale)
+        self.deint = QCheckBox("Desentrelazar (vídeo de cámaras analógicas / DVR entrelazado)")
+        form.addRow(self.deint)
+        self.apply_eq = QCheckBox("Aplicar los ajustes de imagen actuales (brillo, contraste, gamma, saturación)")
+        self.apply_eq.setEnabled(any(view_eq))
+        form.addRow(self.apply_eq)
+        self.audio = QComboBox()
+        self.audio.addItem("Según el perfil", "preset")
+        self.audio.addItem("Copiar sin recodificar", "copy")
+        self.audio.addItem("Sin audio", "none")
+        form.addRow("Audio:", self.audio)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Recodificar")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def go(self):
+        preset = self.preset.currentText()
+        p = ops.ENCODE_PRESETS[preset]
+        use_rng = self.range.currentData() and self.rng
+        start, end = (self.rng if use_rng else (None, None))
+        eq = ops.eq_filter(*self.view_eq) if self.apply_eq.isChecked() else None
+        tag = preset.split(" ")[0].replace(".", "").replace("/", "").lower()
+        out = ops.unique_path(self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{p['ext']}")
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        details = {"perfil": preset, "tramo": [start, end] if use_rng else None, "escala": self.scale.currentText(),
+                   "desentrelazado": self.deint.isChecked(), "filtro_imagen": eq, "audio": self.audio.currentData()}
+        self.accept()
+        run_with_progress(self.parent(), "Recodificar", ops.encode, self.state.path, out, preset, start, end,
+                          self.scale.currentText(), self.deint.isChecked(), eq, self.audio.currentData(), duration=dur,
+                          on_done=lambda r: finish(self.parent(), self.case, self.state, "Recodificación (derivado)",
+                                                   r, details))
+
+
+class PhotoDialog(QDialog):
+    """Conversión de fotografías (HEIC → JPG/PNG/TIFF) conservando EXIF."""
+
+    def __init__(self, case, initial: list[str] | None = None, parent=None):
+        super().__init__(parent)
+        self.case = case
+        self.setWindowTitle("Convertir fotografías")
+        self.resize(620, 460)
+        lay = QVBoxLayout(self)
+        self.list = QListWidget()
+        for f in initial or []:
+            self.list.addItem(f)
+        lay.addWidget(QLabel("Fotografías a convertir (HEIC, HEIF, AVIF, JPG, PNG, TIFF, WebP, BMP…):"))
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        b1 = QPushButton("Añadir fotos…")
+        b1.clicked.connect(self.add_files)
+        b2 = QPushButton("Añadir carpeta…")
+        b2.clicked.connect(self.add_folder)
+        b3 = QPushButton("Quitar todo")
+        b3.clicked.connect(self.list.clear)
+        for b in (b1, b2, b3):
+            row.addWidget(b)
+        row.addStretch(1)
+        lay.addLayout(row)
+        form = QFormLayout()
+        self.fmt = QComboBox()
+        self.fmt.addItems(list(ops.PHOTO_FORMATS))
+        form.addRow("Convertir a:", self.fmt)
+        self.quality = QSlider(Qt.Horizontal)
+        self.quality.setRange(70, 100)
+        self.quality.setValue(95)
+        self.qlabel = QLabel("95")
+        self.quality.valueChanged.connect(lambda v: self.qlabel.setText(str(v)))
+        qrow = QHBoxLayout()
+        qrow.addWidget(self.quality)
+        qrow.addWidget(self.qlabel)
+        qw = QWidget()
+        qw.setLayout(qrow)
+        form.addRow("Calidad JPG:", qw)
+        self.exif = QCheckBox("Conservar metadatos EXIF (fecha, GPS, cámara)")
+        self.exif.setChecked(True)
+        form.addRow(self.exif)
+        note = QLabel("JPG vuelve a comprimir la imagen. Para no perder calidad, use PNG o TIFF.")
+        note.setStyleSheet("color:#999")
+        form.addRow(note)
+        lay.addLayout(form)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Convertir")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def add_files(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Fotografías", "",
+                                                "Imágenes (*.heic *.heif *.avif *.jpg *.jpeg *.png *.tif *.tiff "
+                                                "*.webp *.bmp);;Todos (*)")
+        for f in files:
+            self.list.addItem(f)
+
+    def add_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "Carpeta de fotografías")
+        if d:
+            for f in sorted(Path(d).iterdir()):
+                if f.suffix.lower() in media.IMAGE_EXTS:
+                    self.list.addItem(str(f))
+
+    def go(self):
+        files = [self.list.item(i).text() for i in range(self.list.count())]
+        if not files:
+            return
+        ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
+        q, keep = self.quality.value(), self.exif.isChecked()
+        out_dir = self.case.sub("fotos")
+        self.accept()
+        parent, case = self.parent(), self.case
+
+        def work(progress=None, cancelled=None):
+            from ..hashing import sha256
+            done, errors = [], []
+            for i, f in enumerate(files):
+                if cancelled and cancelled():
+                    break
+                try:
+                    out = ops.unique_path(out_dir / (Path(f).stem + ext))
+                    res = ops.convert_photo(f, out, q, keep)
+                    done.append((f, sha256(f), res))
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{Path(f).name}: {e}")
+                if progress:
+                    progress((i + 1) / len(files))
+            return done, errors
+
+        def on_done(r):
+            done, errors = r
+            for f, h, res in done:
+                case.log("Conversión de fotografía", entrada=f, entrada_sha256=h,
+                         salidas=ops.outputs_with_hash(res.outputs), comando=res.command,
+                         detalles={"formato": ext, "calidad": q, "exif": keep})
+            msg = f"{len(done)} foto(s) convertidas en:\n{out_dir}"
+            if errors:
+                msg += "\n\nErrores:\n" + "\n".join(errors[:10])
+            QMessageBox.information(parent, "Convertir fotografías", msg)
+
+        run_with_progress(parent, "Convertir fotografías", work, on_done=on_done)
+
+
+class LogDialog(QDialog):
+    def __init__(self, case, parent=None):
+        super().__init__(parent)
+        self.case = case
+        self.setWindowTitle(f"Registro de custodia · {case.root}")
+        self.resize(1100, 600)
+        lay = QVBoxLayout(self)
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(["Fecha", "Acción", "Usuario", "Entrada", "SHA-256 entrada", "Salidas"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        lay.addWidget(self.table)
+        row = QHBoxLayout()
+        b_csv = QPushButton("Exportar CSV…")
+        b_csv.clicked.connect(self.export_csv)
+        b_pdf = QPushButton("Exportar PDF…")
+        b_pdf.clicked.connect(self.export_pdf)
+        b_close = QPushButton("Cerrar")
+        b_close.clicked.connect(self.close)
+        row.addWidget(b_csv)
+        row.addWidget(b_pdf)
+        row.addStretch(1)
+        row.addWidget(b_close)
+        lay.addLayout(row)
+        self.load()
+
+    def rows(self):
+        out = []
+        for e in self.case.entries():
+            salidas = "\n".join(f"{s.get('archivo')}  (SHA-256 {s.get('sha256')})" for s in e.get("salidas", []))
+            out.append((e.get("fecha"), e.get("accion"), e.get("usuario"), e.get("entrada", ""),
+                        e.get("entrada_sha256", ""), salidas))
+        return out
+
+    def load(self):
+        rows = self.rows()
+        self.table.setRowCount(len(rows))
+        for r, row in enumerate(rows):
+            for c, v in enumerate(row):
+                self.table.setItem(r, c, QTableWidgetItem(str(v or "")))
+        self.table.resizeColumnsToContents()
+        self.table.resizeRowsToContents()
+
+    def export_csv(self):
+        dest, _ = QFileDialog.getSaveFileName(self, "Exportar", str(self.case.sub("informes") / "registro_custodia.csv"),
+                                              "CSV (*.csv)")
+        if dest:
+            self.case.export_csv(dest)
+
+    def export_pdf(self):
+        dest, _ = QFileDialog.getSaveFileName(self, "Exportar", str(self.case.sub("informes") / "registro_custodia.pdf"),
+                                              "PDF (*.pdf)")
+        if not dest:
+            return
+        body = [f"<p>Carpeta del caso: {report._esc(self.case.root)}</p>"]
+        for e in self.case.entries():
+            rows = [(k, json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
+                    for k, v in e.items()]
+            body.append(f"<h2>{report._esc(e.get('fecha'))} · {report._esc(e.get('accion'))}</h2>")
+            body.append(report.html_table(rows, ["Campo", "Valor"]))
+        report.write_pdf("\n".join(body), dest, "Registro de cadena de custodia")
+
+
+class GotoDialog(QDialog):
+    def __init__(self, total: int, current: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Ir a fotograma")
+        lay = QFormLayout(self)
+        self.spin = QSpinBox()
+        self.spin.setRange(0, max(0, total - 1))
+        self.spin.setValue(max(0, current))
+        lay.addRow(f"Fotograma (0 – {total - 1}):", self.spin)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addRow(bb)

@@ -1,0 +1,4 @@
+PySide6-Essentials>=6.7,<6.13
+python-mpv>=1.0.6
+Pillow>=10.0
+pillow-heif>=0.18

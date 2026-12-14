@@ -1,0 +1,408 @@
+"""Lectura de características del archivo (ffprobe), índice de fotogramas y
+análisis de cadencia: frecuencia real, CFR/VFR, duplicados, saltos y GOP."""
+from __future__ import annotations
+
+import bisect
+import json
+import math
+import re
+import statistics
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from . import tools
+
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif",
+              ".avif", ".dng", ".jfif", ".jp2"}
+PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif"}
+RAW_STREAM_FORMATS = {"h264", "hevc", "mjpeg", "mpegvideo", "m4v", "rawvideo", "vvc", "cavsvideo", "dirac"}
+
+
+def is_image(path: str) -> bool:
+    return Path(path).suffix.lower() in IMAGE_EXTS
+
+
+def parse_rate(r: str | None) -> float | None:
+    if not r or r in ("0/0", "N/A"):
+        return None
+    try:
+        if "/" in r:
+            a, b = r.split("/")
+            return float(a) / float(b) if float(b) else None
+        return float(r)
+    except ValueError:
+        return None
+
+
+def fnum(v, default=None):
+    try:
+        if v in (None, "N/A", ""):
+            return default
+        return float(v)
+    except (TypeError, ValueError):
+        return default
+
+
+def probe(path: str) -> dict:
+    res = tools.run([tools.ffprobe(), "-v", "error", "-hide_banner", "-print_format", "json",
+                     "-show_format", "-show_streams", "-show_chapters", "-show_programs", path], timeout=120)
+    return json.loads(res.stdout.decode("utf-8", "replace"))
+
+
+def main_video_stream(info: dict) -> dict | None:
+    vids = [s for s in info.get("streams", []) if s.get("codec_type") == "video"
+            and not s.get("disposition", {}).get("attached_pic")]
+    if not vids:
+        return None
+    for s in vids:
+        if s.get("disposition", {}).get("default"):
+            return s
+    return vids[0]
+
+
+def start_time(info: dict) -> float:
+    return fnum(info.get("format", {}).get("start_time"), 0.0) or 0.0
+
+
+# --------------------------------------------------------------------------- índice rápido
+
+@dataclass
+class FrameIndex:
+    """Tiempos de presentación de cada fotograma, relativos al inicio del archivo
+    (los mismos que muestra el reproductor). Permite numerar fotogramas con exactitud
+    también en vídeos de frecuencia variable."""
+    times: list[float] = field(default_factory=list)
+    keyframes: list[int] = field(default_factory=list)
+    types: list[str] = field(default_factory=list)  # I/P/B si se conoce (tras el análisis)
+    exact: bool = False  # True si procede de decodificar todos los fotogramas
+
+    def __len__(self):
+        return len(self.times)
+
+    def frame_at(self, t: float) -> int:
+        if not self.times:
+            return -1
+        i = bisect.bisect_right(self.times, t + 1e-4) - 1
+        return max(0, min(i, len(self.times) - 1))
+
+    def duration_of(self, i: int) -> float:
+        if 0 <= i < len(self.times) - 1:
+            return self.times[i + 1] - self.times[i]
+        if len(self.times) >= 2:
+            return statistics.median(self.deltas()[-50:])
+        return 0.04
+
+    def deltas(self) -> list[float]:
+        t = self.times
+        return [t[i + 1] - t[i] for i in range(len(t) - 1)]
+
+    def is_key(self, i: int) -> bool:
+        k = bisect.bisect_left(self.keyframes, i)
+        return k < len(self.keyframes) and self.keyframes[k] == i
+
+    def prev_key(self, i: int) -> int:
+        k = bisect.bisect_right(self.keyframes, i) - 1
+        return self.keyframes[k] if k >= 0 else 0
+
+    def next_key(self, i: int) -> int | None:
+        k = bisect.bisect_left(self.keyframes, i)
+        return self.keyframes[k] if k < len(self.keyframes) else None
+
+
+def packet_index(path: str, info: dict) -> FrameIndex:
+    """Índice a partir de los paquetes (no decodifica, es rápido)."""
+    vs = main_video_stream(info)
+    if not vs:
+        return FrameIndex()
+    st = start_time(info)
+    res = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", str(vs["index"]),
+                     "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", path], timeout=600)
+    rows = []
+    for line in res.stdout.decode("utf-8", "replace").splitlines():
+        parts = line.strip().split(",")
+        if len(parts) < 3:
+            continue
+        pts = fnum(parts[0])
+        if pts is None:
+            pts = fnum(parts[1])
+        if pts is None:
+            continue
+        t = pts - st
+        if t < -0.0005:  # paquetes previos al inicio (listas de edición): el reproductor no los muestra
+            continue
+        rows.append((t, "K" in parts[2]))
+    if not rows:
+        return FrameIndex()
+    rows.sort(key=lambda r: r[0])
+    # elimina duplicados exactos de marca de tiempo (paquetes partidos)
+    times, keys = [], []
+    for t, k in rows:
+        if times and abs(t - times[-1]) < 1e-6:
+            if k and (not keys or keys[-1] != len(times) - 1):
+                keys.append(len(times) - 1)
+            continue
+        if k:
+            keys.append(len(times))
+        times.append(round(t, 6))
+    return FrameIndex(times=times, keyframes=keys, exact=False)
+
+
+# --------------------------------------------------------------------------- análisis completo
+
+SHOWINFO_RE = re.compile(
+    r"\[showinfo@(all|uniq)[^\]]*\]\s+n:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:(\S+).*?iskey:(\d)\s+type:(\S)\s+checksum:([0-9A-Fa-f]+)")
+
+
+@dataclass
+class FrameAnalysis:
+    times: list[float]
+    types: list[str]
+    keyframes: list[int]
+    checksums: list[str]
+    exact_dup: list[bool]
+    near_dup: list[bool]
+    nominal_fps: float | None
+    avg_fps: float | None
+    duration: float
+    cancelled: bool = False
+
+    # ---- métricas derivadas
+    @property
+    def count(self) -> int:
+        return len(self.times)
+
+    @property
+    def deltas(self) -> list[float]:
+        t = self.times
+        return [t[i + 1] - t[i] for i in range(len(t) - 1)]
+
+    def stats(self) -> dict:
+        n = self.count
+        d = [x for x in self.deltas if x > 0]
+        res: dict = {"frames": n, "nominal_fps": self.nominal_fps, "avg_fps_container": self.avg_fps}
+        if n < 2 or not d:
+            res.update(cfr=None, real_fps=None)
+            return res
+        span = self.times[-1] - self.times[0]
+        med = statistics.median(d)
+        tol = max(med * 0.1, 0.0015)
+        irregular = sum(1 for x in d if abs(x - med) > tol)
+        gaps = [i for i, x in enumerate(self.deltas) if x > med * 1.5]
+        real_fps = (n - 1) / span if span > 0 else None
+        exact = sum(self.exact_dup)
+        near = sum(self.near_dup)
+        unique = n - near
+        types = {t: self.types.count(t) for t in sorted(set(self.types))}
+        gops = [b - a for a, b in zip(self.keyframes, self.keyframes[1:])]
+        res.update(
+            span=span,
+            median_interval=med,
+            min_interval=min(d),
+            max_interval=max(d),
+            fps_from_median=1.0 / med if med else None,
+            real_fps=real_fps,
+            irregular_intervals=irregular,
+            irregular_pct=100.0 * irregular / len(d),
+            cfr=(irregular / len(d)) <= 0.01,
+            min_fps=1.0 / max(d),
+            max_fps=1.0 / min(d),
+            gaps=len(gaps),
+            gap_frames=gaps[:200],
+            exact_duplicates=exact,
+            near_duplicates=near,
+            near_duplicates_pct=100.0 * near / n,
+            unique_frames=unique,
+            effective_fps=(unique - 1) / span if span > 0 and unique > 1 else None,
+            frame_types=types,
+            keyframes=len(self.keyframes),
+            gop_avg=statistics.mean(gops) if gops else None,
+            gop_max=max(gops) if gops else None,
+        )
+        return res
+
+    def verdict(self) -> tuple[str, str]:
+        """Devuelve (nivel, texto) para el semáforo: ok / aviso / alerta."""
+        s = self.stats()
+        if s.get("cfr") is None:
+            return "aviso", "No hay fotogramas suficientes para analizar la cadencia"
+        nominal = s.get("nominal_fps")
+        real = s.get("fps_from_median") or 0
+        parts = []
+        level = "ok"
+        if s["cfr"]:
+            parts.append(f"Frecuencia constante: {real:.3f} fps")
+        else:
+            level = "aviso"
+            parts.append(f"Frecuencia VARIABLE: {s['min_fps']:.2f}–{s['max_fps']:.2f} fps "
+                         f"(media {s['real_fps']:.3f} fps)")
+        if nominal and abs(nominal - real) / max(real, 1e-6) > 0.02 and s["cfr"]:
+            level = "aviso"
+            parts.append(f"declara {nominal:.3f} fps en la cabecera")
+        pct = s["near_duplicates_pct"]
+        if pct >= 1:
+            if pct >= 20:
+                level = "alerta"
+            elif level == "ok":
+                level = "aviso"
+            eff = s.get("effective_fps")
+            parts.append(f"{pct:.1f} % de fotogramas iguales o casi iguales al anterior"
+                         f" ({s['exact_duplicates']} idénticos bit a bit)"
+                         + (f", ≈ {eff:.2f} fotogramas distintos por segundo" if eff else ""))
+        else:
+            parts.append("sin fotogramas repetidos")
+        if s["gaps"]:
+            level = "alerta" if s["gaps"] > 2 else ("aviso" if level == "ok" else level)
+            parts.append(f"{s['gaps']} saltos de tiempo (posibles fotogramas perdidos)")
+        return level, "; ".join(parts)
+
+    def to_index(self) -> FrameIndex:
+        return FrameIndex(times=list(self.times), keyframes=list(self.keyframes), types=list(self.types), exact=True)
+
+
+def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
+                   cancelled: Callable[[], bool] | None = None) -> FrameAnalysis:
+    """Decodifica todos los fotogramas del vídeo principal una vez y obtiene para cada uno
+    su marca de tiempo, tipo (I/P/B), si es clave, su suma de control (duplicado exacto)
+    y si es casi idéntico al anterior (filtro mpdecimate: fotograma congelado o repetido
+    con ruido de compresión)."""
+    vs = main_video_stream(info)
+    if not vs:
+        raise RuntimeError("El archivo no contiene vídeo")
+    duration = fnum(info.get("format", {}).get("duration"), 0.0) or fnum(vs.get("duration"), 0.0) or 0.0
+    vi = vs["index"]
+    graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all[o1];"
+             f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq[o2]")
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0", "-i", path,
+           "-filter_complex", graph,
+           "-map", "[o1]", "-fps_mode", "passthrough", "-f", "null", "-",
+           "-map", "[o2]", "-fps_mode", "passthrough", "-f", "null", "-"]
+    proc = tools.popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    all_frames: list[tuple[int, float, bool, str, str]] = []
+    uniq_pts: set[int] = set()
+    was_cancelled = False
+    assert proc.stderr is not None
+    for raw in proc.stderr:
+        line = raw.decode("utf-8", "replace")
+        m = SHOWINFO_RE.search(line)
+        if not m:
+            continue
+        which, _n, pts, pts_time, iskey, ftype, checksum = m.groups()
+        if which == "all":
+            all_frames.append((int(pts), float(pts_time), iskey == "1", ftype, checksum))
+            if progress and duration and len(all_frames) % 25 == 0:
+                progress(min(1.0, float(pts_time) / duration))
+        else:
+            uniq_pts.add(int(pts))
+        if cancelled and cancelled():
+            proc.kill()
+            was_cancelled = True
+            break
+    proc.wait()
+    if not was_cancelled and proc.returncode != 0 and not all_frames:
+        raise RuntimeError("FFmpeg no pudo decodificar el vídeo")
+    all_frames.sort(key=lambda x: x[0])
+    times, types, keys, sums, exact, near = [], [], [], [], [], []
+    prev_sum = None
+    for i, (pts, t, k, ft, cs) in enumerate(all_frames):
+        times.append(round(t, 6))
+        types.append(ft)
+        if k:
+            keys.append(i)
+        sums.append(cs)
+        exact.append(prev_sum is not None and cs == prev_sum)
+        # mpdecimate compara cada fotograma con el último conservado; los descartados son repeticiones
+        near.append(i > 0 and bool(uniq_pts) and pts not in uniq_pts)
+        prev_sum = cs
+    near = [a or b for a, b in zip(near, exact)]
+    if progress:
+        progress(1.0)
+    return FrameAnalysis(times=times, types=types, keyframes=keys, checksums=sums, exact_dup=exact,
+                         near_dup=near, nominal_fps=parse_rate(vs.get("r_frame_rate")),
+                         avg_fps=parse_rate(vs.get("avg_frame_rate")), duration=duration,
+                         cancelled=was_cancelled)
+
+
+# --------------------------------------------------------------------------- resumen legible
+
+def human_size(n: float | None) -> str:
+    if n is None:
+        return "—"
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.2f} {unit}"
+        n /= 1024
+    return str(n)
+
+
+def human_time(t: float | None, ms: bool = True) -> str:
+    if t is None or math.isnan(t):
+        return "—"
+    sign = "-" if t < 0 else ""
+    t = abs(t)
+    h = int(t // 3600)
+    m = int((t % 3600) // 60)
+    s = t % 60
+    return f"{sign}{h:02d}:{m:02d}:{s:06.3f}" if ms else f"{sign}{h:02d}:{m:02d}:{int(s):02d}"
+
+
+def summary(info: dict) -> list[tuple[str, str, str]]:
+    """Lista de (sección, campo, valor) con los datos principales del archivo."""
+    out: list[tuple[str, str, str]] = []
+    fmt = info.get("format", {})
+    sec = "Archivo"
+    out.append((sec, "Contenedor", f"{fmt.get('format_long_name', '—')} ({fmt.get('format_name', '—')})"))
+    out.append((sec, "Tamaño", f"{human_size(fnum(fmt.get('size')))} ({fmt.get('size', '—')} bytes)"))
+    out.append((sec, "Duración", human_time(fnum(fmt.get("duration")))))
+    br = fnum(fmt.get("bit_rate"))
+    out.append((sec, "Tasa de bits total", f"{br / 1000:.0f} kb/s" if br else "—"))
+    out.append((sec, "Inicio (start_time)", fmt.get("start_time", "—")))
+    out.append((sec, "Número de pistas", str(fmt.get("nb_streams", "—"))))
+    for k, v in sorted((fmt.get("tags") or {}).items()):
+        out.append((sec, f"Etiqueta: {k}", str(v)))
+    for s in info.get("streams", []):
+        ct = s.get("codec_type", "?")
+        name = {"video": "Vídeo", "audio": "Audio", "subtitle": "Subtítulos", "data": "Datos"}.get(ct, ct)
+        sec = f"Pista {s.get('index')} · {name}"
+        out.append((sec, "Códec", f"{s.get('codec_long_name', '—')} ({s.get('codec_name', '—')})"))
+        if s.get("profile"):
+            out.append((sec, "Perfil / nivel", f"{s.get('profile')} / {s.get('level', '—')}"))
+        if s.get("codec_tag_string"):
+            out.append((sec, "Etiqueta del códec (FourCC)", s["codec_tag_string"]))
+        if ct == "video":
+            out.append((sec, "Resolución", f"{s.get('width')} × {s.get('height')} px"))
+            if s.get("sample_aspect_ratio") or s.get("display_aspect_ratio"):
+                out.append((sec, "Relación de aspecto", f"píxel {s.get('sample_aspect_ratio', '—')}, "
+                                                          f"imagen {s.get('display_aspect_ratio', '—')}"))
+            out.append((sec, "Frecuencia nominal (r_frame_rate)",
+                        f"{s.get('r_frame_rate')} ≈ {parse_rate(s.get('r_frame_rate')) or 0:.3f} fps"))
+            out.append((sec, "Frecuencia media (avg_frame_rate)",
+                        f"{s.get('avg_frame_rate')} ≈ {parse_rate(s.get('avg_frame_rate')) or 0:.3f} fps"))
+            out.append((sec, "Base de tiempo", s.get("time_base", "—")))
+            if s.get("nb_frames"):
+                out.append((sec, "Fotogramas declarados", s["nb_frames"]))
+            out.append((sec, "Formato de píxel", s.get("pix_fmt", "—")))
+            if s.get("bits_per_raw_sample"):
+                out.append((sec, "Profundidad de color", f"{s['bits_per_raw_sample']} bits"))
+            out.append((sec, "Espacio de color", " / ".join(
+                str(s.get(k, "—")) for k in ("color_space", "color_primaries", "color_transfer", "color_range"))))
+            out.append((sec, "Barrido", s.get("field_order", "progresivo / desconocido")))
+            out.append((sec, "Fotogramas B", str(s.get("has_b_frames", "—"))))
+            for sd in s.get("side_data_list", []) or []:
+                if "rotation" in sd:
+                    out.append((sec, "Rotación", f"{sd['rotation']}°"))
+        elif ct == "audio":
+            out.append((sec, "Muestreo", f"{s.get('sample_rate', '—')} Hz"))
+            out.append((sec, "Canales", f"{s.get('channels', '—')} ({s.get('channel_layout', '—')})"))
+            out.append((sec, "Formato de muestra", s.get("sample_fmt", "—")))
+        sbr = fnum(s.get("bit_rate"))
+        if sbr:
+            out.append((sec, "Tasa de bits", f"{sbr / 1000:.0f} kb/s"))
+        if s.get("duration"):
+            out.append((sec, "Duración", human_time(fnum(s.get("duration")))))
+        if s.get("start_time"):
+            out.append((sec, "Inicio", s["start_time"]))
+        for k, v in sorted((s.get("tags") or {}).items()):
+            out.append((sec, f"Etiqueta: {k}", str(v)))
+    return out

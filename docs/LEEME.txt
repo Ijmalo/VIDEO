@@ -1,0 +1,32 @@
+VISOR PERICIAL 0.1 (prototipo)
+==============================
+
+Windows
+-------
+1. Descomprima el ZIP en cualquier carpeta (escritorio, memoria USB…). No hace falta instalar
+   nada ni tener permisos de administrador.
+2. Abra VisorPericial.exe. La primera vez Windows puede mostrar «Windows protegió su PC»:
+   pulse «Más información» y «Ejecutar de todas formas» (el programa todavía no está firmado).
+3. La configuración se guarda en la subcarpeta «config» junto al programa.
+
+macOS
+-----
+1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
+2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
+   Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Uso básico
+----------
+- Arrastre un vídeo o una foto a la ventana. El original se abre solo en lectura y se calcula su
+  huella SHA-256, que queda anotada en el registro del caso.
+- FICHA TÉCNICA: formato, códec, frecuencia declarada y real, constante o variable, fotogramas
+  repetidos, saltos, metadatos EXIF y huellas. Exportable a PDF y CSV.
+- ← / →: fotograma anterior / siguiente. Mayús: de 10 en 10. Espacio: reproducir.
+- Rueda del ratón: ampliar. Mayús + arrastrar: ampliar una zona. Doble clic: ver todo.
+- I / O: marcar entrada y salida de un tramo para recortarlo sin pérdida, recodificarlo o
+  exportarlo como imágenes.
+- Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
+  registro_custodia.jsonl.
+
+Componentes de terceros: libmpv (GPL/LGPL), FFmpeg (GPL), exiftool (Artistic/GPL),
+Qt / PySide6 (LGPL), Pillow, pillow-heif / libheif (LGPL).
