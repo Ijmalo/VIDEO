@@ -37,6 +37,7 @@ class MpvWidget(QOpenGLWidget):
     fileDropped = Signal(str)
     magnifierChanged = Signal(bool)
     _frameGrabbed = Signal(object)
+    seekSettled = Signal()  # mpv terminó un salto y ya muestra el fotograma
 
     def __init__(self, parent=None, hwdec: str = "auto-safe"):
         super().__init__(parent)
@@ -48,12 +49,13 @@ class MpvWidget(QOpenGLWidget):
         debug = bool(os.environ.get("VISOR_DEBUG"))
         self.player = mpv.MPV(
             log_handler=(lambda lvl, comp, msg: print(f"[mpv {lvl}] {comp}: {msg.rstrip()}")) if debug else None,
-            vo="libmpv", keep_open="always", idle="yes", hr_seek="yes", hr_seek_framedrop="no",
+            vo="libmpv", keep_open="always", idle="yes", hr_seek="yes", hr_seek_framedrop="yes",
             image_display_duration="inf", osc="no", input_default_bindings="no", input_vo_keyboard="no",
             hwdec=hwdec, video_sync="audio", audio_display="no", loglevel="v" if debug else "warn",
             demuxer_max_back_bytes="200MiB", cache="yes", sub_auto="no", ytdl="no",
             screenshot_format="png", keepaspect="yes", video_unscaled="no",
         )
+        self.player.register_event_callback(self._on_mpv_event)
         self._ctx = None
         self._zoom = 0.0  # log2
         self._pan = [0.0, 0.0]
@@ -74,6 +76,15 @@ class MpvWidget(QOpenGLWidget):
         self._mag_timer.timeout.connect(self._mag_tick)
 
     # ------------------------------------------------------------------ OpenGL
+    def _on_mpv_event(self, ev):
+        # Se llama desde el hilo de eventos de mpv: solo emitir (conexión en cola al hilo de la interfaz).
+        try:
+            restart = ev.event_id.value == mpv.MpvEventID.PLAYBACK_RESTART
+        except Exception:
+            return
+        if restart:
+            self.seekSettled.emit()
+
     @staticmethod
     def _clear_gl_errors():
         """Vacía errores GL pendientes que deja Qt, para que mpv no los confunda con los suyos."""

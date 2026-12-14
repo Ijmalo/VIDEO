@@ -16,6 +16,7 @@ M = 10  # margen lateral
 
 class Timeline(QWidget):
     seekRequested = Signal(float)
+    scrubRequested = Signal(float)  # posición mientras se arrastra (puede ser aproximada)
     rangeEdited = Signal(object, object)  # tiempos de entrada y salida (arrastrando las asas)
 
     def __init__(self, parent=None):
@@ -50,6 +51,8 @@ class Timeline(QWidget):
         self.update()
 
     def set_position(self, t: float):
+        if self._drag == "seek":
+            return  # mientras se arrastra, el cabezal sigue al ratón, no a mpv
         self.position = t or 0.0
         if self.view1 > self.view0 and not (self.view0 <= self.position <= self.view1) and self._drag is None:
             span = self.view1 - self.view0
@@ -244,14 +247,19 @@ class Timeline(QWidget):
         h = self._handle_at(e.position().x())
         self._drag = h or "seek"
         if self._drag == "seek":
-            self.seekRequested.emit(self._t(e.position().x()))
+            self.position = self._t(e.position().x())
+            self.seekRequested.emit(self.position)
+            self.update()
 
     def mouseMoveEvent(self, e):
         x = e.position().x()
         self._hover = self._t(x) if self.duration else None
         self.setCursor(Qt.SizeHorCursor if self._handle_at(x) or self._drag in ("in", "out") else Qt.ArrowCursor)
         if self._drag == "seek":
-            self.seekRequested.emit(self._t(x))
+            t = self._t(x)
+            if t != self.position:
+                self.position = t
+                self.scrubRequested.emit(t)
         elif self._drag == "in":
             self.in_t = min(self._t(x), self.out_t if self.out_t is not None else self.duration)
             self.seekRequested.emit(self.in_t)
@@ -263,7 +271,10 @@ class Timeline(QWidget):
     def mouseReleaseEvent(self, e):
         if self._drag in ("in", "out"):
             self.rangeEdited.emit(self.in_t, self.out_t)
+        was_seek = self._drag == "seek"
         self._drag = None
+        if was_seek:
+            self.seekRequested.emit(self.position)  # al soltar: fotograma exacto
         self.update()
 
     def leaveEvent(self, e):

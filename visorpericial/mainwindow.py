@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 import shutil
 import tempfile
 from datetime import datetime
@@ -173,7 +174,23 @@ class MainWindow(QMainWindow):
         v.addWidget(self.video_area, 1)
 
         self.timeline = Timeline()
+        self._seek_busy = False
+        self._seek_pending = None
+        self._want_t: float | None = None
+        self._step_target: float | None = None  # fotograma al que llega el frame-step en curso
+        self._steps_pending = 0
+        self._step_retry = 0
+        self._seek_guard = QTimer(self)
+        self._seek_guard.setSingleShot(True)
+        self._seek_guard.timeout.connect(self._seek_timeout)
+        self._step_poll = QTimer(self)
+        self._step_poll.setInterval(4)
+        self._step_poll.timeout.connect(self._step_check)
+        self.view.seekSettled.connect(self._seek_settled, Qt.QueuedConnection)
+        self._seek_t0 = 0.0
+        self._seek_cost = 0.0  # media de lo que tarda un salto exacto en este vídeo (s)
         self.timeline.seekRequested.connect(self.seek_abs)
+        self.timeline.scrubRequested.connect(self._scrub)
         self.timeline.rangeEdited.connect(self._range_dragged)
         v.addWidget(self.timeline)
 
@@ -511,7 +528,7 @@ class MainWindow(QMainWindow):
         self.histeq = QCheckBox("Ecualizar histograma (zonas oscuras)")
         self.histeq.toggled.connect(self._apply_filters)
         self.deint = QCheckBox("Desentrelazar")
-        self.deint.toggled.connect(lambda v: setattr(self.p, "deinterlace", "yes" if v else "no"))
+        self.deint.toggled.connect(self._set_deint)
         self.gray = QCheckBox("Escala de grises")
         self.gray.toggled.connect(self._apply_filters)
         self.histeq.setToolTip(explain("Ecualizar histograma"))
@@ -986,6 +1003,8 @@ class MainWindow(QMainWindow):
         self.scenes = []
         self.timeline.set_scenes([])
         self.events = []
+        self._seek_reset()
+        self._seek_cost = 0.0
         self.timeline.set_events([])
         self.timeline.set_wave([], 0.0)
         if self.wave_act.isChecked():
@@ -1155,7 +1174,7 @@ class MainWindow(QMainWindow):
             return None
 
     def current_frame(self) -> int:
-        t = self._time()
+        t = self._target_time()
         if t is None:
             return -1
         return self.state.index.frame_at(t)
@@ -1174,7 +1193,7 @@ class MainWindow(QMainWindow):
             self.play_btn.setIcon(theme.icon(want, "#ffffff"))
         if self.timeline.duration != dur:
             self.timeline.set_duration(dur)
-        t = self._time()
+        t = self._target_time()
         if t is None:
             return
         self.timeline.set_position(t)
@@ -1228,19 +1247,96 @@ class MainWindow(QMainWindow):
         if self.state.path:
             self.p.pause = not self.p.pause
 
-    def seek_abs(self, t: float):
+    # Saltos sin bloqueo: como mucho un salto en curso en mpv y, como mucho, otro esperando
+    # (el último pedido). Así arrastrar la línea de tiempo o mantener pulsada una flecha nunca
+    # acumula trabajo atrasado: la imagen siempre persigue la posición más reciente.
+    def _set_deint(self, on: bool):
+        self.p.deinterlace = "yes" if on else "no"
+        # Descartar fotogramas al buscar acelera los saltos exactos, pero el desentrelazado
+        # crea fotogramas nuevos y podría hacer que se salte el fotograma pedido.
+        self.p["hr-seek-framedrop"] = "no" if on else "yes"
+
+    def seek_abs(self, t: float, precise: bool = True):
+        if not self.state.path:
+            return
+        self._want_t = max(0.0, t)
+        self._seek_pending = (self._want_t, "absolute+exact" if precise else "absolute+keyframes")
+        if not self._seek_busy:
+            self._seek_flush()
+
+    def _seek_flush(self):
+        if self._seek_pending is None:
+            self._seek_busy = False
+            return
+        t, mode = self._seek_pending
+        self._seek_pending = None
+        self._seek_busy = True
+        self._seek_mode = mode
+        self._seek_t0 = time.perf_counter()
+        self._seek_guard.start(600)  # por si mpv no avisa (p. ej. salto al mismo punto)
         try:
-            self.p.seek(t, "absolute", "exact")
+            self.p.command_async("seek", t, mode)
         except Exception:
-            pass
+            self._seek_busy = False
+
+    def _seek_timeout(self):
+        if self._step_target is not None and self._seek_pending is None:
+            # El paso no llegó: reintentarlo una vez y, si tampoco, ir con un salto exacto.
+            if self._step_retry < 1 and self.p.pause:
+                self._frame_step(self._step_target, self._step_retry + 1)
+                return
+            want = self._want_t
+            self._seek_reset()
+            if want is not None:
+                self.seek_abs(want)
+            return
+        self._seek_settled()
+
+    def _seek_settled(self):
+        if self._seek_busy and self._step_target is None and getattr(self, "_seek_mode", "").endswith("exact"):
+            dt = time.perf_counter() - self._seek_t0
+            self._seek_cost = dt if not self._seek_cost else 0.7 * self._seek_cost + 0.3 * dt
+        self._seek_guard.stop()
+        self._step_poll.stop()
+        self._step_target = None
+        self._steps_pending = 0
+        self._seek_busy = False
+        if self._seek_pending is not None:
+            self._seek_flush()
+        else:
+            self._want_t = None
+
+    def _seek_reset(self):
+        self._seek_guard.stop()
+        self._step_poll.stop()
+        self._step_target = None
+        self._steps_pending = 0
+        self._seek_busy = False
+        self._seek_pending = None
+        self._want_t = None
+
+    def _scrub(self, t: float):
+        # Arrastrando la línea de tiempo: si los saltos exactos son lentos en este vídeo
+        # (fotogramas clave muy separados, 4K…), mostrar el fotograma clave más cercano para que
+        # la imagen siga al ratón sin retraso; al soltar se va al fotograma exacto.
+        self.seek_abs(t, precise=self._seek_cost < 0.12)
+
+    def _target_time(self) -> float | None:
+        """Posición pedida más reciente (aunque mpv aún no haya llegado) o la actual."""
+        return self._want_t if self._want_t is not None else self._time()
 
     def goto_frame(self, i: int):
         idx = self.state.index
         if not len(idx):
             return
         i = max(0, min(i, len(idx) - 1))
-        self.p.pause = True
+        self._pause_for_step()
         self.seek_abs(idx.times[i])
+
+    def _pause_for_step(self):
+        # Durante un frame-step mpv se despausa un instante: volver a pausar ahí cancelaría el paso.
+        if self._step_target is None and not self.p.pause:
+            self.p.pause = True
 
     def goto_key(self, direction: int):
         idx = self.state.index
@@ -1258,20 +1354,56 @@ class MainWindow(QMainWindow):
     def step(self, n: int):
         if not self.state.path or self.state.is_image:
             return
-        self.p.pause = True
+        self._pause_for_step()
         if not len(self.state.index):
             try:
-                self.p.command("frame-step" if n > 0 else "frame-back-step")
+                self.p.command_async("frame-step" if n > 0 else "frame-back-step")
             except Exception:
                 pass
             return
-        if n == 1:
-            try:
-                self.p.command("frame-step")
+        idx = self.state.index
+        i = self.current_frame()
+        if n == 1 and i + 1 < len(idx):
+            if not self._seek_busy and self._want_t is None:
+                # Lo más rápido: decodificar solo el siguiente fotograma.
+                self._want_t = idx.times[i + 1]
+                self._seek_busy = True
+                if self._frame_step(idx.times[i + 1]):
+                    return
+            elif self._step_target is not None and self._seek_pending is None:
+                # Ya se está avanzando de uno en uno (tecla mantenida): encadenar otro paso.
+                self._steps_pending += 1
+                self._want_t = idx.times[i + 1]
                 return
-            except Exception:
-                pass
-        self.goto_frame(self.current_frame() + n)
+        self.goto_frame(i + n)
+
+    def _frame_step(self, target: float, retry: int = 0) -> bool:
+        self._step_target = target
+        self._step_retry = retry
+        self._seek_guard.start(400)  # red de seguridad si el paso no llega
+        self._step_poll.start()
+        try:
+            self.p.command_async("frame-step")
+            return True
+        except Exception:
+            self._seek_reset()
+            return False
+
+    def _step_check(self):
+        if self._step_target is None:
+            self._step_poll.stop()
+            return
+        t = self._time()
+        if t is None or abs(t - self._step_target) >= 0.0005 or not self.p.pause:
+            return  # mpv aún no ha terminado el paso (lo marca volviendo a pausa)
+        idx = self.state.index
+        if self._steps_pending > 0 and self._seek_pending is None:
+            self._steps_pending -= 1
+            j = idx.frame_at(self._step_target) + 1
+            if j < len(idx):
+                self._frame_step(idx.times[j])
+                return
+        self._seek_settled()
 
     def _set_mute(self, on: bool):
         self.p.mute = on
@@ -1405,9 +1537,9 @@ class MainWindow(QMainWindow):
         elif k == Qt.Key_Left:
             self.goto_key(-1) if ctrl else self.step(-10 if big else -1)
         elif k == Qt.Key_Up:
-            self.seek_abs((self._time() or 0) + 1.0)
+            self.seek_abs((self._target_time() or 0) + 1.0)
         elif k == Qt.Key_Down:
-            self.seek_abs(max(0.0, (self._time() or 0) - 1.0))
+            self.seek_abs(max(0.0, (self._target_time() or 0) - 1.0))
         elif k == Qt.Key_Home:
             self.goto_frame(0)
         elif k == Qt.Key_End:
