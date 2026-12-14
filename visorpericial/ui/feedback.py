@@ -29,17 +29,20 @@ class Toast(QFrame):
         col = QVBoxLayout()
         col.setSpacing(2)
         t = QLabel(f"<b>{title}</b>")
+        t.setWordWrap(True)
         col.addWidget(t)
         if text:
             m = QLabel(text)
             m.setObjectName("muted")
             m.setWordWrap(True)
             col.addWidget(m)
-        lay.addLayout(col, 1)
         if folder:
+            # El botón va debajo del texto para que los nombres de archivo no queden cortados.
             b = QPushButton("Mostrar en carpeta")
             b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
-            lay.addWidget(b, 0, Qt.AlignVCenter)
+            col.addSpacing(4)
+            col.addWidget(b, 0, Qt.AlignLeft)
+        lay.addLayout(col, 1)
         x = QToolButton()
         x.setObjectName("small")
         x.setIcon(theme.icon("x", size=14))

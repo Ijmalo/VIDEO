@@ -16,7 +16,11 @@ from . import tools
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".webp", ".heic", ".heif",
               ".avif", ".dng", ".jfif", ".jp2"}
-PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif"}
+RAW_EXTS = {".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2",
+            ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".erf", ".mrw", ".kdc", ".dcr", ".mos", ".rwl"}
+IMAGE_EXTS |= RAW_EXTS
+# Formatos que mpv no abre: se decodifican con Pillow (HEIC/AVIF) o LibRaw (RAW) a un PNG temporal.
+PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif"} | RAW_EXTS
 RAW_STREAM_FORMATS = {"h264", "hevc", "mjpeg", "mpegvideo", "m4v", "rawvideo", "vvc", "cavsvideo", "dirac"}
 
 

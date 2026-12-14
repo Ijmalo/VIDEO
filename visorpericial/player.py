@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QOpenGLContext, QPainter, QPen
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QOpenGLContext, QPainter, QPen
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from .paths import setup_libmpv
@@ -35,6 +35,8 @@ class MpvWidget(QOpenGLWidget):
     zoomChanged = Signal(float)
     cursorVideoPos = Signal(object)  # (x, y) en píxeles del vídeo o None
     fileDropped = Signal(str)
+    magnifierChanged = Signal(bool)
+    _frameGrabbed = Signal(object)
 
     def __init__(self, parent=None, hwdec: str = "auto-safe"):
         super().__init__(parent)
@@ -59,6 +61,17 @@ class MpvWidget(QOpenGLWidget):
         self._drag_pan = None
         self._rubber: QRect | None = None
         self._updateRequested.connect(self._on_mpv_update, Qt.QueuedConnection)
+        # Lupa: copia del fotograma a resolución original (screenshot-raw) para ver píxeles reales.
+        self._mag_on = False
+        self._mag_px = 8          # píxeles de pantalla por píxel del vídeo
+        self._mag_img: QImage | None = None
+        self._mag_key = None
+        self._mag_pending = False
+        self._mag_pos: QPointF | None = None
+        self._frameGrabbed.connect(self._on_frame_grabbed, Qt.QueuedConnection)
+        self._mag_timer = QTimer(self)
+        self._mag_timer.setInterval(150)
+        self._mag_timer.timeout.connect(self._mag_tick)
 
     # ------------------------------------------------------------------ OpenGL
     @staticmethod
@@ -107,8 +120,134 @@ class MpvWidget(QOpenGLWidget):
             p.setBrush(QColor(255, 200, 0, 40))
             p.drawRect(self._rubber.normalized())
             p.end()
+        if self._mag_on and self._mag_pos is not None and self._mag_img is not None:
+            self._paint_magnifier()
+
+    # ------------------------------------------------------------------ lupa
+    def magnifier_on(self) -> bool:
+        return self._mag_on
+
+    def set_magnifier(self, on: bool):
+        if on == self._mag_on:
+            return
+        self._mag_on = on
+        if on:
+            self._mag_key = None
+            self._mag_timer.start()
+            self._mag_tick()
+        else:
+            self._mag_timer.stop()
+            self._mag_img = None
+        self.setCursor(Qt.CrossCursor if on else Qt.ArrowCursor)
+        self.magnifierChanged.emit(on)
+        self.update()
+
+    def set_magnifier_power(self, px: int):
+        self._mag_px = max(2, min(32, int(px)))
+        self.update()
+
+    def magnifier_power(self) -> int:
+        return self._mag_px
+
+    def refresh_magnifier(self):
+        self._mag_key = None
+
+    def _mag_tick(self):
+        if not self._mag_on or self._mag_pending:
+            return
+        try:
+            key = (self.player.time_pos, self.player.pause, self.player.path)
+            playing = not self.player.pause
+        except Exception:
+            return
+        if key == self._mag_key and not playing:
+            return
+        self._mag_key = key
+        self._mag_pending = True
+        try:
+            self.player.command_async("screenshot-raw", "video",
+                                      callback=lambda err, res: self._frameGrabbed.emit((err, res)))
+        except Exception:
+            self._mag_pending = False
+
+    def _on_frame_grabbed(self, payload):
+        self._mag_pending = False
+        err, res = payload
+        if err or not res or res.get("format") != "bgr0":
+            return
+        w, h, stride = int(res["w"]), int(res["h"]), int(res["stride"])
+        self._mag_img = QImage(res["data"], w, h, stride, QImage.Format_RGB32).copy()
+        self.update()
+
+    def grab_current_frame(self) -> QImage | None:
+        """Copia del fotograma visible a resolución original (con los filtros activos)."""
+        try:
+            res = self.player.command("screenshot-raw", "video")
+        except Exception:
+            return None
+        if not res or res.get("format") != "bgr0":
+            return None
+        return QImage(res["data"], int(res["w"]), int(res["h"]), int(res["stride"]), QImage.Format_RGB32).copy()
+
+    def _paint_magnifier(self):
+        img = self._mag_img
+        r = self._scaled_rect()
+        if not r:
+            return
+        x, y, sw, sh = r
+        pos = self._mag_pos
+        u, v = (pos.x() - x) / sw, (pos.y() - y) / sh
+        if not (0 <= u <= 1 and 0 <= v <= 1):
+            return
+        size = 240
+        n = max(3, size // self._mag_px)  # píxeles del vídeo que caben en la lupa
+        cx, cy = min(img.width() - 1, int(u * img.width())), min(img.height() - 1, int(v * img.height()))
+        src = QRect(cx - n // 2, cy - n // 2, n, n)
+        box = n * self._mag_px
+        # Se coloca arriba a la derecha del puntero, o al otro lado si no cabe.
+        bx = pos.x() + 24 if pos.x() + 24 + box < self.width() else pos.x() - 24 - box
+        by = pos.y() - 24 - box if pos.y() - 24 - box > 0 else pos.y() + 24
+        target = QRectF(bx, by, box, box)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform, False)
+        p.fillRect(target, QColor(0, 0, 0))
+        p.drawImage(target, img, QRectF(src))
+        cell = self._mag_px
+        mid = QRectF(bx + (n // 2) * cell, by + (n // 2) * cell, cell, cell)
+        if cell >= 6:
+            p.setPen(QPen(QColor(255, 255, 255, 50), 1))
+            for i in range(1, n):
+                p.drawLine(QPointF(bx + i * cell, by), QPointF(bx + i * cell, by + box))
+                p.drawLine(QPointF(bx, by + i * cell), QPointF(bx + box, by + i * cell))
+        p.setBrush(Qt.NoBrush)
+        # Bordes en negro y blanco para que se vean sobre cualquier color.
+        for color, wdt in ((QColor(0, 0, 0), 3), (QColor(255, 255, 255), 1)):
+            p.setPen(QPen(color, wdt))
+            p.drawRect(mid)
+            p.drawRect(target)
+        if 0 <= cx < img.width() and 0 <= cy < img.height():
+            c = img.pixelColor(cx, cy)
+            label = f" x {cx}  y {cy}   RGB {c.red()},{c.green()},{c.blue()}   ×{cell} "
+            f = QFont(self.font())
+            f.setPointSizeF(max(8.0, f.pointSizeF() - 1))
+            p.setFont(f)
+            fm = p.fontMetrics()
+            lr = QRectF(bx, by + box, max(box, fm.horizontalAdvance(label) + 4), fm.height() + 4)
+            if lr.bottom() > self.height():
+                lr.moveBottom(by)
+            p.fillRect(lr, QColor(0, 0, 0, 200))
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(lr, Qt.AlignVCenter | Qt.AlignLeft, label)
+        p.end()
+
+    def leaveEvent(self, e):
+        if self._mag_on:
+            self._mag_pos = None
+            self.update()
+        super().leaveEvent(e)
 
     def shutdown(self):
+        self._mag_timer.stop()
         try:
             self.makeCurrent()
             if self._ctx:
@@ -223,7 +362,12 @@ class MpvWidget(QOpenGLWidget):
     # ------------------------------------------------------------------ ratón
     def wheelEvent(self, e):
         steps = e.angleDelta().y() / 120.0
-        if steps:
+        if self._mag_on and e.modifiers() & Qt.AltModifier:
+            # Con Alt, Qt puede entregar la rueda como horizontal.
+            d = e.angleDelta().y() or e.angleDelta().x()
+            if d:
+                self.set_magnifier_power(self._mag_px * (2 if d > 0 else 0.5))
+        elif steps:
             self.set_zoom(self._zoom + 0.25 * steps, e.position())
         e.accept()
 
@@ -238,6 +382,9 @@ class MpvWidget(QOpenGLWidget):
 
     def mouseMoveEvent(self, e):
         self.cursorVideoPos.emit(self.widget_to_video(e.position()))
+        if self._mag_on:
+            self._mag_pos = e.position()
+            self.update()
         if self._drag_start is not None:
             if self._rubber is not None:
                 self._rubber = QRect(self._drag_start, e.position().toPoint())

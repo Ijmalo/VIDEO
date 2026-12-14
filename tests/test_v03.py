@@ -61,10 +61,12 @@ def test_subtitles(tmp_path):
 
 
 def test_annotate(media_dir, tmp_path):
-    from PySide6.QtGui import QGuiApplication, QImage
+    from PySide6.QtGui import QImage
+    from PySide6.QtWidgets import QApplication
     import os
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841
+    _app = QApplication.instance() or QApplication([])
+    assert _app is not None
     p = str(media_dir / "cfr.mp4")
     png = tmp_path / "f.png"
     ops.export_frame(p, png, 0.0, 0.04)

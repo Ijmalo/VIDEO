@@ -237,10 +237,42 @@ def _register_heif():
         return False
 
 
+def raw_available() -> bool:
+    import importlib.util
+    return importlib.util.find_spec("rawpy") is not None
+
+
 def open_image(path: str):
+    """Abre una foto con Pillow. Los RAW de cámara (CR2, NEF, ARW, DNG…) se revelan con LibRaw
+    usando el balance de blancos de la cámara, sin ajustes automáticos de brillo."""
     from PIL import Image
+    from .media import RAW_EXTS
+    if Path(path).suffix.lower() in RAW_EXTS:
+        try:
+            import rawpy
+        except Exception as e:
+            raise RuntimeError("Falta el módulo rawpy para abrir fotos RAW") from e
+        with rawpy.imread(path) as raw:
+            rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8)
+        img = Image.fromarray(rgb)
+        img.format = "RAW"
+        return img
     _register_heif()
     return Image.open(path)
+
+
+def copy_metadata(src: str, dst: str) -> bool:
+    """Copia todos los metadatos (EXIF, GPS, XMP, fabricante) de src a dst con exiftool."""
+    from .tools import find_exiftool, run
+    cmd = find_exiftool()
+    if not cmd:
+        return False
+    try:
+        run(cmd + ["-charset", "filename=utf8", "-TagsFromFile", src, "-all:all", "-unsafe",
+                   "-overwrite_original", dst], timeout=120)
+        return True
+    except Exception:
+        return False
 
 
 def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True) -> Result:
@@ -269,7 +301,17 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
         img.save(out, "TIFF", **kw)
     else:
         img.save(out, **kw)
-    return Result([str(out)], ["Pillow", "convert", src, str(out), f"quality={quality}", f"exif={keep_exif}"])
+    cmd = ["Pillow", "convert", src, str(out), f"quality={quality}", f"exif={keep_exif}"]
+    notes = []
+    from .media import RAW_EXTS
+    if Path(src).suffix.lower() in RAW_EXTS:
+        cmd[0] = "LibRaw(rawpy) + Pillow"
+        if keep_exif:
+            if copy_metadata(src, str(out)):
+                cmd.append("exiftool -TagsFromFile")
+            else:
+                notes.append("Sin exiftool no se pudieron copiar los metadatos del RAW.")
+    return Result([str(out)], cmd, "\n".join(notes))
 
 
 def image_to_temp_png(src: str, tmp_dir: Path) -> Path:

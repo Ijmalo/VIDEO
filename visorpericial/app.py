@@ -38,6 +38,12 @@ def selftest(dest: str | None) -> int:
     except Exception as e:  # noqa: BLE001
         res["pillow_heif_error"] = str(e)
         ok = False
+    try:
+        import rawpy
+        res["rawpy"] = f"{rawpy.__version__} (LibRaw {'.'.join(map(str, rawpy.libraw_version))})"
+    except Exception as e:  # noqa: BLE001
+        res["rawpy_error"] = str(e)
+        ok = False
     res["exiftool"] = find_exiftool() and tools.exiftool_version()
     from pathlib import Path
     icons = Path(__file__).resolve().parent / "icons"

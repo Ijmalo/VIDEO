@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.3 (prototipo)
+VISOR PERICIAL 0.4 (prototipo)
 ==============================
 
 Windows
@@ -38,6 +38,14 @@ Uso básico
 - EXPORTAR: fotogramas (con copia anotada con los datos), audio y subtítulos.
 - VER: comparar con otro vídeo (lado a lado, diferencia o superpuesto) y detectar cambios de
   escena (Re Pág / Av Pág para saltar entre ellos).
+- LUPA (tecla Z o panel Imagen): muestra los píxeles reales del fotograma bajo el puntero, con su
+  posición y su color. Alt + rueda cambia el aumento.
+- NIVELES Y CURVA (panel Imagen): punto negro, punto blanco y curvas para aclarar sombras o dar
+  contraste. Como el resto de ajustes, solo cambian lo que se ve en pantalla.
+- ANOTAR (Exportar > Anotar fotograma o foto, Ctrl+Mayús+E): flechas, rectángulos, elipses, texto
+  y medidas en píxeles sobre el fotograma. Se guarda el fotograma limpio y una copia anotada.
+- FOTOS RAW de cámara (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2…): se abren y se convierten a
+  JPG/PNG/TIFF conservando los metadatos.
 - Todo lo que se exporta va a la carpeta del caso (menú Caso), con el registro de custodia
   registro_custodia.jsonl.
 

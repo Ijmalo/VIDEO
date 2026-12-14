@@ -31,8 +31,29 @@ from .ui.feedback import TaskBar, toast
 
 VIDEO_FILTER = ("Vídeos e imágenes (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.asf *.flv *.webm "
                 "*.3gp *.m4v *.dav *.264 *.h264 *.265 *.h265 *.hevc *.mjpeg *.mjpg *.vob *.mxf *.ogv *.dv *.rm "
-                "*.rmvb *.y4m *.jpg *.jpeg *.png *.tif *.tiff *.bmp *.gif *.webp *.heic *.heif *.avif);;"
+                "*.rmvb *.y4m *.jpg *.jpeg *.png *.tif *.tiff *.bmp *.gif *.webp *.heic *.heif *.avif "
+                + " ".join("*" + e for e in sorted(media.RAW_EXTS)) + ");;"
                 "Todos los archivos (*)")
+
+CURVES = [("Ninguna", ""),
+          ("Aclarar sombras", "curves=all='0/0 0.12/0.28 0.35/0.55 1/1'"),
+          ("Oscurecer luces", "curves=all='0/0 0.65/0.45 0.88/0.72 1/1'"),
+          ("Más contraste (S)", "curves=all='0/0 0.25/0.15 0.75/0.85 1/1'"),
+          ("Menos contraste", "curves=all='0/0.08 0.5/0.5 1/0.92'"),
+          ("Negativo", "negate")]
+
+
+def levels_filter(black: int, white: int) -> str | None:
+    """Niveles de entrada (0-100): todo lo que quede por debajo del negro pasa a negro y lo que
+    quede por encima del blanco pasa a blanco; el resto se estira."""
+    if black <= 0 and white >= 100:
+        return None
+    b, w = black / 100.0, white / 100.0
+    if w - b < 0.05:
+        w = min(1.0, b + 0.05)
+    return (f"colorlevels=rimin={b:.3f}:gimin={b:.3f}:bimin={b:.3f}"
+            f":rimax={w:.3f}:gimax={w:.3f}:bimax={w:.3f}")
+
 
 SPEEDS = [0.05, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
 MAX_RECENT = 10
@@ -49,6 +70,7 @@ SHORTCUTS = [
                ("Rueda", "Ampliar hacia el puntero"), ("Arrastrar", "Mover la imagen ampliada"),
                ("Mayús + arrastrar", "Ampliar una zona"), ("Doble clic", "Ver la imagen completa"),
                ("+ / − / 0", "Ampliar / reducir / ver todo"),
+               ("Z", "Lupa de píxeles reales"), ("Alt + rueda", "Aumento de la lupa"),
                (f"{MOD} + rueda en la línea de tiempo", "Ampliar la línea de tiempo")]),
     ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), ("A / B", "Marcar puntos de medición"),
                          (f"{MOD}+O", "Abrir"),
@@ -353,6 +375,8 @@ class MainWindow(QMainWindow):
         self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
         self.a_frame.setShortcut("Ctrl+E")
         self.a_seq = m_exp.addAction(theme.icon("images"), "Tramo como imágenes…", self.export_sequence)
+        self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Anotar fotograma o foto…", self.annotate)
+        self.a_annot.setShortcut("Ctrl+Shift+E")
         m_exp.addSeparator()
         m_exp.addAction(theme.icon("volume-2"), "Extraer audio…", self.extract_audio)
         m_exp.addAction(theme.icon("list-video"), "Extraer subtítulos", self.extract_subs)
@@ -428,7 +452,7 @@ class MainWindow(QMainWindow):
         lay.setSpacing(8)
         return w, lay
 
-    def _adj_row(self, lay: QVBoxLayout, label: str, lo: int, hi: int, on_change) -> QSlider:
+    def _adj_row(self, lay: QVBoxLayout, label: str, lo: int, hi: int, on_change, default: int = 0) -> QSlider:
         row = QHBoxLayout()
         row.setSpacing(8)
         lab = QLabel(label)
@@ -443,8 +467,11 @@ class MainWindow(QMainWindow):
         sp.setAlignment(Qt.AlignRight)
         s.valueChanged.connect(sp.setValue)
         sp.valueChanged.connect(s.setValue)
+        s.setValue(default)
+        sp.setValue(default)
         s.valueChanged.connect(on_change)
-        r = _tb(icon="undo-2", tip="Restablecer", slot=lambda: s.setValue(0), name="small")
+        s.setProperty("default", default)
+        r = _tb(icon="undo-2", tip="Restablecer", slot=lambda: s.setValue(default), name="small")
         r.setIconSize(QSize(14, 14))
         for wdg in (lab, s, sp, r):
             row.addWidget(wdg)
@@ -459,6 +486,21 @@ class MainWindow(QMainWindow):
                             ("saturation", "Saturación")):
             self.sliders[prop] = self._adj_row(lay, label, -100, 100, lambda v, p=prop: setattr(self.p, p, v))
         self.sharpen = self._adj_row(lay, "Nitidez", 0, 20, self._apply_filters)
+        lay.addSpacing(4)
+        lay.addWidget(_section("Niveles y curva"))
+        self.lv_black = self._adj_row(lay, "Negro", 0, 60, self._apply_filters, 0)
+        self.lv_white = self._adj_row(lay, "Blanco", 40, 100, self._apply_filters, 100)
+        crow = QHBoxLayout()
+        clab = QLabel("Curva")
+        clab.setFixedWidth(88)
+        crow.addWidget(clab)
+        self.curve = QComboBox()
+        for label, spec in CURVES:
+            self.curve.addItem(label, spec)
+        self.curve.setFocusPolicy(Qt.NoFocus)
+        self.curve.currentIndexChanged.connect(self._apply_filters)
+        crow.addWidget(self.curve, 1)
+        lay.addLayout(crow)
         lay.addSpacing(4)
         self.histeq = QCheckBox("Ecualizar histograma (zonas oscuras)")
         self.histeq.toggled.connect(self._apply_filters)
@@ -496,6 +538,21 @@ class MainWindow(QMainWindow):
         zr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=self.view.zoom_in))
         zr.addWidget(_tb(icon="scan", tip="Ver la imagen completa (0)", slot=self.view.reset_view))
         lay.addLayout(zr)
+        mr = QHBoxLayout()
+        self.mag_btn = _tb("Lupa", icon="search", tip="Lupa: muestra los píxeles reales del fotograma bajo el "
+                                                      "puntero, con su posición y color (Z)", checkable=True)
+        self.mag_btn.toggled.connect(self.view.set_magnifier)
+        self.view.magnifierChanged.connect(self._mag_changed)
+        mr.addWidget(self.mag_btn, 1)
+        self.mag_power = QComboBox()
+        for k in (2, 4, 8, 16, 32):
+            self.mag_power.addItem(f"×{k}", k)
+        self.mag_power.setCurrentIndex(2)
+        self.mag_power.setToolTip("Aumento de la lupa (Alt + rueda)")
+        self.mag_power.setFocusPolicy(Qt.NoFocus)
+        self.mag_power.currentIndexChanged.connect(lambda _: self.view.set_magnifier_power(self.mag_power.currentData()))
+        mr.addWidget(self.mag_power)
+        lay.addLayout(mr)
         tip = QLabel("Rueda: ampliar hacia el puntero · Arrastrar: mover · Mayús + arrastrar: ampliar una zona · "
                      "Doble clic: ver todo")
         tip.setObjectName("muted")
@@ -703,6 +760,10 @@ class MainWindow(QMainWindow):
         v.addAction("Reducir", self.view.zoom_out, "-")
         v.addAction("Ver la imagen completa", self.view.reset_view, "0")
         v.addAction("Línea de tiempo completa", self.timeline.reset_zoom)
+        self.mag_act = QAction("Lupa de píxeles reales", self, checkable=True)
+        self.mag_act.setShortcut("Z")
+        self.mag_act.toggled.connect(self.view.set_magnifier)
+        v.addAction(self.mag_act)
         v.addSeparator()
         v.addAction("Comparar con otro vídeo…", self.compare_with)
         v.addAction("Terminar comparación", self.end_compare)
@@ -1062,6 +1123,11 @@ class MainWindow(QMainWindow):
             self.time_chip.setText("Imagen fija")
             for wdg in (self.delta_chip, self.type_chip, self.dup_chip):
                 wdg.hide()
+            if self.frame_spin.value() != 0 or self.total_lbl.text() != "/ 0":
+                self.frame_spin.blockSignals(True)
+                self.frame_spin.setValue(0)
+                self.frame_spin.blockSignals(False)
+                self.total_lbl.setText("/ 0")
             self.hud.setText(Path(self.state.path).name)
             self.hud.adjustSize()
             return
@@ -1305,15 +1371,25 @@ class MainWindow(QMainWindow):
             filters.append(f"lavfi=[unsharp=5:5:{self.sharpen.value() / 10.0:.2f}:5:5:0]")
         if self.gray.isChecked():
             filters.append("lavfi=[hue=s=0]")
+        lv = levels_filter(self.lv_black.value(), self.lv_white.value())
+        if lv:
+            filters.append(f"lavfi=[{lv}]")
+        spec = self.curve.currentData()
+        if spec:
+            filters.append(f"lavfi=[{spec}]")
         try:
             self.p.vf = ",".join(filters)
         except Exception as e:  # noqa: BLE001
             self.statusBar().showMessage(f"Filtro no disponible: {e}", 5000)
+        self.view.refresh_magnifier()
 
     def reset_adjust(self):
         for s in self.sliders.values():
             s.setValue(0)
         self.sharpen.setValue(0)
+        self.lv_black.setValue(0)
+        self.lv_white.setValue(100)
+        self.curve.setCurrentIndex(0)
         self.histeq.setChecked(False)
         self.gray.setChecked(False)
         self.deint.setChecked(False)
@@ -1359,6 +1435,63 @@ class MainWindow(QMainWindow):
         self._info_dlg.refresh()
         self._info_dlg.show()
         self._info_dlg.raise_()
+
+    def _mag_changed(self, on: bool):
+        for w in (self.mag_btn, self.mag_act):
+            if w.isChecked() != on:
+                w.blockSignals(True)
+                w.setChecked(on)
+                w.blockSignals(False)
+        if on:
+            self.statusBar().showMessage("Lupa activa: mueva el puntero sobre la imagen · Alt + rueda cambia el "
+                                         "aumento · Z para quitarla", 6000)
+
+    def annotate(self):
+        """Exporta el fotograma actual sin ajustes (o usa la foto) y abre el editor de anotaciones."""
+        if not self.state.path:
+            return
+        from .dialogs.annotate_dialog import AnnotateDialog
+        src, sha = self.state.path, self.state.sha256
+        stem = Path(src).stem
+        out_dir = self.case.sub("anotaciones")
+
+        def open_editor(base_png: str, label: str, details: dict, extra_outputs: list[str], command):
+            dlg = AnnotateDialog(base_png, f"Anotar — {label}", self)
+            if not dlg.exec():
+                for f in extra_outputs:  # el fotograma preparado no se usa
+                    Path(f).unlink(missing_ok=True)
+                return
+            out = ops.unique_path(out_dir / (Path(base_png).stem.replace("_original", "") + "_anotado.png"))
+            try:
+                dlg.save(out)
+            except Exception as e:  # noqa: BLE001
+                QMessageBox.warning(self, "Anotar", str(e))
+                return
+            details = dict(details, anotaciones=dlg.annotation_count(), medidas_px=dlg.measurements())
+            res = ops.Result(extra_outputs + [str(out)], command)
+            finish(self, self.case, self.state, "Fotograma anotado" if "fotograma" in details else "Foto anotada",
+                   res, details)
+
+        if self.state.is_image:
+            view = self.state.view_path or src
+            open_editor(view, Path(src).name, {"origen": src}, [], ["Visor Pericial", "anotar", src])
+            return
+        if not self._need_video():
+            return
+        idx = self.state.index
+        i = self.current_frame()
+        t = idx.times[i]
+        base = ops.unique_path(out_dir / f"{stem}_f{i:06d}_original.png")
+        vs = media.main_video_stream(self.state.info or {}) or {}
+
+        def done(res):
+            open_editor(str(base), f"fotograma {i} · {human_time(t)}", {"fotograma": i, "tiempo": t, "origen_sha256": sha},
+                        res.outputs, res.command)
+
+        run_with_progress(self, f"Preparando fotograma {i}",
+                          lambda progress=None, cancelled=None: ops.export_frame(src, base, t, idx.duration_of(i),
+                                                                                 vs.get("index")),
+                          on_done=done)
 
     def export_frame(self):
         if not self.state.path:

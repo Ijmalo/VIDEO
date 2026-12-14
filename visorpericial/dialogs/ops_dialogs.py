@@ -286,8 +286,8 @@ class PhotoDialog(QDialog):
 
     def add_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Fotografías", "",
-                                                "Imágenes (*.heic *.heif *.avif *.jpg *.jpeg *.png *.tif *.tiff "
-                                                "*.webp *.bmp);;Todos (*)")
+                                                "Imágenes (" + " ".join("*" + e for e in sorted(media.IMAGE_EXTS))
+                                                + ");;Todos (*)")
         for f in files:
             self.list.addItem(f)
 
