@@ -4,7 +4,10 @@ from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QNativeGestureEvent, QPointingDevice, QWheelEvent
 from PySide6.QtWidgets import QApplication
 
-player = pytest.importorskip("visorpericial.player")
+try:
+    from visorpericial import player
+except (ImportError, OSError):  # sin libmpv (p. ej. el servidor de pruebas)
+    pytest.skip("libmpv no disponible", allow_module_level=True)
 
 
 @pytest.fixture(scope="module")
