@@ -517,12 +517,15 @@ def images_to_video(files: list[str], out: Path, fps: float, preset: str, progre
 IMAGE_FORMATS = {"PNG (sin pérdida)": ".png", "TIFF (sin pérdida)": ".tiff", "JPG (calidad máxima)": ".jpg"}
 
 
-def export_frame(src: str, out: Path, t: float, frame_dur: float, stream_index: int | None = None) -> Result:
-    """Extrae el fotograma con tiempo de presentación t (relativo al inicio), sin filtros de vista."""
+def export_frame(src: str, out: Path, t: float, frame_dur: float, stream_index: int | None = None,
+                 filters: list[str] | None = None) -> Result:
+    """Extrae el fotograma con tiempo de presentación t (relativo al inicio). Sin `filters` es el
+    fotograma original; con ellos, una copia derivada con esos ajustes de imagen aplicados."""
     ss = max(0.0, t - frame_dur * 0.25)
     vmap = ["-map", f"0:{stream_index}"] if stream_index is not None else ["-map", "0:V:0"]
     q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
-    args = ["-ss", fmt_t(ss), "-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + q + [
+    vf = ["-vf", ",".join(filters)] if filters else []
+    args = ["-ss", fmt_t(ss), "-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + vf + q + [
         "-update", "1", str(out)]
     cmd = run_ffmpeg(args)
     return Result([str(out)], cmd)

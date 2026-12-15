@@ -131,7 +131,12 @@ class InfoDialog(QDialog):
         wl = QVBoxLayout(w)
         self.t_analysis = _table(["Medida", "Valor"])
         wl.addWidget(self.t_analysis, 2)
-        wl.addWidget(QLabel("Tabla de fotogramas (orden de presentación):"))
+        wl.addWidget(QLabel("Intervalo entre fotogramas (clic para ir a ese fotograma en el visor):"))
+        from ..ui.interval_plot import IntervalPlot
+        self.plot = IntervalPlot()
+        self.plot.frameRequested.connect(self._goto_frame)
+        wl.addWidget(self.plot, 1)
+        wl.addWidget(QLabel("Tabla de fotogramas (orden de presentación) · doble clic para ir a ese fotograma:"))
         self.frames_model = _FramesModel()
         self.t_frames = QTableView()
         self.t_frames.setModel(self.frames_model)
@@ -141,6 +146,8 @@ class InfoDialog(QDialog):
         self.t_frames.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.t_frames.horizontalHeader().setStretchLastSection(True)
         self.t_frames.verticalHeader().setDefaultSectionSize(22)
+        self.t_frames.setEditTriggers(QTableView.NoEditTriggers)
+        self.t_frames.doubleClicked.connect(lambda ix: self._goto_frame(ix.row()))
         wl.addWidget(self.t_frames, 3)
         self.tabs.addTab(w, "Fotogramas (CFR/VFR, duplicados)")
         # Metadatos
@@ -441,14 +448,28 @@ class InfoDialog(QDialog):
             rows.append(("Fotogramas tras un salto", ", ".join(str(i + 1) for i in st["gap_frames"][:50])))
         return rows
 
+    def _goto_frame(self, i: int):
+        """Lleva el visor al fotograma i del análisis (por su tiempo, así coincide siempre)."""
+        a, win = self.state.analysis, self.parent()
+        if not a or win is None or not hasattr(win, "goto_frame") or not (0 <= i < len(a.times)):
+            return
+        idx = self.state.index
+        f = idx.frame_at(a.times[i] + 1e-6) if len(idx) and hasattr(idx, "frame_at") else i
+        win.goto_frame(f)
+        self.t_frames.selectRow(i)
+        self.t_frames.scrollTo(self.frames_model.index(i, 0))
+        win.raise_()
+        win.activateWindow()
+
     def frame_rows(self) -> list[tuple]:
         a = self.state.analysis
         if not a:
             return []
+        keys = set(a.keyframes)  # búsqueda instantánea (con una lista era lentísimo en vídeos largos)
         rows = []
         for i, t in enumerate(a.times):
             d = a.times[i] - a.times[i - 1] if i else None
-            rows.append((i, f"{t:.6f}", "" if d is None else f"{d:.6f}", a.types[i], "sí" if i in a.keyframes else "",
+            rows.append((i, f"{t:.6f}", "" if d is None else f"{d:.6f}", a.types[i], "sí" if i in keys else "",
                          "sí" if a.exact_dup[i] else "", "sí" if a.near_dup[i] else "", a.checksums[i]))
         return rows
 
@@ -515,6 +536,8 @@ class InfoDialog(QDialog):
             self._frames_key = key
             self.frames_model.set_rows(self.frame_rows())
             self.t_frames.resizeColumnsToContents()
+            a = s.analysis
+            self.plot.set_data(a.times if a else [], a.near_dup if a else None)
         self._meta = self.meta_rows()
         self._filter_meta(self.filter.text())
         self.raw.setPlainText(json.dumps(s.info or {}, indent=2, ensure_ascii=False))

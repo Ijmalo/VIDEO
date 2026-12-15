@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.4 (prototipo)
+VISOR PERICIAL 0.8.5 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,17 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.8.5
+---------------------
+- FOTOGRAMA «MEJORADO»: al exportar un fotograma con ajustes de imagen activos (brillo, niveles,
+  curva…), además del original intacto se puede guardar una copia «_mejorado» con esos ajustes.
+  Su ficha .txt y el registro de custodia la marcan como COPIA DERIVADA y anotan los ajustes y
+  los filtros exactos, para poder reproducirla.
+- GRÁFICO DE INTERVALOS en la ficha técnica (pestaña Fotogramas): tiempo entre cada fotograma y
+  el siguiente. Línea plana = cámara estable; barras naranjas = saltos o fotogramas perdidos;
+  zonas rojas = congelado. Un clic en el gráfico, o doble clic en una fila de la tabla, lleva el
+  visor a ese fotograma.
 
 Novedades de la 0.8.4 (correcciones de la auditoría externa)
 ------------------------------------------------------------

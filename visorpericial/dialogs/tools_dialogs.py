@@ -311,7 +311,7 @@ class BatchRemuxDialog(_Base):
 
 
 class ExportFrameDialog(QDialog):
-    def __init__(self, frame: int, parent=None):
+    def __init__(self, frame: int, parent=None, adjusted: bool = False):
         super().__init__(parent)
         self.setWindowTitle(f"Exportar fotograma {frame}")
         lay = QVBoxLayout(self)
@@ -324,7 +324,14 @@ class ExportFrameDialog(QDialog):
                                   "(nº de fotograma, tiempo, archivo de origen y huella)")
         self.annotate.setChecked(True)
         lay.addWidget(self.annotate)
-        note = QLabel("La imagen principal es el fotograma original, sin ajustes de imagen.")
+        self.enhanced = QCheckBox("Crear también una copia «mejorada» con los ajustes de imagen actuales\n"
+                                  "(derivado: los ajustes exactos quedan anotados en su ficha y en el registro)")
+        self.enhanced.setChecked(adjusted)
+        self.enhanced.setEnabled(adjusted)
+        if not adjusted:
+            self.enhanced.setToolTip("No hay ajustes de imagen activos (brillo, niveles, curva…)")
+        lay.addWidget(self.enhanced)
+        note = QLabel("La imagen principal es siempre el fotograma original, sin ajustes de imagen.")
         note.setObjectName("muted")
         lay.addWidget(note)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)

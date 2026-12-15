@@ -2444,10 +2444,13 @@ class MainWindow(QMainWindow):
             return
         if not self._need_video():
             return
-        dlg = ExportFrameDialog(self.current_frame(), self)
+        chain = self.view_filter_chain()
+        dlg = ExportFrameDialog(self.current_frame(), self, adjusted=bool(chain))
         if not dlg.exec():
             return
         fmt, annotate = dlg.fmt.currentText(), dlg.annotate.isChecked()
+        chain = chain if dlg.enhanced.isChecked() else []
+        adj_desc = self._adjust_description() if chain else ""
         ext = ops.IMAGE_FORMATS[fmt]
         idx = self.state.index
         i = self.current_frame()
@@ -2476,12 +2479,39 @@ class MainWindow(QMainWindow):
                     f"Origen: {Path(src).name}",
                     f"SHA-256: {sha}"])
                 res.outputs.append(str(ann))
-            finish(self, self.case, snap, "Exportación de fotograma", res, {"fotograma": i, "tiempo": t})
+            details = {"fotograma": i, "tiempo": t}
+            enh = getattr(res, "enhanced", None)
+            if enh:
+                side2 = Path(enh + ".txt")
+                side2.write_text(
+                    f"COPIA DERIVADA (MEJORADA) - no es el fotograma original\n"
+                    f"Original: {out.name}\nOrigen: {src}\nSHA-256 origen: {sha}\nFotograma: {i}\n"
+                    f"Tiempo: {human_time(t)} ({t:.6f} s)\nImagen: {Path(enh).name}\n"
+                    f"SHA-256 imagen: {sha256(enh)}\n"
+                    f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
+                    f"Ajustes de imagen: {adj_desc}\nFiltros FFmpeg: {','.join(chain)}\n", encoding="utf-8")
+                res.outputs.append(str(side2))
+                details.update(copia_mejorada=enh, ajustes=adj_desc, filtros=chain)
+                if annotate:
+                    ann2 = ops.unique_path(Path(enh).with_name(Path(enh).stem + "_con_datos.png"))
+                    ops.annotate_image(enh, ann2, [
+                        f"COPIA MEJORADA (derivado)  ·  Fotograma {i}  ·  {human_time(t)}",
+                        f"Ajustes: {adj_desc}",
+                        f"Origen: {Path(src).name}  ·  SHA-256: {sha}"])
+                    res.outputs.append(str(ann2))
+            finish(self, self.case, snap, "Exportación de fotograma", res, details)
 
-        run_with_progress(self, f"Exportando fotograma {i}",
-                          lambda progress=None, cancelled=None: ops.export_frame(src, out, t, idx.duration_of(i),
-                                                                                 vs.get("index")),
-                          on_done=done)
+        def job(progress=None, cancelled=None):
+            res = ops.export_frame(src, out, t, idx.duration_of(i), vs.get("index"))
+            if chain:
+                enh = ops.unique_path(out.with_name(out.stem + "_mejorado" + out.suffix))
+                r2 = ops.export_frame(src, enh, t, idx.duration_of(i), vs.get("index"), chain)
+                res.outputs.append(str(enh))
+                res.command = list(res.command) + [";"] + list(r2.command)
+                res.enhanced = str(enh)
+            return res
+
+        run_with_progress(self, f"Exportando fotograma {i}", job, on_done=done)
 
     def export_photo_view(self, zone: bool = False):
         """Exporta la foto con los ajustes, el giro y (opcional) solo la zona ampliada."""
@@ -2628,6 +2658,22 @@ class MainWindow(QMainWindow):
         from .dialogs.process_dialog import ProcessDialog
         ProcessDialog(self.state, self.case, rng, self.view_filter_chain(), self.view.visible_video_rect(),
                       self.tmp, self).exec()
+
+    def _adjust_description(self) -> str:
+        """Los ajustes de imagen activos, en palabras (para fichas y registro)."""
+        names = {"brightness": "brillo", "contrast": "contraste", "gamma": "gamma", "saturation": "saturación"}
+        parts = [f"{names[k]} {sl.value():+d}" for k, sl in self.sliders.items() if sl.value()]
+        if self.sharpen.value():
+            parts.append(f"nitidez {self.sharpen.value()}")
+        if self.lv_black.value() > 0 or self.lv_white.value() < 100:
+            parts.append(f"niveles {self.lv_black.value()}-{self.lv_white.value()}")
+        if self.curve.currentData():
+            parts.append(f"curva «{self.curve.currentText()}»")
+        if self.histeq.isChecked():
+            parts.append("ecualizar histograma")
+        if self.gray.isChecked():
+            parts.append("escala de grises")
+        return ", ".join(parts) or "ninguno"
 
     def view_filter_chain(self) -> list[str]:
         """Ajustes de imagen del visor traducidos a filtros de FFmpeg, en el mismo orden."""

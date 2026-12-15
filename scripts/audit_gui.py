@@ -177,8 +177,16 @@ def run(W):
         if not any(r[0] == "Ubicación (GPS)" and "40.4167" in str(r[2]) for r in rows): problem("GPS no en ficha vídeo")
         cont = [r[2] for r in rows if r[1] == "Contenedor"][0]
         if "MP4" not in cont: problem(f"contenedor mal: {cont}")
-        d.export_pdf(); d.export_csv(); d.export_frames_csv(); d.close()
+        d.export_pdf(); d.export_csv(); d.export_frames_csv()
+        if len(d.plot.deltas) != len(W.state.analysis.times): problem("gráfico de intervalos sin datos")
+        d._goto_frame(42)
+        CUST["goto"] = d
     S("ficha técnica vídeo + PDF/CSV", info)
+    def info2():
+        d = CUST.pop("goto", None)
+        if W.current_frame() != 42: problem(f"doble clic en la tabla no lleva al fotograma 42 ({W.current_frame()})")
+        if d: d.close()
+    S("ficha: saltar al fotograma desde la tabla", info2, timeout=10)
     def seek_checks():
         W.goto_frame(100)
     S("ir a fotograma 100", seek_checks, timeout=10)
@@ -195,6 +203,26 @@ def run(W):
         W.goto_frame(75); W.mark_in(); W.goto_frame(149); W.mark_out()
     S("marcar tramo 75-149", chk100b, timeout=10)
     S("exportar fotograma", W.export_frame)
+    def enh():
+        W.sliders["brightness"].setValue(40); W.lv_black.setValue(10)
+        W.export_frame()
+    S("exportar fotograma con copia mejorada", enh)
+    def enh2():
+        m = list(OUT.rglob("*_mejorado.*"))
+        imgs = [f for f in m if not f.name.endswith(".txt")]
+        if not imgs: problem("no se creó la copia mejorada del fotograma"); W.reset_adjust(); return
+        side = [f for f in m if f.name.endswith(".txt")]
+        if not side or "COPIA DERIVADA" not in side[0].read_text(encoding="utf-8") or "brillo +40" not in side[0].read_text(encoding="utf-8"):
+            problem("la ficha de la copia mejorada no indica los ajustes")
+        e = W.case.entries()[-1]
+        if not (e.get("detalles") or {}).get("copia_mejorada"): problem("el registro no anota la copia mejorada")
+        from PIL import Image, ImageStat
+        orig = imgs[0].with_name(imgs[0].name.replace("_mejorado", ""))
+        if orig.exists():
+            a = ImageStat.Stat(Image.open(orig).convert("L")).mean[0]; b = ImageStat.Stat(Image.open(imgs[0]).convert("L")).mean[0]
+            if b <= a: problem(f"la copia mejorada no es más clara ({a:.1f} → {b:.1f})")
+        W.reset_adjust()
+    S("comprobar copia mejorada", enh2, wait=False)
     S("exportar tramo como imágenes", W.export_sequence)
     S("GIF del tramo", W.export_gif)
     S("anotar fotograma", W.annotate)
