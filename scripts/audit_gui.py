@@ -224,6 +224,25 @@ def run(W):
         W.reset_adjust()
     S("comprobar copia mejorada", enh2, wait=False)
     S("exportar tramo como imágenes", W.export_sequence)
+    def seq_chk():
+        ds = [d for d in OUT.rglob("v1_f000075-f000149") if d.is_dir()]
+        if not ds: problem("no se creó la carpeta del tramo"); return
+        imgs = sorted(p for p in ds[-1].iterdir() if p.suffix == ".png")
+        if len(imgs) != 75: problem(f"tramo 75-149 con {len(imgs)} imágenes (esperadas 75)")
+        if imgs and not imgs[0].name.startswith("v1_f000075_t00-00-"): problem(f"sin marca de tiempo en el nombre: {imgs[0].name}")
+        if not list(ds[-1].glob("*_indice_fotogramas.csv")): problem("falta el índice CSV de fotogramas")
+        PRE["FramesExportDialog"] = lambda d: (d.r_all.setChecked(True), d.stamp.setChecked(True))
+        W.export_sequence()
+    S("exportar TODOS los fotogramas con marca impresa", seq_chk, timeout=120)
+    def all_chk():
+        ds = [d for d in OUT.rglob("v1_todos_*") if d.is_dir()]
+        if not ds: problem("no se creó la carpeta de todos los fotogramas"); return
+        n = len(W.state.index)
+        imgs = [p for p in ds[-1].iterdir() if p.suffix == ".png"]
+        marks = list((ds[-1] / "con_marca_de_tiempo").glob("*.png"))
+        if len(imgs) != n: problem(f"vídeo entero: {len(imgs)} imágenes de {n}")
+        if len(marks) != n: problem(f"copias con marca: {len(marks)} de {n}")
+    S("comprobar todos los fotogramas", all_chk, wait=False)
     S("GIF del tramo", W.export_gif)
     S("anotar fotograma", W.annotate)
     for mode in ("snap", "smart", "exact"):
@@ -406,6 +425,22 @@ def run(W):
         if e.get("entrada") != CUST["src"]: problem(f"custodia: origen equivocado {e.get('entrada')}")
         if CUST["sha"] and e.get("entrada_sha256") != CUST["sha"]: problem("custodia: huella del origen equivocada")
     S("custodia: comprobar origen registrado", cust_chk, wait=False)
+    def case_go():
+        CUST["root"] = str(W.case.root); CUST["n2"] = len(W.case.entries())
+        W.goto_frame(20)
+        W.export_frame()
+        W._set_case(str(WORK / "otro_caso"))  # intento de cambiar de caso con la exportación en marcha
+        if str(W.case.root) != CUST["root"]: problem("se cambió de caso con una tarea en marcha")
+        if not any("tareas en marcha" in str(m) for _k, _t, m in LOG[-4:]): problem("no se avisó de las tareas en marcha")
+    S("custodia: cambiar de caso con una tarea en marcha", case_go, timeout=60)
+    def case_chk():
+        new = W.case.entries()[CUST["n2"]:]
+        if not any(e.get("accion") == "Exportación de fotograma" for e in new):
+            problem("la exportación no quedó en el caso donde empezó")
+        if not any(e.get("accion") == "Exportación de fotograma" and (e.get("detalles") or {}).get("fotograma") == 20
+                   for e in new): problem("la exportación no registró el fotograma 20 pedido")
+        if any("None" in str(e.get("entrada_sha256")) for e in new): problem("registro con huella None")
+    S("custodia: comprobar caso y fotograma registrados", case_chk, wait=False)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)
     S("fin", end, wait=False)

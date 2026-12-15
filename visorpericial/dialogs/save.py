@@ -17,10 +17,15 @@ _FILTERS = {
 
 
 def _is_protected(p: Path, protected: list[str | None]) -> bool:
+    """¿Es `p` uno de los originales? Se compara la identidad del archivo en disco, no solo la ruta:
+    así también se detectan enlaces físicos o simbólicos y mayúsculas distintas."""
+    import os
     for o in protected:
         if o:
             try:
                 if p.resolve() == Path(o).resolve():
+                    return True
+                if p.exists() and Path(o).exists() and os.path.samefile(p, o):
                     return True
             except OSError:
                 pass

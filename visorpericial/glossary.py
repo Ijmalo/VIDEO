@@ -30,7 +30,7 @@ GLOSSARY: dict[str, str] = {
               "grabación, pérdidas o fotogramas descartados).",
     "Repetido": "El fotograma no tiene cambios apreciables respecto al anterior. Suele indicar que la cámara o el "
                 "DVR repitió una imagen para rellenar, no que la escena estuviera quieta.",
-    "Idéntico": "El fotograma es idéntico bit a bit al anterior: es una copia exacta, no una imagen nueva.",
+    "Idéntico": "Los píxeles decodificados del fotograma tienen la misma suma de control (Adler-32) que el anterior: casi con certeza es una copia exacta y no una imagen nueva. Una suma de control no es una prueba matemática de identidad, pero una coincidencia casual es extremadamente improbable.",
     "Fotogramas distintos por segundo": "Cuántas imágenes realmente nuevas hay por segundo, descontando las "
                                         "repetidas. Es la frecuencia útil para medir movimientos.",
     "Desfase": "Diferencia de tiempo entre el audio (o los subtítulos) y la imagen. Se puede corregir solo al "
@@ -125,7 +125,7 @@ FIELD_HELP = {
     "Base de tiempo": "Base de tiempo", "Fotogramas B": "Fotograma B", "Inicio (start_time)": "PTS",
     "Frecuencia nominal (r_frame_rate)": "fps", "Frecuencia media (avg_frame_rate)": "fps",
     "Tipo de frecuencia": "VFR", "Frecuencia declarada (cabecera)": "fps", "Frecuencia real (por intervalos)": "fps",
-    "Saltos de tiempo (> 1,5 × intervalo)": "Saltos", "Fotogramas idénticos al anterior (bit a bit)": "Idéntico",
+    "Saltos de tiempo (> 1,5 × intervalo)": "Saltos", "Fotogramas idénticos al anterior (misma suma de control)": "Idéntico",
     "Fotogramas sin cambios apreciables (incluye idénticos)": "Repetido",
     "Fotogramas distintos por segundo": "Fotogramas distintos por segundo", "Fotogramas clave": "Fotograma clave",
     "Distancia media / máxima entre claves (GOP)": "GOP", "Tipos de fotograma": "Fotograma I",

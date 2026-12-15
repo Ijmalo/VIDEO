@@ -146,6 +146,18 @@ class FrameIndex:
             return statistics.median(self.deltas()[-50:])
         return 0.04
 
+    def seek_gap(self, i: int) -> float:
+        """El intervalo más corto que separa el fotograma i de sus vecinos (anterior y siguiente).
+        Para extraerlo se busca un poco antes de su tiempo, sin llegar nunca al fotograma anterior:
+        tras un salto de tiempo el intervalo hacia delante es enorme y no sirve de margen."""
+        t, gaps = self.times, []
+        if 0 < i < len(t):
+            gaps.append(t[i] - t[i - 1])
+        if 0 <= i < len(t) - 1:
+            gaps.append(t[i + 1] - t[i])
+        gaps = [g for g in gaps if g > 0]
+        return min(gaps) if gaps else 0.04
+
     def deltas(self) -> list[float]:
         t = self.times
         return [t[i + 1] - t[i] for i in range(len(t) - 1)]
@@ -219,6 +231,7 @@ class FrameAnalysis:
     avg_fps: float | None
     duration: float
     cancelled: bool = False
+    partial: str = ""  # si FFmpeg se detuvo con error tras leer parte del vídeo: el motivo
 
     # ---- métricas derivadas
     @property
@@ -277,6 +290,9 @@ class FrameAnalysis:
     def verdict(self) -> tuple[str, str]:
         """Devuelve (nivel, texto) para el semáforo: ok / aviso / alerta."""
         s = self.stats()
+        if self.partial:
+            return "alerta", (f"ANÁLISIS INCOMPLETO: FFmpeg se detuvo tras {self.count} fotogramas "
+                              f"({self.partial}). La numeración exacta no está garantizada más allá de ese punto.")
         if s.get("cfr") is None:
             return "aviso", "No hay fotogramas suficientes para analizar la cadencia"
         nominal = s.get("nominal_fps")
@@ -293,17 +309,19 @@ class FrameAnalysis:
             level = "aviso"
             parts.append(f"declara {nominal:.3f} fps en la cabecera")
         pct = s["near_duplicates_pct"]
-        if pct >= 1:
+        near, exact = s["near_duplicates"], s["exact_duplicates"]
+        if pct >= 1:  # el umbral solo decide el color del semáforo; los recuentos se dicen siempre
             if pct >= 20:
                 level = "alerta"
             elif level == "ok":
                 level = "aviso"
+        if near or exact:
             eff = s.get("effective_fps")
-            parts.append(f"{pct:.1f} % de fotogramas iguales o casi iguales al anterior"
-                         f" ({s['exact_duplicates']} idénticos bit a bit)"
-                         + (f", ≈ {eff:.2f} fotogramas distintos por segundo" if eff else ""))
+            parts.append(f"{near} fotograma(s) ({pct:.1f} %) iguales o casi iguales al anterior"
+                         f" ({exact} con la misma suma de control)"
+                         + (f", ≈ {eff:.2f} fotogramas distintos por segundo" if eff and pct >= 1 else ""))
         else:
-            parts.append("sin fotogramas repetidos")
+            parts.append("ningún fotograma igual al anterior")
         if s["gaps"]:
             level = "alerta" if s["gaps"] > 2 else ("aviso" if level == "ok" else level)
             parts.append(f"{s['gaps']} saltos de tiempo (posibles fotogramas perdidos)")
@@ -357,6 +375,7 @@ def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | No
     proc.wait()
     if not was_cancelled and proc.returncode != 0 and not all_frames:
         raise RuntimeError("FFmpeg no pudo decodificar el vídeo")
+    partial = "" if was_cancelled or proc.returncode == 0 else f"código de salida {proc.returncode}"
     all_frames.sort(key=lambda x: x[0])
     times, types, keys, sums, exact, near = [], [], [], [], [], []
     prev_sum = None
@@ -376,7 +395,7 @@ def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | No
     return FrameAnalysis(times=times, types=types, keyframes=keys, checksums=sums, exact_dup=exact,
                          near_dup=near, nominal_fps=parse_rate(vs.get("r_frame_rate")),
                          avg_fps=parse_rate(vs.get("avg_frame_rate")), duration=duration,
-                         cancelled=was_cancelled)
+                         cancelled=was_cancelled, partial=partial)
 
 
 # --------------------------------------------------------------------------- resumen legible

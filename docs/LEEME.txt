@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.5 (prototipo)
+VISOR PERICIAL 0.8.6 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,34 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.8.6 (correcciones de la segunda auditoría externa)
+--------------------------------------------------------------------
+- NUEVO: EXPORTAR TODOS LOS FOTOGRAMAS (menú Exportar o pestaña Tramo): del vídeo entero o del
+  tramo marcado. Cada imagen lleva en el nombre su nº de fotograma y su marca de tiempo
+  (p. ej. video_f000125_t00-00-05.000.png) y se crea un índice CSV con el tiempo exacto y la
+  huella SHA-256 de cada imagen. Opcional: copia con el nº y el tiempo impresos debajo.
+- FOTOGRAMA CORRECTO tras un salto de tiempo: antes podía exportarse el fotograma anterior al
+  pedido. Las secuencias entregan exactamente los fotogramas del tramo (se comprueba el número).
+- Si FFmpeg no produce la imagen, se avisa y no se da por buena ninguna imagen anterior.
+- No se puede cambiar de caso con tareas en marcha: cada operación queda en el caso donde empezó.
+- El fotograma que se exporta se fija al abrir el diálogo (en pausa) y la ficha nunca queda con
+  «SHA-256 origen: None».
+- REGISTRO DE CUSTODIA: una línea dañada ya no desaparece: se muestra en rojo, con aviso en la
+  ventana, el PDF y el CSV. Lo que no se pueda guardar se conserva en disco y se recupera al
+  volver a abrir el caso. Las anotaciones de otro caso solo se mezclan si usted lo acepta.
+- Protección del original también frente a enlaces del sistema de archivos.
+- Semáforo: siempre indica cuántos fotogramas repetidos hay, aunque sean pocos. Un análisis
+  incompleto se marca como tal y no sustituye a la numeración.
+- MEDICIÓN: A y B se conservan tal como se marcaron, se indica el sentido, el intervalo se
+  llama «intervalo PTS» y la velocidad se presenta como media aproximada.
+- CARPETA VIGILADA: no admite guardar las salidas dentro de la carpeta vigilada, espera a que la
+  copia termine de verdad, se puede detener y reanudar sin errores y la ventana principal indica
+  que la vigilancia sigue activa.
+- RECORTE: no admite un recorte imposible y muestra el rectángulo que se aplicará.
+- Ventana usable desde 1100 px de ancho (la barra inferior pasa a dos filas si hace falta).
+- Cancelar con varias tareas pregunta cuál; al cancelar o fallar no quedan archivos a medias.
+- Copia «mejorada» incluye también el giro y el desentrelazado que se ven en pantalla.
 
 Novedades de la 0.8.5
 ---------------------

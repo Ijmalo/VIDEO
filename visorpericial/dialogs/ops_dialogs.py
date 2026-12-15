@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QProgressDialog, QPushButton, QSlider, QTableWidget, QTableWidgetItem,
@@ -374,7 +375,7 @@ class PhotoDialog(QDialog):
                 try:
                     out = ops.unique_path(out_dir / (Path(f).stem + ext))
                     res = ops.convert_photo(f, out, q, keep)
-                    done.append((f, sha256(f), res))
+                    done.append((f, sha256(f), res, ops.outputs_with_hash(res.outputs)))
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{Path(f).name}: {e}")
                 if progress:
@@ -383,9 +384,9 @@ class PhotoDialog(QDialog):
 
         def on_done(r):
             done, errors = r
-            for f, h, res in done:
+            for f, h, res, outs in done:
                 case.log("Conversión de fotografía", entrada=f, entrada_sha256=h,
-                         salidas=ops.outputs_with_hash(res.outputs), comando=res.command,
+                         salidas=outs, comando=res.command,
                          detalles={"formato": ext, "calidad": q, "exif": keep})
             from ..ui.feedback import toast
             msg = f"{len(done)} foto(s) en {out_dir.name}"
@@ -410,6 +411,11 @@ class LogDialog(QDialog):
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.warn = QLabel()
+        self.warn.setWordWrap(True)
+        self.warn.setStyleSheet("padding:8px;border-radius:6px;background:#d64545;color:white")
+        self.warn.hide()
+        lay.addWidget(self.warn)
         lay.addWidget(self.table)
         row = QHBoxLayout()
         b_csv = QPushButton("Exportar CSV…")
@@ -435,10 +441,18 @@ class LogDialog(QDialog):
 
     def load(self):
         rows = self.rows()
+        note = self.case.integrity_note()
+        self.warn.setText("⚠ " + note + ". Las líneas afectadas se muestran en rojo y se incluyen tal cual en "
+                          "los informes." if note else "")
+        self.warn.setVisible(bool(note))
         self.table.setRowCount(len(rows))
         for r, row in enumerate(rows):
+            bad = str(row[1] or "").startswith("⚠")
             for c, v in enumerate(row):
-                self.table.setItem(r, c, QTableWidgetItem(str(v or "")))
+                it = QTableWidgetItem(str(v or ""))
+                if bad:
+                    it.setBackground(QColor(214, 69, 69, 90))
+                self.table.setItem(r, c, it)
         self.table.resizeColumnsToContents()
         self.table.resizeRowsToContents()
 
@@ -453,8 +467,12 @@ class LogDialog(QDialog):
                                               "PDF (*.pdf)")
         if not dest:
             return
+        entries = self.case.entries()
         body = [f"<p>Carpeta del caso: {report._esc(self.case.root)}</p>"]
-        for e in self.case.entries():
+        note = self.case.integrity_note()
+        if note:
+            body.append(f"<p style='color:#b00;font-weight:bold'>⚠ {report._esc(note)}</p>")
+        for e in entries:
             rows = [(k, json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
                     for k, v in e.items()]
             body.append(f"<h2>{report._esc(e.get('fecha'))} · {report._esc(e.get('accion'))}</h2>")

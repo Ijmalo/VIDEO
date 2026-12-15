@@ -50,8 +50,12 @@ class Toast(QFrame):
         x.setIcon(theme.icon("x", size=14))
         x.clicked.connect(self.close_toast)
         lay.addWidget(x, 0, Qt.AlignTop)
-        self.setFixedWidth(min(460, max(320, parent.width() // 3)))
-        self.adjustSize()
+        w = min(460, max(320, parent.width() // 3))
+        self.setFixedWidth(w)
+        # alto calculado para ESE ancho (con texto largo adjustSize se quedaba corto y cortaba líneas)
+        lay.activate()
+        h = lay.totalHeightForWidth(w) if lay.hasHeightForWidth() else lay.totalSizeHint().height()
+        self.setFixedHeight(max(h, lay.totalMinimumSize().height()))
         _stack(parent).append(self)
         _relayout(parent)
         self.show()
@@ -152,8 +156,19 @@ class TaskBar(QWidget):
         return job
 
     def _cancel(self):
-        if self.tasks:
-            self.tasks[-1][1].cancel()
+        """Con una sola tarea, la cancela; con varias, pregunta cuál (antes cancelaba siempre la última)."""
+        if len(self.tasks) == 1:
+            self.tasks[0][1].cancel()
+            return
+        if not self.tasks:
+            return
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        for title, job, prog in list(self.tasks):
+            m.addAction(f"Cancelar «{title}» ({int(prog[0] * 100)} %)", job.cancel)
+        m.addSeparator()
+        m.addAction("Cancelar todas", lambda: [j.cancel() for _t, j, _p in list(self.tasks)])
+        m.exec(self.cancel.mapToGlobal(self.cancel.rect().bottomLeft()))
 
     def _refresh(self):
         if not self.tasks:

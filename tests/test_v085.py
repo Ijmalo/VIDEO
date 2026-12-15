@@ -41,7 +41,8 @@ def test_interval_plot_spikes_and_click():
     ev = QMouseEvent(QEvent.MouseButtonPress, QPointF(x, 50), QPointF(x, 50), Qt.LeftButton, Qt.LeftButton,
                      Qt.NoModifier)
     pl.mousePressEvent(ev)
-    assert got == [50]  # se engancha al salto cercano
+    assert got == [49]  # va exactamente al fotograma bajo el puntero
+    assert pl._nearest_spike(49) == 50
     pl.grab()  # dibuja sin errores
 
 

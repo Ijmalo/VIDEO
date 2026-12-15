@@ -8,14 +8,12 @@ from __future__ import annotations
 import statistics
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 LINE = QColor("#4c8dff")
 SPIKE = QColor("#f0a020")
 FROZEN = QColor(214, 69, 69, 150)
-GRID = QColor(255, 255, 255, 40)
-TEXT = QColor(255, 255, 255, 150)
 
 
 class IntervalPlot(QWidget):
@@ -85,10 +83,15 @@ class IntervalPlot(QWidget):
 
     # ------------------------------------------------------------------ dibujo
     def paintEvent(self, _):
+        # colores del tema (claro u oscuro), no blanco fijo
+        pal = self.palette()
+        TEXT = pal.color(QPalette.WindowText)
+        GRID = QColor(TEXT)
+        GRID.setAlpha(45)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, False)
         a = self._area()
-        p.fillRect(self.rect(), QColor(0, 0, 0, 60))
+        p.fillRect(self.rect(), pal.color(QPalette.Base))
         n = len(self.deltas)
         if n < 2 or self.top <= 0:
             p.setPen(TEXT)
@@ -121,7 +124,7 @@ class IntervalPlot(QWidget):
         p.drawText(QRectF(a.left(), a.bottom() + 2, a.width(), 16), Qt.AlignLeft, "fotograma 0")
         p.drawText(QRectF(a.left(), a.bottom() + 2, a.width(), 16), Qt.AlignRight, f"{n - 1}")
         p.drawText(QRectF(a.left(), a.bottom() + 2, a.width(), 16), Qt.AlignHCenter,
-                   "azul: normal · naranja: salto o pérdida · rojo: congelado")
+                   "línea azul: normal · ▮ naranja: salto o pérdida · ▒ rojo: congelado")
 
     # ------------------------------------------------------------------ ratón
     def mouseMoveEvent(self, e):
@@ -134,17 +137,21 @@ class IntervalPlot(QWidget):
             txt += f" (≈ {d / self.median:.1f}× lo normal)"
         if i < len(self.frozen) and self.frozen[i]:
             txt += " · congelado"
-        QToolTip.showText(e.globalPosition().toPoint(), txt + "\nClic para ir a ese fotograma", self)
+        near = self._nearest_spike(i)
+        if near is not None and near != i:
+            txt += f"\nSalto más cercano: fotograma {near} ({self.deltas[near] * 1000:.1f} ms)"
+        QToolTip.showText(e.globalPosition().toPoint(), txt + "\nClic para ir a este fotograma", self)
+
+    def _nearest_spike(self, i: int) -> int | None:
+        a = self._area()
+        r = max(1, int(len(self.deltas) / max(1.0, a.width()) * 3))
+        near = [j for j in range(max(0, i - r), min(len(self.deltas), i + r + 1)) if self.is_spike(j)]
+        return max(near, key=lambda j: self.deltas[j]) if near else None
 
     def mousePressEvent(self, e):
+        # va exactamente al fotograma bajo el puntero (el mismo que anuncia la ayuda emergente)
         if e.button() != Qt.LeftButton:
             return
         i = self.frame_at_x(e.position().x())
         if i is not None:
-            # si hay un salto muy cerca, se va al salto (más fácil de acertar con el ratón)
-            a = self._area()
-            r = max(1, int(len(self.deltas) / max(1.0, a.width()) * 3))
-            near = [j for j in range(max(0, i - r), min(len(self.deltas), i + r + 1)) if self.is_spike(j)]
-            if near:
-                i = max(near, key=lambda j: self.deltas[j])
             self.frameRequested.emit(i)

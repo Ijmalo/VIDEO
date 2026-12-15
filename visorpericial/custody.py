@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import getpass
+import hashlib
 import json
 import os
 import platform
@@ -23,6 +24,8 @@ class CaseFolder:
         self.error: str | None = None  # por qué no se puede escribir en la carpeta (permisos, solo lectura…)
         self.pending: list[dict] = []  # anotaciones que aún no se han podido guardar
         self.on_error = None  # función a la que avisar la primera vez que falla
+        self.read_problems: list[str] = []  # líneas del registro que no se pudieron leer (última lectura)
+        self.recovered = 0  # anotaciones pendientes de otra sesión que se han guardado al abrir el caso
         try:
             self.root.mkdir(parents=True, exist_ok=True)
             exists = self.log_path.exists()
@@ -31,6 +34,47 @@ class CaseFolder:
             exists = False
         if not exists:
             self.log("Caso abierto", detalles={"carpeta": str(self.root)})
+        self._recover()
+
+    # ---- anotaciones que no se pudieron escribir: se guardan también en disco (fuera del caso)
+    @property
+    def queue_path(self) -> Path:
+        from .paths import config_dir
+        key = hashlib.sha256(str(self.root.resolve() if self.root.exists() else self.root).encode()).hexdigest()[:16]
+        return config_dir() / "pendientes_custodia" / f"{key}.jsonl"
+
+    def _queue(self, entry: dict):
+        try:
+            q = self.queue_path
+            q.parent.mkdir(parents=True, exist_ok=True)
+            with open(q, "a", encoding="utf-8") as f:
+                f.write(json.dumps(dict(entry, _caso=str(self.root)), ensure_ascii=False) + "\n")
+        except Exception:
+            pass
+
+    def _recover(self):
+        """Al abrir el caso, guarda (una sola vez) lo que quedó pendiente en una sesión anterior."""
+        try:
+            q = self.queue_path
+            if not q.exists() or self.error:
+                return
+            lines = [ln for ln in q.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            entries = []
+            for ln in lines:
+                try:
+                    e = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                e.pop("_caso", None)
+                e.setdefault("detalles", {})["nota"] = "Anotación recuperada: no se pudo guardar en su momento"
+                entries.append(e)
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                for e in entries:
+                    f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            q.unlink()
+            self.recovered = len(entries)
+        except Exception:
+            pass
 
     def _fail(self, e: Exception):
         first = self.error is None
@@ -87,36 +131,66 @@ class CaseFolder:
             with open(self.log_path, "a", encoding="utf-8") as f:
                 for e in self.pending + [entry]:
                     f.write(json.dumps(e, ensure_ascii=False) + "\n")
+            if self.pending:
+                try:
+                    self.queue_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
             self.pending = []
             self.error = None
         except OSError as e:
-            # Nunca interrumpir el trabajo: se conserva en memoria y se avisa (una vez) para elegir otra carpeta.
+            # Nunca interrumpir el trabajo: se conserva en memoria y en una cola en disco (fuera del caso),
+            # se avisa (una vez) y se guarda en el registro en cuanto se pueda o al volver a abrir el caso.
             self.pending.append(entry)
+            self._queue(entry)
             self._fail(e)
 
     def entries(self) -> list[dict]:
-        out = []
+        """Todas las anotaciones. Una línea dañada NO se omite: aparece como «LÍNEA DAÑADA» con su
+        número y su contenido, y queda en `read_problems` para avisar de que el registro está incompleto."""
+        out: list[dict] = []
+        problems: list[str] = []
         try:
             if self.log_path.exists():
-                with open(self.log_path, encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if line:
-                            try:
-                                out.append(json.loads(line))
-                            except json.JSONDecodeError:
-                                pass
-        except OSError:
-            pass
-        return out + list(self.pending)
+                with open(self.log_path, "rb") as f:
+                    for n, raw in enumerate(f, 1):
+                        if not raw.strip():
+                            continue
+                        try:
+                            out.append(json.loads(raw.decode("utf-8")))
+                        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                            why = "codificación no válida" if isinstance(e, UnicodeDecodeError) else "JSON incompleto o dañado"
+                            problems.append(f"línea {n}: {why}")
+                            out.append({"fecha": "", "accion": f"⚠ LÍNEA DAÑADA ({n})",
+                                        "detalles": {"linea": n, "problema": why,
+                                                     "contenido": raw.decode("utf-8", "replace").strip()[:2000]}})
+        except OSError as e:
+            problems.append(f"no se puede leer el registro: {e.strerror or e}")
+            out.append({"fecha": "", "accion": "⚠ NO SE PUEDE LEER EL REGISTRO", "detalles": {"error": str(e)}})
+        self.read_problems = problems
+        for e in self.pending:
+            out.append(dict(e, detalles=dict(e.get("detalles") or {}, pendiente="aún no guardada en la carpeta del caso")))
+        return out
+
+    def integrity_note(self) -> str:
+        """Texto de aviso para informes si la última lectura no fue completa."""
+        msg = []
+        if self.read_problems:
+            msg.append("REGISTRO INCOMPLETO O DAÑADO: " + "; ".join(self.read_problems))
+        if self.pending:
+            msg.append(f"{len(self.pending)} anotación(es) pendientes de guardar en la carpeta del caso")
+        return " · ".join(msg)
 
     def export_csv(self, dest: str) -> None:
         cols = ["fecha", "accion", "usuario", "equipo", "entrada", "entrada_sha256", "salidas", "comando",
                 "detalles", "software", "ffmpeg", "sistema"]
         with open(dest, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
+            entries = self.entries()
+            if self.integrity_note():
+                w.writerow(["AVISO: " + self.integrity_note()])
             w.writerow(cols)
-            for e in self.entries():
+            for e in entries:
                 row = []
                 for c in cols:
                     v = e.get(c, "")

@@ -82,6 +82,14 @@ class ProcessDialog(QDialog):
         cw = QWidget()
         cw.setLayout(grid)
         f.addRow(cw)
+        self.crop_eff = QLabel()
+        self.crop_eff.setObjectName("muted")
+        self.crop_eff.setWordWrap(True)
+        f.addRow(self.crop_eff)
+        for sp in self.crop_sp:
+            sp.valueChanged.connect(self._crop_limits)
+        self.crop_on.toggled.connect(self._crop_limits)
+        self._crop_limits()
         use_zoom = QPushButton("Usar la zona ampliada en el visor")
         use_zoom.setEnabled(visible_rect is not None)
         use_zoom.setToolTip("Recorta exactamente lo que se ve ahora en pantalla con el zoom")
@@ -171,17 +179,49 @@ class ProcessDialog(QDialog):
         if not self.visible_rect:
             return
         w, h, x, y = self.visible_rect
-        for sp, v in zip(self.crop_sp, (w, h, x, y)):
+        sw, sh, sx, sy = self.crop_sp
+        for sp, v in ((sx, x), (sy, y), (sw, w), (sh, h)):  # primero la posición: limita el tamaño máximo
             sp.setValue(v)
         self.crop_on.setChecked(True)
+
+    def _crop_rect(self) -> tuple[int, int, int, int] | None:
+        """Rectángulo que se aplicará de verdad (pares, dentro de la imagen), o None si no es válido."""
+        w, h, x, y = (sp.value() for sp in self.crop_sp)
+        x, y = x // 2 * 2, y // 2 * 2
+        w, h = min(w, self.vw - x) // 2 * 2, min(h, self.vh - y) // 2 * 2
+        if w < 16 or h < 16:
+            return None
+        return w, h, x, y
+
+    def _crop_limits(self, *_):
+        """Ancho/alto máximos según la posición, y la posición máxima según el tamaño mínimo (16 px)."""
+        sw, sh, sx, sy = self.crop_sp
+        for sp in self.crop_sp:
+            sp.blockSignals(True)
+        sx.setMaximum(max(0, self.vw - 16))
+        sy.setMaximum(max(0, self.vh - 16))
+        sw.setMaximum(max(16, self.vw - sx.value()))
+        sh.setMaximum(max(16, self.vh - sy.value()))
+        for sp in self.crop_sp:
+            sp.blockSignals(False)
+        r = self._crop_rect()
+        if not self.crop_on.isChecked():
+            self.crop_eff.setText("")
+        elif r is None:
+            self.crop_eff.setText("⚠ Recorte no válido: debe quedar al menos 16 × 16 px dentro de la imagen.")
+        else:
+            w, h, x, y = r
+            self.crop_eff.setText(f"Se recortará: {w} × {h} px desde ({x}, {y}) hasta ({x + w}, {y + h}) "
+                                  f"de {self.vw} × {self.vh} px (medidas pares, como exige el vídeo).")
 
     def processing(self, start: float | None, start_frame: int) -> ops.Processing:
         crop = None
         if self.crop_on.isChecked():
-            w, h, x, y = (sp.value() for sp in self.crop_sp)
-            w, h = min(w, self.vw - x) // 2 * 2, min(h, self.vh - y) // 2 * 2
-            if w >= 16 and h >= 16 and (w, h) != (self.vw, self.vh):
-                crop = (w, h, x, y)
+            r = self._crop_rect()
+            if r is None:
+                raise ValueError("El recorte no es válido: debe quedar al menos 16 × 16 px dentro de la imagen.")
+            if (r[0], r[1]) != (self.vw, self.vh):
+                crop = r
         return ops.Processing(
             deinterlace=self.deint.isChecked(), crop=crop, scale=self.scale.currentText(),
             stabilize=self.stab.currentText(), denoise=self.denoise.currentText(),
@@ -204,7 +244,12 @@ class ProcessDialog(QDialog):
             if QMessageBox.question(self, "Invertir", "Invertir el vídeo completo necesita mucha memoria. "
                                                       "¿Continuar igualmente?") != QMessageBox.Yes:
                 return
-        pr = self.processing(start, start_frame)
+        try:
+            pr = self.processing(start, start_frame)
+        except ValueError as e:
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.warning(self, "Recorte", str(e))
+            return
         tag = preset.split(" ")[0].replace(".", "").replace("/", "").lower()
         extra = "_procesado" if pr.describe().keys() - {"scale", "start_offset", "start_frame", "file_name"} else ""
         out = ask_file(self, self.case.sub("recodificados") / f"{Path(self.state.path).stem}_{tag}{extra}{p['ext']}",

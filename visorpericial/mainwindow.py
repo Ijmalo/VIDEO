@@ -87,6 +87,7 @@ def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name:
         b.setIconSize(theme.icon_size())
     if tip:
         b.setToolTip(tip)
+        b.setAccessibleName((text or tip.split(" (")[0]).strip())
     if name:
         b.setObjectName(name)
     elif not text:
@@ -97,6 +98,54 @@ def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name:
         b.clicked.connect(slot)
     b.setFocusPolicy(Qt.NoFocus)
     return b
+
+
+class _Transport(QWidget):
+    """Barra inferior del vídeo. Si la ventana es estrecha (portátiles de 1280-1366 px con el panel
+    abierto) pasa a dos filas en lugar de obligar a la ventana a ser más ancha que la pantalla."""
+
+    def __init__(self):
+        super().__init__()
+        self.info_w, self.tr_w, self.rt_w = QWidget(), QWidget(), QWidget()
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(12, 8, 12, 8)
+        self.grid.setHorizontalSpacing(8)
+        self.grid.setVerticalSpacing(6)
+        self._two = None
+
+    def _wide_need(self) -> int:
+        m = self.grid.contentsMargins()
+        return (self.info_w.minimumSizeHint().width() + self.tr_w.minimumSizeHint().width()
+                + self.rt_w.minimumSizeHint().width()
+                + 3 * 8 + m.left() + m.right())
+
+    def arrange(self, two: bool = False):
+        if two == self._two:
+            return
+        self._two = two
+        for w in (self.info_w, self.tr_w, self.rt_w):
+            self.grid.removeWidget(w)
+        for c in range(5):
+            self.grid.setColumnStretch(c, 0)
+        if two:
+            self.grid.addWidget(self.info_w, 0, 0, 1, 3, Qt.AlignLeft)
+            self.grid.addWidget(self.tr_w, 1, 0, Qt.AlignLeft)
+            self.grid.setColumnStretch(1, 1)
+            self.grid.addWidget(self.rt_w, 1, 2, Qt.AlignRight)
+        else:
+            self.grid.addWidget(self.info_w, 0, 0)
+            self.grid.setColumnStretch(1, 1)
+            self.grid.addWidget(self.tr_w, 0, 2)
+            self.grid.setColumnStretch(3, 1)
+            self.grid.addWidget(self.rt_w, 0, 4)
+        m = self.grid.contentsMargins()
+        narrow = max(self.info_w.minimumSizeHint().width(),
+                     self.tr_w.minimumSizeHint().width() + self.rt_w.minimumSizeHint().width() + 8)
+        self.setMinimumWidth(narrow + m.left() + m.right())
+
+    def resizeEvent(self, e):
+        self.arrange(e.size().width() < self._wide_need())
+        super().resizeEvent(e)
 
 
 def _section(text: str) -> QLabel:
@@ -248,14 +297,12 @@ class MainWindow(QMainWindow):
         self.timeline.rangeEdited.connect(self._range_dragged)
         v.addWidget(self.timeline)
 
-        self.transport = QWidget()
+        self.transport = _Transport()
         self.transport.setObjectName("transport")
-        h = QHBoxLayout(self.transport)
-        h.setContentsMargins(12, 8, 12, 8)
-        h.setSpacing(8)
 
         # fichas de información del fotograma
-        info = QHBoxLayout()
+        info = QHBoxLayout(self.transport.info_w)
+        info.setContentsMargins(0, 0, 0, 0)
         info.setSpacing(6)
         lab = QLabel("Fotograma")
         lab.setObjectName("muted")
@@ -291,11 +338,10 @@ class MainWindow(QMainWindow):
             chip.setSizePolicy(sp)
         for w in (self.time_chip, self.delta_chip, self.type_chip, self.dup_chip):
             info.addWidget(w)
-        h.addLayout(info)
-        h.addStretch(1)
 
         # botones de transporte
-        tr = QHBoxLayout()
+        tr = QHBoxLayout(self.transport.tr_w)
+        tr.setContentsMargins(0, 0, 0, 0)
         tr.setSpacing(4)
         tr.addWidget(_tb(icon="chevron-first", tip="Primer fotograma (Inicio)", slot=lambda: self.goto_frame(0)))
         tr.addWidget(_tb(icon="chevrons-left", tip="10 fotogramas atrás (Mayús+←)", slot=lambda: self.step(-10)))
@@ -306,18 +352,17 @@ class MainWindow(QMainWindow):
         tr.addWidget(_tb(icon="chevrons-right", tip="10 fotogramas adelante (Mayús+→)", slot=lambda: self.step(10)))
         tr.addWidget(_tb(icon="chevron-last", tip="Último fotograma (Fin)",
                          slot=lambda: self.goto_frame(len(self.state.index) - 1)))
-        h.addLayout(tr)
-        h.addStretch(1)
 
         # controles de la derecha
-        rt = QHBoxLayout()
+        rt = QHBoxLayout(self.transport.rt_w)
+        rt.setContentsMargins(0, 0, 0, 0)
         rt.setSpacing(4)
         self.speed = QComboBox()
         for s in SPEEDS:
             self.speed.addItem(f"{s:g}×", s)
         self.speed.setCurrentIndex(SPEEDS.index(1.0))
         self.speed.setToolTip("Velocidad de reproducción")
-        self.speed.setFocusPolicy(Qt.NoFocus)
+        self.speed.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.speed.currentIndexChanged.connect(lambda _: setattr(self.p, "speed", self.speed.currentData()))
         rt.addWidget(self.speed)
         self.loop_btn = _tb(icon="repeat", tip="Repetir el tramo en bucle (L)", checkable=True)
@@ -330,12 +375,12 @@ class MainWindow(QMainWindow):
         self.vol.setRange(0, 130)
         self.vol.setFixedWidth(90)
         self.vol.setToolTip("Volumen")
-        self.vol.setFocusPolicy(Qt.NoFocus)
+        self.vol.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.vol.valueChanged.connect(self._set_volume)
         rt.addWidget(self.vol)
         self.fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
         rt.addWidget(self.fs_btn)
-        h.addLayout(rt)
+        self.transport.arrange()
         v.addWidget(self.transport)
         self.photo_bar = self._build_photo_bar()
         self.photo_bar.hide()
@@ -488,7 +533,8 @@ class MainWindow(QMainWindow):
         m_exp = QMenu(self)
         self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
         self.a_frame.setShortcut("Ctrl+E")
-        self.a_seq = m_exp.addAction(theme.icon("images"), "Tramo como imágenes…", self.export_sequence)
+        self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
+                                     self.export_sequence)
         self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
         self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Anotar fotograma o foto…", self.annotate)
         self.a_annot.setShortcut("Ctrl+Shift+E")
@@ -665,7 +711,7 @@ class MainWindow(QMainWindow):
         self.curve = QComboBox()
         for label, spec in CURVES:
             self.curve.addItem(label, spec)
-        self.curve.setFocusPolicy(Qt.NoFocus)
+        self.curve.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.curve.setToolTip(explain("Curva"))
         clab.setToolTip(explain("Curva"))
         self.curve.currentIndexChanged.connect(self._apply_filters)
@@ -682,7 +728,7 @@ class MainWindow(QMainWindow):
         self.deint.setToolTip(explain("Desentrelazar"))
         self.gray.setToolTip(explain("Saturación"))
         for cb in (self.histeq, self.deint, self.gray):
-            cb.setFocusPolicy(Qt.NoFocus)
+            cb.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
             lay.addWidget(cb)
         row = QHBoxLayout()
         lab = QLabel("Girar")
@@ -691,7 +737,7 @@ class MainWindow(QMainWindow):
         self.rot = QComboBox()
         for d in (0, 90, 180, 270):
             self.rot.addItem(f"{d}°", d)
-        self.rot.setFocusPolicy(Qt.NoFocus)
+        self.rot.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.rot.currentIndexChanged.connect(lambda _: setattr(self.p, "video_rotate", self.rot.currentData()))
         row.addWidget(self.rot, 1)
         lay.addLayout(row)
@@ -722,7 +768,7 @@ class MainWindow(QMainWindow):
             self.mag_power.addItem(f"×{k}", k)
         self.mag_power.setCurrentIndex(2)
         self.mag_power.setToolTip("Aumento de la lupa (Alt + rueda)")
-        self.mag_power.setFocusPolicy(Qt.NoFocus)
+        self.mag_power.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.mag_power.currentIndexChanged.connect(lambda _: self.view.set_magnifier_power(self.mag_power.currentData()))
         mr.addWidget(self.mag_power)
         lay.addLayout(mr)
@@ -1071,6 +1117,11 @@ class MainWindow(QMainWindow):
         self.hw_lbl = QLabel("")
         self.hw_lbl.setCursor(Qt.PointingHandCursor)
         self.hw_lbl.mousePressEvent = lambda _e: self.show_hw()
+        self.watch_lbl = QLabel("")
+        self.watch_lbl.setCursor(Qt.PointingHandCursor)
+        self.watch_lbl.mousePressEvent = lambda _e: self.watch_folder()
+        self.watch_lbl.hide()
+        sb.addPermanentWidget(self.watch_lbl)
         sb.addPermanentWidget(self.tasks)
         sb.addPermanentWidget(self.hw_lbl)
         sb.addPermanentWidget(self.pix_lbl)
@@ -1147,12 +1198,41 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is choose:
             self.choose_case()
 
+    def _busy_for_case(self) -> bool:
+        """True (y avisa) si hay tareas en marcha: su registro debe quedar en el caso en que empezaron."""
+        busy = bool(getattr(self, "tasks", None) and self.tasks.tasks)
+        w = getattr(self, "_watch", None)
+        busy = busy or bool(w is not None and getattr(w, "busy", False))
+        if busy:
+            QMessageBox.information(self, "Caso", "Hay tareas en marcha. Espere a que terminen (o cancélelas) antes "
+                                                  "de cambiar de caso: cada operación debe quedar registrada en el "
+                                                  "caso en que empezó.")
+        return busy
+
     def _set_case(self, d: str):
-        pending = list(self.case.pending) if getattr(self, "case", None) else []
+        if getattr(self, "case", None) is not None and self._busy_for_case():
+            return
+        old = getattr(self, "case", None)
+        pending = list(old.pending) if old is not None else []
         self.case = CaseFolder(d)
         self.case.on_error = self._case_error
         if pending:
-            self.case.adopt(pending)
+            # Solo con permiso: anotaciones de OTRO caso no deben mezclarse sin que el perito lo decida.
+            # Si no, siguen guardadas fuera del caso y se recuperan al abrir de nuevo el caso anterior.
+            if QMessageBox.question(
+                    self, "Caso", f"Hay {len(pending)} anotación(es) del caso anterior ({old.root}) que no se pudieron "
+                                  "guardar en su carpeta.\n\n¿Guardarlas en este caso, marcadas como recuperadas?\n\n"
+                                  "Si responde No, se conservan y se guardarán en el caso anterior la próxima vez que "
+                                  "lo abra.") == QMessageBox.Yes:
+                self.case.adopt(pending)
+                try:
+                    old.queue_path.unlink(missing_ok=True)
+                except Exception:
+                    pass
+        if self.case.recovered:
+            QTimer.singleShot(0, lambda n=self.case.recovered: toast(
+                self, "Registro recuperado", f"Se han guardado {n} anotación(es) que quedaron pendientes en una "
+                                             "sesión anterior."))
         if self.case.error:
             QTimer.singleShot(0, lambda: self._case_error(self.case.error))
         self.settings.setValue("case_dir", d)
@@ -1594,13 +1674,30 @@ class MainWindow(QMainWindow):
                                      on_progress=self._analysis_progress))
 
     def _show_analysis(self, a):
-        if a.count:
-            self.state.index = a.to_index()
+        if a.count and not a.partial:
+            # el índice provisional (paquetes) se sustituye por el exacto: las marcas se trasladan por su
+            # TIEMPO, no por su número, para que sigan señalando la misma imagen
+            new = a.to_index()
+            if len(self.state.index):
+                self._remap_marks(self.state.index, new)
+            self.state.index = new
         self.timeline.set_marks([t for t, d in zip(a.times, a.near_dup) if d])
         level, text = a.verdict()
         color = theme.colors()[{"ok": "ok", "aviso": "warn", "alerta": "alert"}[level]]
         self.verdict_lbl.setText(f"<span style='color:{color};font-size:16pt'>●</span> {text}")
         return level, text
+
+    def _remap_marks(self, old, new):
+        def m(f):
+            if f is None or not len(new):
+                return None
+            if 0 <= f < len(old):
+                return new.frame_at(old.times[f])
+            return max(0, min(f, len(new) - 1))
+        self.in_f, self.out_f = m(self.in_f), m(self.out_f)
+        if getattr(self, "meas", None):
+            self.meas = {k: m(v) for k, v in self.meas.items()}
+        self.segments = [(m(x), m(y)) for x, y in (self.segments or []) if m(x) is not None and m(y) is not None]
 
     def _update_file_meta(self):
         info = self.state.info or {}
@@ -1630,6 +1727,10 @@ class MainWindow(QMainWindow):
             return
         self.state.analysis = a
         level, text = self._show_analysis(a)
+        self._update_range()
+        self._refresh_segments()
+        if hasattr(self, "meas_rows"):
+            self._update_measure()
         self.state.changed.emit()
         st = a.stats()
         self.case.log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
@@ -2432,7 +2533,7 @@ class MainWindow(QMainWindow):
                         res.outputs, res.command)
 
         run_with_progress(self, f"Preparando fotograma {i}",
-                          lambda progress=None, cancelled=None: ops.export_frame(src, base, t, idx.duration_of(i),
+                          lambda progress=None, cancelled=None: ops.export_frame(src, base, t, idx.seek_gap(i),
                                                                                  vs.get("index")),
                           on_done=done)
 
@@ -2444,33 +2545,44 @@ class MainWindow(QMainWindow):
             return
         if not self._need_video():
             return
-        chain = self.view_filter_chain()
-        dlg = ExportFrameDialog(self.current_frame(), self, adjusted=bool(chain))
+        # Se fija UNA sola vez qué fotograma se exporta (en pausa), antes de mostrar el diálogo: el
+        # número del título, el del archivo y los píxeles corresponden siempre al mismo instante.
+        self._pause_for_step()
+        idx = self.state.index
+        i = self.current_frame()
+        if not (0 <= i < len(idx)):
+            QMessageBox.information(self, "Exportar fotograma", "Aún no se conoce la posición exacta del vídeo. "
+                                                                "Espere un momento y vuelva a intentarlo.")
+            return
+        t, gap, exact_idx = idx.times[i], idx.seek_gap(i), bool(getattr(idx, "exact", False))
+        chain = self.view_filter_chain(full=True)
+        dlg = ExportFrameDialog(i, self, adjusted=bool(chain))
         if not dlg.exec():
             return
         fmt, annotate = dlg.fmt.currentText(), dlg.annotate.isChecked()
         chain = chain if dlg.enhanced.isChecked() else []
-        adj_desc = self._adjust_description() if chain else ""
+        adj_desc = self._adjust_description(full=True) if chain else ""
         ext = ops.IMAGE_FORMATS[fmt]
-        idx = self.state.index
-        i = self.current_frame()
-        t = idx.times[i]
-        out = ask_file(self, self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{i:06d}{ext}",
+        case = self.case  # el caso se fija al lanzar: el registro va siempre al caso de origen
+        out = ask_file(self, case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{i:06d}{ext}",
                        "Guardar fotograma", [self.state.path])
         if out is None:
             return
         vs = media.main_video_stream(self.state.info or {}) or {}
-        src, sha = self.state.path, self.state.sha256
-        snap = self.state.source()
+        src, sha0 = self.state.path, self.sha_of(self.state.path)
 
         def done(res):
-            from .hashing import sha256
-            sidecar = out.with_suffix(out.suffix + ".txt")
+            from .state import SourceRef
+            sha = res.src_sha
+            hashes = getattr(res, "hashes", None) or {}
+            stamp = datetime.now().astimezone().isoformat(timespec='seconds')
+            sidecar = ops.unique_path(out.with_suffix(out.suffix + ".txt"))
             sidecar.write_text(
                 f"Origen: {src}\nSHA-256 origen: {sha}\nFotograma: {i}\n"
-                f"Tiempo: {human_time(t)} ({t:.6f} s)\nImagen: {out.name}\nSHA-256 imagen: {sha256(str(out))}\n"
-                f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
-                f"Sin ajustes de imagen (fotograma original decodificado)\n", encoding="utf-8")
+                f"Tiempo: {human_time(t)} ({t:.6f} s)\nImagen: {out.name}\nSHA-256 imagen: {hashes.get(str(out))}\n"
+                f"Exportado: {stamp}\n"
+                f"Numeración: {'índice exacto' if exact_idx else 'índice provisional (análisis sin terminar)'}\n"
+                f"Fotograma original decodificado, sin ajustes de imagen\n", encoding="utf-8")
             res.outputs.append(str(sidecar))
             if annotate:
                 ann = ops.unique_path(out.with_name(out.stem + "_con_datos.png"))
@@ -2479,17 +2591,21 @@ class MainWindow(QMainWindow):
                     f"Origen: {Path(src).name}",
                     f"SHA-256: {sha}"])
                 res.outputs.append(str(ann))
-            details = {"fotograma": i, "tiempo": t}
+            details = {"fotograma": i, "tiempo": t,
+                       "indice": "exacto (todos los fotogramas decodificados)" if exact_idx
+                       else "provisional (tiempos de paquete; el análisis aún no había terminado)"}
             enh = getattr(res, "enhanced", None)
             if enh:
-                side2 = Path(enh + ".txt")
+                side2 = ops.unique_path(Path(enh + ".txt"))
                 side2.write_text(
                     f"COPIA DERIVADA (MEJORADA) - no es el fotograma original\n"
                     f"Original: {out.name}\nOrigen: {src}\nSHA-256 origen: {sha}\nFotograma: {i}\n"
                     f"Tiempo: {human_time(t)} ({t:.6f} s)\nImagen: {Path(enh).name}\n"
-                    f"SHA-256 imagen: {sha256(enh)}\n"
-                    f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
-                    f"Ajustes de imagen: {adj_desc}\nFiltros FFmpeg: {','.join(chain)}\n", encoding="utf-8")
+                    f"SHA-256 imagen: {hashes.get(enh)}\n"
+                    f"Exportado: {stamp}\n"
+                    f"Ajustes de imagen: {adj_desc}\nFiltros FFmpeg (en este orden): {','.join(chain)}\n"
+                    f"Calculada con FFmpeg a partir del fotograma original; puede diferir ligeramente de lo que "
+                    f"muestra la pantalla, que usa la tarjeta gráfica.\n", encoding="utf-8")
                 res.outputs.append(str(side2))
                 details.update(copia_mejorada=enh, ajustes=adj_desc, filtros=chain)
                 if annotate:
@@ -2499,16 +2615,20 @@ class MainWindow(QMainWindow):
                         f"Ajustes: {adj_desc}",
                         f"Origen: {Path(src).name}  ·  SHA-256: {sha}"])
                     res.outputs.append(str(ann2))
-            finish(self, self.case, snap, "Exportación de fotograma", res, details)
+            finish(self, case, SourceRef(src, sha), "Exportación de fotograma", res, details)
 
         def job(progress=None, cancelled=None):
-            res = ops.export_frame(src, out, t, idx.duration_of(i), vs.get("index"))
+            res = ops.export_frame(src, out, t, gap, vs.get("index"))
             if chain:
                 enh = ops.unique_path(out.with_name(out.stem + "_mejorado" + out.suffix))
-                r2 = ops.export_frame(src, enh, t, idx.duration_of(i), vs.get("index"), chain)
+                r2 = ops.export_frame(src, enh, t, gap, vs.get("index"), chain)
                 res.outputs.append(str(enh))
                 res.command = list(res.command) + [";"] + list(r2.command)
                 res.enhanced = str(enh)
+            # si la huella del original aún se estaba calculando, se calcula aquí (en segundo plano):
+            # la ficha y el registro nunca quedan con «SHA-256 origen: None»
+            from .hashing import sha256
+            res.src_sha = sha0 or sha256(src)
             return res
 
         run_with_progress(self, f"Exportando fotograma {i}", job, on_done=done)
@@ -2567,28 +2687,33 @@ class MainWindow(QMainWindow):
             return
         view = self.state.view_path or src
         sha = self.state.sha256
-        snap = self.state.source()
         applied = (["ajustes: " + ", ".join(use_f)] if use_f else []) + ([f"giro {use_r}°"] if use_r else []) + \
                   ([f"zona {use_c[0]:.3f},{use_c[1]:.3f} – {use_c[2]:.3f},{use_c[3]:.3f} (fracciones)"] if use_c else [])
 
+        case = self.case
+
         def done(res):
-            from .hashing import sha256
-            side = out.with_suffix(out.suffix + ".txt")
-            side.write_text(f"Origen: {src}\nSHA-256 origen: {sha}\nImagen: {out.name}\n"
-                            f"SHA-256 imagen: {sha256(str(out))}\n"
+            from .state import SourceRef
+            sha_ = res.src_sha
+            side = ops.unique_path(out.with_suffix(out.suffix + ".txt"))
+            side.write_text(f"Origen: {src}\nSHA-256 origen: {sha_}\nImagen: {out.name}\n"
+                            f"SHA-256 imagen: {(getattr(res, 'hashes', None) or {}).get(str(out))}\n"
                             f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}\n"
                             f"Aplicado: {'; '.join(applied) or 'nada (imagen original decodificada)'}\n",
                             encoding="utf-8")
             res.outputs.append(str(side))
-            finish(self, self.case, snap, "Exportación de foto tal como se ve", res,
+            finish(self, case, SourceRef(src, sha_), "Exportación de foto tal como se ve", res,
                    {"aplicado": applied})
 
         reduced, tmp = bool(self.state.view_full), self.tmp
 
         def job(progress=None, cancelled=None):
             # con fotos enormes la vista es una copia reducida: se exporta desde la resolución completa
+            from .hashing import sha256
             base = ops.full_res_view(src, tmp) if reduced else view
-            return ops.export_image_view(base, out, use_f, use_r, use_c, progress, cancelled)
+            res = ops.export_image_view(base, out, use_f, use_r, use_c, progress, cancelled)
+            res.src_sha = sha or sha256(src)  # nunca «SHA-256 origen: None»
+            return res
         run_with_progress(self, "Exportando foto", job, on_done=done)
 
     def strip_photo_meta(self, only_gps: bool):
@@ -2609,31 +2734,70 @@ class MainWindow(QMainWindow):
                                                      res, {"pixeles": "idénticos al original"}))
 
     def export_sequence(self):
+        """Exportar fotogramas como imágenes: el vídeo entero o el tramo marcado, cada imagen con su nº
+        de fotograma y su marca de tiempo en el nombre, más un índice CSV con tiempos y huellas."""
         if not self._need_video():
             return
-        r = self._need_range("Exportar tramo")
-        if not r:
-            return
-        a, b = r
-        if b - a > 3000 and QMessageBox.question(self, "Exportar tramo",
-                                                 f"Se van a crear {b - a + 1} imágenes. ¿Continuar?") != QMessageBox.Yes:
-            return
-        fmt, ok = QInputDialog.getItem(self, "Exportar tramo", "Formato:", list(ops.IMAGE_FORMATS), 0, False)
-        if not ok:
-            return
-        ext = ops.IMAGE_FORMATS[fmt]
+        from .dialogs.tools_dialogs import FramesExportDialog
         idx = self.state.index
+        r = self._range()
+        dlg = FramesExportDialog(len(idx), r, self)
+        if not dlg.exec():
+            return
+        a, b = (r if (dlg.scope() == "tramo" and r) else (0, len(idx) - 1))
+        n = b - a + 1
+        if n > 3000 and QMessageBox.question(
+                self, "Exportar fotogramas", f"Se van a crear {n} imágenes"
+                + (" (y otras tantas con la marca impresa)" if dlg.stamp.isChecked() else "")
+                + ". Puede tardar y ocupar mucho espacio. ¿Continuar?") != QMessageBox.Yes:
+            return
+        ext = ops.IMAGE_FORMATS[dlg.fmt.currentText()]
+        stamp_imgs = dlg.stamp.isChecked()
         stem = Path(self.state.path).stem
-        base = ask_dir(self, self.case.sub("fotogramas"),
-                       f"¿Dónde guardar los {b - a + 1} fotogramas? (se creará una subcarpeta)")
+        case = self.case
+        base = ask_dir(self, case.sub("fotogramas"), f"¿Dónde guardar los {n} fotogramas? (se creará una subcarpeta)")
         if base is None:
             return
-        out_dir = ops.unique_path(base / f"{stem}_f{a:06d}-f{b:06d}")
+        out_dir = ops.unique_path(base / (f"{stem}_todos_f{a:06d}-f{b:06d}" if (a, b) == (0, len(idx) - 1)
+                                          else f"{stem}_f{a:06d}-f{b:06d}"))
         out_dir.mkdir(parents=True, exist_ok=True)
-        run_with_progress(self, f"Exportando {b - a + 1} fotogramas", ops.export_sequence, self.state.path, out_dir,
-                          stem, ext, idx.times[a], idx.times[b], a, idx.duration_of(a),
-                          on_done=lambda res, _s=self.state.source(): finish(self, self.case, _s, "Exportación de secuencia", res,
-                                                     {"desde": a, "hasta": b}))
+        src, sha0, snap_times = self.state.path, self.sha_of(self.state.path), list(idx.times[a:b + 1])
+        exact_idx = bool(getattr(idx, "exact", False))
+        t_a, t_b, gap = idx.times[a], idx.times[b], idx.seek_gap(a)
+
+        def job(progress=None, cancelled=None):
+            from .hashing import sha256
+            sub = (lambda v: progress(0.7 * v)) if progress else None
+            res = ops.export_sequence(src, out_dir, stem, ext, t_a, t_b, a, gap, sub, cancelled, count=n,
+                                      times=snap_times)
+            stamped = []
+            if stamp_imgs:
+                sd = out_dir / "con_marca_de_tiempo"
+                sd.mkdir(exist_ok=True)
+                for k, f in enumerate(res.outputs):
+                    if cancelled and cancelled():
+                        raise RuntimeError("Operación cancelada")
+                    t = snap_times[k]
+                    o = sd / (Path(f).stem + "_marca.png")
+                    ops.annotate_image(f, o, [f"Fotograma {a + k}  ·  {human_time(t)}  ({t:.6f} s)",
+                                              f"Origen: {Path(src).name}"])
+                    stamped.append(str(o))
+                    if progress and k % 20 == 0:
+                        progress(0.7 + 0.15 * k / max(1, len(res.outputs)))
+            csv_path = out_dir / f"{stem}_indice_fotogramas.csv"
+            ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, res.outputs, None, stamped)
+            res.outputs += stamped + [str(csv_path)]
+            res.src_sha = sha0 or sha256(src)
+            return res
+
+        def done(res):
+            from .state import SourceRef
+            finish(self, case, SourceRef(src, res.src_sha), "Exportación de fotogramas", res,
+                   {"desde": a, "hasta": b, "fotogramas": n, "alcance": "vídeo entero" if (a, b) == (0, len(idx) - 1)
+                    else "tramo", "marca_impresa": stamp_imgs,
+                    "indice": "exacto" if exact_idx else "provisional (análisis sin terminar)"})
+
+        run_with_progress(self, f"Exportando {n} fotogramas", job, on_done=done)
 
     def cut(self):
         if not self._need_video():
@@ -2659,7 +2823,7 @@ class MainWindow(QMainWindow):
         ProcessDialog(self.state, self.case, rng, self.view_filter_chain(), self.view.visible_video_rect(),
                       self.tmp, self).exec()
 
-    def _adjust_description(self) -> str:
+    def _adjust_description(self, full: bool = False) -> str:
         """Los ajustes de imagen activos, en palabras (para fichas y registro)."""
         names = {"brightness": "brillo", "contrast": "contraste", "gamma": "gamma", "saturation": "saturación"}
         parts = [f"{names[k]} {sl.value():+d}" for k, sl in self.sliders.items() if sl.value()]
@@ -2673,11 +2837,18 @@ class MainWindow(QMainWindow):
             parts.append("ecualizar histograma")
         if self.gray.isChecked():
             parts.append("escala de grises")
+        if full and self.deint.isChecked():
+            parts.append("desentrelazado")
+        if full and int(self.rot.currentData() or 0) % 360:
+            parts.append(f"giro {int(self.rot.currentData()) % 360}°")
         return ", ".join(parts) or "ninguno"
 
-    def view_filter_chain(self) -> list[str]:
-        """Ajustes de imagen del visor traducidos a filtros de FFmpeg, en el mismo orden."""
+    def view_filter_chain(self, full: bool = False) -> list[str]:
+        """Ajustes de imagen del visor traducidos a filtros de FFmpeg, en el mismo orden. Con `full`
+        incluye además el desentrelazado y el giro manual (lo que se ve en pantalla)."""
         out = []
+        if full and self.deint.isChecked():
+            out.append("bwdif=mode=send_frame")
         eq = ops.eq_filter(*self.view_eq())
         if eq:
             out.append(eq)
@@ -2692,6 +2863,10 @@ class MainWindow(QMainWindow):
             out.append(lv)
         if self.curve.currentData():
             out.append(self.curve.currentData())
+        if full:
+            rot = int(self.rot.currentData() or 0) % 360
+            out += {90: ["transpose=clock"], 180: ["transpose=clock", "transpose=clock"],
+                    270: ["transpose=cclock"]}.get(rot, [])
         return out
 
     def export_gif(self):
@@ -2741,15 +2916,21 @@ class MainWindow(QMainWindow):
         if out is None:
             return
 
-        def done(res):
+        case = self.case
+
+        def job(progress=None, cancelled=None):
             from .hashing import sha256
-            self.case.log("Vídeo a partir de imágenes", entrada=None, entrada_sha256=None,
-                          salidas=ops.outputs_with_hash(res.outputs), comando=res.command,
-                          detalles={"imagenes": [{"archivo": f, "sha256": sha256(f)} for f in files], "fps": fps,
-                                    "perfil": preset})
+            res = ops.images_to_video(files, out, fps, preset, progress=progress, cancelled=cancelled)
+            res.inputs_sha = [{"archivo": f, "sha256": sha256(f)} for f in files]  # en segundo plano
+            return res
+
+        def done(res):
+            case.log("Vídeo a partir de imágenes", entrada=None, entrada_sha256=None,
+                     salidas=[{"archivo": p, "sha256": (res.hashes or {}).get(p)} for p in res.outputs],
+                     comando=res.command, detalles={"imagenes": res.inputs_sha, "fps": fps, "perfil": preset})
             toast(self, "Vídeo creado", Path(out).name, folder=str(out.parent))
 
-        run_with_progress(self, "Imágenes a vídeo", ops.images_to_video, files, out, fps, preset, on_done=done)
+        run_with_progress(self, "Imágenes a vídeo", job, on_done=done)
 
     def photos(self):
         initial = [self.state.path] if self.state.is_image and self.state.path else []
@@ -2961,6 +3142,12 @@ class MainWindow(QMainWindow):
         self.pl_index = (self.pl_index + d) % len(pl)
         self.open_file(pl[self.pl_index], new_tab=False)
         self.statusBar().showMessage(f"Lista: {self.pl_index + 1} de {len(pl)}", 4000)
+
+    def set_watch_indicator(self, folder):
+        if folder:
+            self.watch_lbl.setText(f"👁 Vigilando {Path(folder).name}")
+            self.watch_lbl.setToolTip(f"Carpeta vigilada: {folder}\nClic para ver o detener")
+        self.watch_lbl.setVisible(bool(folder))
 
     def watch_folder(self):
         from .dialogs.watch_dialog import WatchDialog
@@ -3212,12 +3399,18 @@ class MainWindow(QMainWindow):
                        "Guardar vídeo con el audio nuevo", [self.state.path, f])
         if out is None:
             return
-        from .hashing import sha256
-        details = {"audio": f, "audio_sha256": sha256(f), "modo": m, "desfase_ms": off}
-        run_with_progress(self, "Audio", ops.replace_audio, self.state.path, f, out, m, off / 1000.0,
-                          duration=self._dur(),
-                          on_done=lambda r, _s=self.state.source(): finish(self, self.case, _s, "Sustitución/adición de audio", r,
-                                                   details))
+        details = {"audio": f, "modo": m, "desfase_ms": off}
+        src, dur, case, snap = self.state.path, self._dur(), self.case, self.state.source()
+
+        def job(progress=None, cancelled=None):
+            from .hashing import sha256
+            res = ops.replace_audio(src, f, out, m, off / 1000.0, progress=progress, cancelled=cancelled,
+                                    duration=dur)
+            details["audio_sha256"] = sha256(f)  # huella del audio en segundo plano
+            return res
+
+        run_with_progress(self, "Audio", job,
+                          on_done=lambda r: finish(self, case, snap, "Sustitución/adición de audio", r, details))
 
     def normalize_audio(self):
         if not self.state.path or self.state.is_image:
@@ -3412,21 +3605,24 @@ class MainWindow(QMainWindow):
             self._update_measure()
 
     def _measure_values(self) -> dict | None:
+        """A y B se conservan tal como se marcaron (A puede ser posterior a B); el intervalo y la
+        velocidad se calculan con el valor absoluto y se indica el sentido."""
         a, b = self.meas["a"], self.meas["b"]
         idx = self.state.index
-        if a is None or b is None or not len(idx):
+        if a is None or b is None or not len(idx) or not (0 <= a < len(idx)) or not (0 <= b < len(idx)):
             return None
-        a, b = sorted((a, b))
-        dt = idx.times[b] - idx.times[a]
-        n = b - a
+        lo, hi = sorted((a, b))
+        dt = idx.times[hi] - idx.times[lo]
+        n = hi - lo
         vs = media.main_video_stream(self.state.info or {}) or {}
         fps = media.parse_rate(vs.get("r_frame_rate"))
         an = self.state.analysis
         distinct = None
-        if an and b < len(an.near_dup):
-            distinct = sum(1 for i in range(a + 1, b + 1) if not an.near_dup[i])
+        if an and hi < len(an.near_dup):
+            distinct = sum(1 for i in range(lo + 1, hi + 1) if not an.near_dup[i])
         d = self.dist.value()
         return {"a": a, "b": b, "ta": idx.times[a], "tb": idx.times[b], "frames": n, "dt": dt,
+                "sentido": "B posterior a A" if b > a else ("B anterior a A" if b < a else "mismo fotograma"),
                 "dt_nominal": n / fps if fps else None, "fps": fps, "distinct": distinct, "dist": d,
                 "ms": d / dt if d and dt > 0 else None}
 
@@ -3442,7 +3638,12 @@ class MainWindow(QMainWindow):
             self.meas_out.setText("Marque el punto A y el punto B (teclas A y B) en los fotogramas que quiera medir.")
             self.speed_out.setText("—")
             return
-        lines = [f"<b>{v['frames']}</b> intervalos de fotograma · <b>{v['dt']:.6f} s</b> reales"]
+        if v["a"] == v["b"]:
+            self.meas_out.setText("A y B están en el mismo fotograma: no hay intervalo que medir.")
+            self.speed_out.setText("—")
+            return
+        lines = [f"<b>{v['frames']}</b> intervalos de fotograma · <b>{v['dt']:.6f} s</b> de intervalo PTS "
+                 f"({v['sentido']})"]
         if v["dt_nominal"] is not None:
             diff = v["dt_nominal"] - v["dt"]
             warn = abs(diff) > max(0.0005, 0.01 * v["dt"])
@@ -3453,7 +3654,8 @@ class MainWindow(QMainWindow):
             lines.append(f"{v['distinct']} fotogramas distintos (sin contar repetidos)")
         self.meas_out.setText("<br>".join(lines))
         if v["ms"]:
-            self.speed_out.setText(f"{v['ms'] * 3.6:.2f} km/h  ·  {v['ms']:.2f} m/s")
+            self.speed_out.setText(f"≈ {v['ms'] * 3.6:.1f} km/h  ·  {v['ms']:.2f} m/s (media, según los tiempos del "
+                                   "archivo)")
         else:
             self.speed_out.setText("Indique la distancia para calcular la velocidad")
 
@@ -3463,18 +3665,26 @@ class MainWindow(QMainWindow):
             return ""
         t = (f"Archivo: {self.state.path}\nSHA-256: {self.state.sha256}\n"
              f"Punto A: fotograma {v['a']} ({v['ta']:.6f} s)\nPunto B: fotograma {v['b']} ({v['tb']:.6f} s)\n"
-             f"Intervalos: {v['frames']}\nTiempo real: {v['dt']:.6f} s\n")
+             f"Sentido: {v['sentido']}\n"
+             f"Intervalos: {v['frames']}\nIntervalo PTS (tiempos de presentación del archivo): {v['dt']:.6f} s\n"
+             "Nota: el intervalo PTS equivale al tiempo real de la escena solo si el reloj de la cámara y la "
+             "grabación son fieles.\n")
         if v["dt_nominal"] is not None:
             t += f"Tiempo con fps declarados ({v['fps']:.3f}): {v['dt_nominal']:.6f} s\n"
         if v["distinct"] is not None:
             t += f"Fotogramas distintos: {v['distinct']}\n"
         if v["ms"]:
-            t += f"Distancia: {v['dist']:.2f} m\nVelocidad: {v['ms']:.3f} m/s = {v['ms'] * 3.6:.2f} km/h\n"
+            t += (f"Distancia: {v['dist']:.2f} m\nVelocidad media: {v['ms']:.2f} m/s ≈ {v['ms'] * 3.6:.1f} km/h "
+                  "(distancia / intervalo PTS)\n")
         return t
 
     def log_measure(self):
         v = self._measure_values()
         if not v:
+            return
+        if not self.state.sha256:
+            QMessageBox.information(self, "Medición", "Espere a que termine de calcularse la huella SHA-256 del "
+                                                      "archivo: la medición se registra siempre con ella.")
             return
         self.case.log("Medición entre fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
                       detalles={k: (round(x, 6) if isinstance(x, float) else x) for k, x in v.items()})
@@ -3621,6 +3831,17 @@ class MainWindow(QMainWindow):
             f"Iconos: Lucide (ISC)<br>Configuración: {config_dir()}"))
 
     def closeEvent(self, e):
+        running = bool(self.tasks.tasks)
+        if running and QMessageBox.question(
+                self, APP_NAME, "Hay tareas en marcha. Si cierra ahora se cancelan y sus archivos a medio crear se "
+                                "eliminan. ¿Cerrar de todos modos?") != QMessageBox.Yes:
+            e.ignore()
+            return
+        if self.case.pending:
+            QMessageBox.warning(self, APP_NAME, f"{len(self.case.pending)} anotación(es) del registro de custodia no se "
+                                                f"han podido guardar en la carpeta del caso ({self.case.error}).\n\n"
+                                                "No se pierden: quedan guardadas aparte y se añadirán al registro la "
+                                                "próxima vez que abra este caso.")
         if self.isFullScreen():
             self.toggle_fullscreen()
         self.settings.setValue("geometry", self.saveGeometry())

@@ -20,6 +20,14 @@ def selftest(dest: str | None) -> int:
         res["ffmpeg"] = tools.ffmpeg_version()
         res["ffprobe"] = tools.ffprobe()
         ok &= res["ffmpeg"] != "desconocida"
+        # filtros de los que dependen funciones de la aplicación (drawtext: datos impresos en el vídeo)
+        from . import operations as ops
+        res["ffmpeg_filters"] = {f: ops.has_filter(f) for f in ("drawtext", "bwdif", "vidstabdetect", "loudnorm",
+                                                                 "colorlevels", "curves", "histeq", "mpdecimate")}
+        missing = [f for f, v in res["ffmpeg_filters"].items() if not v]
+        if missing:
+            res["ffmpeg_filters_missing"] = missing
+            ok = False
     except Exception as e:  # noqa: BLE001
         res["ffmpeg_error"] = str(e)
         ok = False

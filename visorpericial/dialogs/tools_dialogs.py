@@ -342,3 +342,50 @@ class ExportFrameDialog(QDialog):
         lay.addWidget(bb)
         self.setMinimumWidth(420)
         lay.setAlignment(Qt.AlignTop)
+
+
+class FramesExportDialog(QDialog):
+    """Exportar fotogramas como imágenes: vídeo entero o tramo, formato y marca de tiempo impresa."""
+
+    def __init__(self, total: int, rng: tuple[int, int] | None, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QButtonGroup, QRadioButton
+        self.setWindowTitle("Exportar fotogramas como imágenes")
+        lay = QVBoxLayout(self)
+        self.r_all = QRadioButton(f"Vídeo entero ({total} fotogramas)")
+        self.r_rng = QRadioButton(f"Tramo marcado: fotogramas {rng[0]}–{rng[1]} ({rng[1] - rng[0] + 1})" if rng
+                                  else "Tramo marcado (marque antes la entrada I y la salida O)")
+        self.r_rng.setEnabled(bool(rng))
+        g = QButtonGroup(self)
+        g.addButton(self.r_all)
+        g.addButton(self.r_rng)
+        (self.r_rng if rng else self.r_all).setChecked(True)
+        lay.addWidget(self.r_all)
+        lay.addWidget(self.r_rng)
+        form = QFormLayout()
+        self.fmt = QComboBox()
+        self.fmt.addItems(list(ops.IMAGE_FORMATS))
+        form.addRow("Formato:", self.fmt)
+        lay.addLayout(form)
+        self.stamp = QCheckBox("Crear también una copia de cada imagen con el nº de fotograma y la marca de\n"
+                               "tiempo impresos en una banda inferior (subcarpeta aparte)")
+        lay.addWidget(self.stamp)
+        note = QLabel("Cada imagen es el fotograma original, sin ajustes, y lleva en el nombre su número y su "
+                      "marca de tiempo (p. ej. «video_f000125_t00-00-05.000.png»). Se crea además un índice CSV "
+                      "con el número, el tiempo exacto y la huella SHA-256 de cada imagen.")
+        note.setObjectName("muted")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Exportar")
+        bb.button(QDialogButtonBox.Ok).setObjectName("primary")
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.setMinimumWidth(480)
+
+    def scope(self) -> str:
+        return "tramo" if self.r_rng.isChecked() else "todo"
+
+    def go(self):
+        self.accept()

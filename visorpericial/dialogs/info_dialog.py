@@ -362,7 +362,7 @@ class InfoDialog(QDialog):
                 rows.append((sec, "Fotogramas totales", str(st.get("frames"))))
                 near, exact = st.get("near_duplicates") or 0, st.get("exact_duplicates") or 0
                 rows.append((sec, "Fotogramas duplicados",
-                             f"{near} ({st.get('near_duplicates_pct', 0):.2f} %), de ellos {exact} idénticos bit a bit"))
+                             f"{near} ({st.get('near_duplicates_pct', 0):.2f} %), de ellos {exact} con la misma suma de control"))
                 if st.get("cfr") is None:
                     kind = "—"
                 elif st.get("cfr"):
@@ -434,7 +434,7 @@ class InfoDialog(QDialog):
             ("Intervalo mínimo / máximo", f"{f6(st.get('min_interval'))} / {f6(st.get('max_interval'))} s"),
             ("Intervalos irregulares (±10 %)", f"{st.get('irregular_intervals')} ({st.get('irregular_pct', 0):.2f} %)"),
             ("Saltos de tiempo (> 1,5 × intervalo)", st.get("gaps")),
-            ("Fotogramas idénticos al anterior (bit a bit)", st.get("exact_duplicates")),
+            ("Fotogramas idénticos al anterior (misma suma de control)", st.get("exact_duplicates")),
             ("Fotogramas sin cambios apreciables (incluye idénticos)",
              f"{st.get('near_duplicates')} ({st.get('near_duplicates_pct', 0):.2f} %)"),
             ("Fotogramas distintos", st.get("unique_frames")),

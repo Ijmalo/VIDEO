@@ -77,6 +77,17 @@ def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress =
 def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                 cancelled: Cancelled = None, stderr_tail: list[str] | None = None) -> list[str]:
     cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + args
+    # archivo de salida (último argumento): si se cancela o falla, no se deja a medio escribir
+    last = args[-1] if args else "-"
+    out_file = Path(last) if (last not in ("-",) and not last.startswith("-") and "%" not in last) else None
+    fresh = out_file is not None and not out_file.exists()
+
+    def _discard():
+        if fresh and out_file is not None:
+            try:
+                out_file.unlink(missing_ok=True)
+            except OSError:
+                pass
     proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     import threading
     err_lines: list[str] = []
@@ -100,12 +111,14 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
         if cancelled and cancelled():
             proc.kill()
             proc.wait()
+            _discard()
             raise RuntimeError("Operación cancelada")
     proc.wait()
     th.join(timeout=2)
     if stderr_tail is not None:
         stderr_tail[:] = err_lines
     if proc.returncode != 0:
+        _discard()
         raise RuntimeError("FFmpeg devolvió un error:\n" + "\n".join(err_lines[-12:]))
     if progress:
         progress(1.0)
@@ -517,39 +530,98 @@ def images_to_video(files: list[str], out: Path, fps: float, preset: str, progre
 IMAGE_FORMATS = {"PNG (sin pérdida)": ".png", "TIFF (sin pérdida)": ".tiff", "JPG (calidad máxima)": ".jpg"}
 
 
-def export_frame(src: str, out: Path, t: float, frame_dur: float, stream_index: int | None = None,
+def _valid_image(path: Path) -> bool:
+    try:
+        if not path.exists() or path.stat().st_size == 0:
+            return False
+        open_image(str(path)).load()
+        return True
+    except Exception:
+        return False
+
+
+def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | None = None,
                  filters: list[str] | None = None) -> Result:
-    """Extrae el fotograma con tiempo de presentación t (relativo al inicio). Sin `filters` es el
-    fotograma original; con ellos, una copia derivada con esos ajustes de imagen aplicados."""
-    ss = max(0.0, t - frame_dur * 0.25)
+    """Extrae el fotograma con tiempo de presentación t (relativo al inicio). `gap` es el intervalo
+    más corto con sus vecinos (FrameIndex.seek_gap): se busca un cuarto de ese intervalo antes de t,
+    así nunca se toma el fotograma anterior. Sin `filters` es el fotograma original; con ellos,
+    una copia derivada con esos ajustes de imagen aplicados.
+    Se escribe primero en un temporal y solo se publica si es una imagen válida: un archivo que
+    ya existiera con ese nombre nunca pasa por el resultado."""
+    ss = max(0.0, t - gap * 0.25)
     vmap = ["-map", f"0:{stream_index}"] if stream_index is not None else ["-map", "0:V:0"]
     q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
     vf = ["-vf", ",".join(filters)] if filters else []
+    tmp = out.with_name(f".tmp_{os.getpid()}_{id(out)}{out.suffix}")
+    tmp.unlink(missing_ok=True)
     args = ["-ss", fmt_t(ss), "-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + vf + q + [
-        "-update", "1", str(out)]
-    cmd = run_ffmpeg(args)
+        "-update", "1", str(tmp)]
+    try:
+        cmd = run_ffmpeg(args)
+        if not _valid_image(tmp):
+            raise RuntimeError(f"No se pudo extraer el fotograma de {t:.6f} s: FFmpeg no produjo ninguna imagen "
+                               "(¿tiempo fuera del vídeo o archivo dañado?). No se ha guardado nada.")
+        os.replace(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    cmd = [str(out) if c == str(tmp) else c for c in cmd]
     return Result([str(out)], cmd)
 
 
 def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: float, end_t: float,
-                    first_frame: int, frame_dur: float, progress: Progress = None,
-                    cancelled: Cancelled = None) -> Result:
-    """Exporta todos los fotogramas entre dos tiempos (incluidos). Los archivos se nombran
-    con el número de fotograma del vídeo original."""
-    ss = max(0.0, start_t - frame_dur * 0.25)
-    dur = end_t - ss + frame_dur * 0.5
+                    first_frame: int, gap: float, progress: Progress = None,
+                    cancelled: Cancelled = None, count: int | None = None,
+                    times: list[float] | None = None) -> Result:
+    """Exporta los fotogramas del tramo (incluidos los extremos). Los archivos se nombran con el
+    número de fotograma del vídeo original. Con `count` (nº de fotogramas del tramo) se extraen
+    exactamente esos y se comprueba que han salido todos; `gap` como en export_frame."""
+    ss = max(0.0, start_t - gap * 0.25)
+    dur = end_t - ss + gap * 0.5
     tmp_pattern = out_dir / f".tmp_{prefix}_%08d{ext}"
+    for f in out_dir.glob(f".tmp_{prefix}_*{ext}"):
+        f.unlink(missing_ok=True)
     q = ["-q:v", "1"] if ext in (".jpg", ".jpeg") else []
-    args = ["-ss", fmt_t(ss), "-i", src, "-t", fmt_t(dur), "-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
+    limit = ["-frames:v", str(count)] if count else ["-t", fmt_t(dur)]
+    args = ["-ss", fmt_t(ss), "-i", src] + limit + ["-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
         str(tmp_pattern)]
     cmd = run_ffmpeg(args, dur, progress, cancelled)
     files = sorted(out_dir.glob(f".tmp_{prefix}_*{ext}"))
+    if count and len(files) != count:
+        for f in files:
+            f.unlink(missing_ok=True)
+        raise RuntimeError(f"Se esperaban {count} fotogramas y FFmpeg extrajo {len(files)}. No se ha guardado nada "
+                           "para no entregar imágenes que no correspondan al tramo.")
     outs = []
     for i, f in enumerate(files):
-        dest = unique_path(out_dir / f"{prefix}_f{first_frame + i:06d}{ext}")
+        # con `times`, la marca de tiempo va también en el nombre (sin «:», que Windows no admite)
+        stamp = f"_t{time_tag(times[i])}" if times and i < len(times) else ""
+        dest = unique_path(out_dir / f"{prefix}_f{first_frame + i:06d}{stamp}{ext}")
         os.replace(f, dest)
         outs.append(str(dest))
     return Result(outs, cmd)
+
+
+def time_tag(t: float) -> str:
+    """00:01:02.345 → «00-01-02.345» (válido en nombres de archivo de Windows y macOS)."""
+    from .media import human_time
+    return human_time(t).replace(":", "-")
+
+
+def write_frame_index(csv_path: Path, frames: list[int], times: list[float], files: list[str],
+                      hashes: dict[str, str] | None = None, stamped: list[str] | None = None) -> None:
+    """Índice de la exportación: nº de fotograma, tiempo exacto, archivo y su SHA-256."""
+    import csv
+    from .hashing import sha256
+    from .media import human_time
+    with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f, delimiter=";")
+        w.writerow(["fotograma", "tiempo_s", "tiempo", "archivo", "sha256"] + (["copia_con_marca"] if stamped else []))
+        for k, (n, t, fn) in enumerate(zip(frames, times, files)):
+            h = (hashes or {}).get(fn) or sha256(fn)
+            row = [n, f"{t:.6f}", human_time(t), Path(fn).name, h]
+            if stamped:
+                row.append(Path(stamped[k]).name if k < len(stamped) else "")
+            w.writerow(row)
 
 
 # --------------------------------------------------------------------------- fotografías
