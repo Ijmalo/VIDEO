@@ -58,7 +58,7 @@ SHORTCUTS = [
                ("Rueda", "Ampliar hacia el puntero"), ("Arrastrar", "Mover la imagen ampliada"),
                ("Mayús + arrastrar", "Ampliar una zona"), ("Doble clic", "Ver la imagen completa"),
                ("+ / − / 0", "Ampliar / reducir / ver todo"),
-               ("Z", "Lupa de píxeles reales"), ("Alt + rueda", "Aumento de la lupa"),
+               ("P", "Mostrar / ocultar el panel lateral"), ("Z", "Lupa de píxeles reales"), ("Alt + rueda", "Aumento de la lupa"),
                (f"{MOD} + rueda en la línea de tiempo", "Ampliar la línea de tiempo")]),
     ("Trackpad del portátil", [("Pellizcar", "Ampliar / reducir hacia los dedos (imagen y línea de tiempo)"),
                                ("Dos dedos (con zoom)", "Mover la imagen ampliada"),
@@ -212,7 +212,11 @@ class MainWindow(QMainWindow):
         st = self.settings.value("windowState")
         if st is not None:
             self.restoreState(st)
-        self.panel_act.setChecked(self.dock.isVisible() if st is not None else True)
+        # El panel lateral se abre siempre visible a la derecha. (Antes se leía dock.isVisible() con la
+        # ventana aún sin mostrar, que siempre da False: al segundo arranque el panel salía oculto y
+        # quedaba así guardado.)
+        self.dock.show()
+        self.panel_act.setChecked(True)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -623,6 +627,10 @@ class MainWindow(QMainWindow):
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
         tb.addWidget(_tb(icon="keyboard", tip="Atajos de teclado (?)", slot=self.show_keys))
+        # acceso rápido al panel lateral (Imagen, Archivo, Tramo, Medir): siempre visible al arrancar
+        self.panel_btn = _tb(icon="panel-right", tip="Mostrar u ocultar el panel lateral (P)", checkable=True)
+        self.panel_btn.setChecked(True)
+        tb.addWidget(self.panel_btn)
 
     def _build_side_panel(self):
         dock = QDockWidget("", self)
@@ -1071,8 +1079,11 @@ class MainWindow(QMainWindow):
         self._dup_badge_toggled(self.dup_act.isChecked())
         v.addAction(self.dup_act)
         self.panel_act = QAction("Mostrar panel lateral", self, checkable=True)
+        self.panel_act.setShortcut(QKeySequence("P"))
         self.panel_act.setChecked(True)
         self.panel_act.toggled.connect(self.dock.setVisible)
+        self.panel_act.toggled.connect(self.panel_btn.setChecked)
+        self.panel_btn.toggled.connect(self.panel_act.setChecked)
         v.addAction(self.panel_act)
         tm = v.addMenu("Tema")
         grp = QActionGroup(self)

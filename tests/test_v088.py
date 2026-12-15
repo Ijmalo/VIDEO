@@ -86,3 +86,21 @@ def test_timeline_pinch(app):
     t.duration, t.view0, t.view1 = 100.0, 0.0, 100.0
     QApplication.sendEvent(t, _gesture(Qt.ZoomNativeGesture, 1.0))
     assert t.view1 - t.view0 == pytest.approx(50.0)
+
+
+def test_side_panel_visible_on_every_start(app, tmp_path, monkeypatch):
+    """0.8.9.1: el panel lateral salía oculto desde el segundo arranque."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    from visorpericial.mainwindow import MainWindow
+    for _ in range(2):
+        w = MainWindow()
+        w.show()
+        app.processEvents()
+        assert w.dock.isVisible() and w.panel_act.isChecked() and w.panel_btn.isChecked()
+        w.panel_btn.click()  # botón de acceso rápido: oculta
+        assert not w.dock.isVisible() and not w.panel_act.isChecked()
+        w.panel_act.trigger()  # menú o tecla P: muestra, y el botón lo refleja
+        assert w.dock.isVisible() and w.panel_btn.isChecked()
+        w.panel_btn.click()  # se cierra con el panel oculto: al volver a abrir debe salir igualmente
+        w.close()
+        app.processEvents()
