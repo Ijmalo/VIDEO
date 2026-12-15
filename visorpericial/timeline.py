@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
@@ -310,18 +310,31 @@ class Timeline(QWidget):
         self._hover = None
         self.update()
 
+    def _zoom_at(self, x: float, k: float):
+        """Escala la parte visible por k (<1 amplía) dejando fijo el instante bajo x."""
+        anchor = self._t(x)
+        span = max(0.5, min(self.duration, self._span() * k))
+        v0 = anchor - (anchor - self.view0) * span / self._span()
+        v0 = max(0.0, min(self.duration - span, v0))
+        self.view0, self.view1 = v0, v0 + span
+        self.update()
+
+    def event(self, e):
+        # Trackpad del Mac: pellizcar amplía la línea de tiempo hacia el puntero.
+        if e.type() == QEvent.NativeGesture and e.gestureType() == Qt.ZoomNativeGesture and self.duration:
+            k = 1.0 + e.value()
+            if k > 0:
+                self._zoom_at(e.position().x(), 1.0 / k)
+            e.accept()
+            return True
+        return super().event(e)
+
     def wheelEvent(self, e):
         if not self.duration:
             return
         if e.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
-            steps = e.angleDelta().y() / 120.0
-            k = 0.8 ** steps
-            anchor = self._t(e.position().x())
-            span = max(0.5, min(self.duration, self._span() * k))
-            v0 = anchor - (anchor - self.view0) * span / self._span()
-            v0 = max(0.0, min(self.duration - span, v0))
-            self.view0, self.view1 = v0, v0 + span
-            self.update()
+            # rueda con Ctrl/Cmd, o pellizco del trackpad en Windows (llega como Ctrl + rueda)
+            self._zoom_at(e.position().x(), 0.8 ** (e.angleDelta().y() / 120.0))
             e.accept()
         elif self.view1 - self.view0 < self.duration:
             ad = e.angleDelta()

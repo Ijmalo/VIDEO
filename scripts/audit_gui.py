@@ -485,6 +485,27 @@ def run(W):
             problem(f"la recodificación con modo pericial solo aquí se registró como {e.get('modo')}")
         if W.mode_lbl.text() != "⚡ Modo rápido": problem("el modo global cambió al usar el pericial solo aquí")
     S("comprobar modo de la recodificación", mode4, wait=False)
+    # ---------------- gestos del trackpad
+    def pad1():
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QNativeGestureEvent, QPointingDevice, QWheelEvent
+        W.view.reset_view()
+        W.goto_frame(30)
+        c = QPointF(W.view.width() / 2, W.view.height() / 2)
+        def wheel(px, ph):
+            QApplication.sendEvent(W.view, QWheelEvent(c, W.view.mapToGlobal(c), QPoint(px, 0), QPoint(px * 3, 0),
+                                                       Qt.NoButton, Qt.NoModifier, ph, False))
+        PAD["wheel"] = lambda: (wheel(0, Qt.ScrollBegin), wheel(-70, Qt.ScrollUpdate), wheel(0, Qt.ScrollEnd))
+        dev = QPointingDevice.primaryPointingDevice()
+        QApplication.sendEvent(W.view, QNativeGestureEvent(Qt.ZoomNativeGesture, dev, 2, c, c, c, 1.0, QPointF(0, 0)))
+        if abs(W.view.zoom_factor() - 2.0) > 0.01: problem(f"pellizcar no amplía (zoom {W.view.zoom_factor()})")
+        W.view.reset_view()
+    PAD = {}
+    S("trackpad: pellizcar e ir al fotograma 30", pad1, timeout=30)
+    S("trackpad: deslizar dos dedos a la izquierda", lambda: PAD["wheel"](), timeout=30)
+    def pad2():
+        if W.current_frame() != 31: problem(f"deslizar dos dedos no pasó al fotograma siguiente ({W.current_frame()})")
+    S("trackpad: comprobar fotograma siguiente", pad2, wait=False)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)
     S("fin", end, wait=False)

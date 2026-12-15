@@ -60,6 +60,12 @@ SHORTCUTS = [
                ("+ / − / 0", "Ampliar / reducir / ver todo"),
                ("Z", "Lupa de píxeles reales"), ("Alt + rueda", "Aumento de la lupa"),
                (f"{MOD} + rueda en la línea de tiempo", "Ampliar la línea de tiempo")]),
+    ("Trackpad del portátil", [("Pellizcar", "Ampliar / reducir hacia los dedos (imagen y línea de tiempo)"),
+                               ("Dos dedos (con zoom)", "Mover la imagen ampliada"),
+                               ("Dos dedos a izquierda / derecha", "Fotograma siguiente / anterior (o foto)"),
+                               ("Dos dedos en la línea de tiempo", "Desplazar la línea de tiempo ampliada"),
+                               ("Doble toque con dos dedos (Mac)", "Ampliar ahí / ver todo"),
+                               ("Alt + dos dedos con la lupa", "Aumento de la lupa")]),
     ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), ("A / B", "Marcar puntos de medición"),
                          (f"{MOD}+O", "Abrir"),
                          (f"{MOD}+I", "Ficha técnica"), (f"{MOD}+E", "Exportar fotograma"),
@@ -183,6 +189,7 @@ class MainWindow(QMainWindow):
         self.view = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
         self.p = self.view.player
         self.view.fileDropped.connect(self._drop_one)
+        self.view.swipeStep.connect(self._swipe_step)
         self.view.zoomChanged.connect(self._zoom_changed)
         self.view.cursorVideoPos.connect(self._cursor_pos)
 
@@ -2073,6 +2080,13 @@ class MainWindow(QMainWindow):
     def focus_frame_box(self):
         self.frame_spin.setFocus()
         self.frame_spin.selectAll()
+
+    def _swipe_step(self, n: int):
+        """Trackpad: deslizar dos dedos en horizontal pasa fotogramas en un vídeo y fotos en modo foto."""
+        if self.state.is_image:
+            self.photo_step(n)
+        else:
+            self.step(n)
 
     def step(self, n: int):
         if not self.state.path or self.state.is_image:
