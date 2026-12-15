@@ -455,15 +455,10 @@ def run(W):
     # ---------------- modo rápido / modo pericial
     def mode1():
         if W.mode_lbl.text() != "⚡ Modo rápido": problem(f"indicador de modo: {W.mode_lbl.text()}")
-        if not W.ana_pericial.isVisible(): problem("falta «Repetir el análisis en modo pericial» tras el análisis rápido")
-        W.ana_pericial.click()
-    S("modo: repetir el análisis en modo pericial", mode1, timeout=90)
-    def mode2():
-        a = W.state.analysis
-        if not a or a.mode != "pericial": problem("el análisis no se repitió en modo pericial")
-        if W.ana_pericial.isVisible(): problem("el botón sigue visible tras el análisis pericial")
         e = [x for x in W.case.entries() if x.get("accion") == "Análisis de fotogramas"][-1]
-        if not str(e.get("modo", "")).startswith("pericial"): problem(f"registro del análisis con modo {e.get('modo')}")
+        if not str(e.get("modo", "")).startswith("pericial"): problem(f"análisis registrado con modo {e.get('modo')}")
+    S("modo: el análisis va siempre por procesador", mode1, wait=False)
+    def mode2():
         W.set_work_mode("pericial")
         def pre(d):
             if d.modebar.mode != "pericial": problem("Procesar vídeo no empieza en modo pericial")
@@ -477,17 +472,19 @@ def run(W):
         if not str(e.get("modo", "")).startswith("pericial"): problem(f"recodificación registrada con modo {e.get('modo')}")
         if W.mode_lbl.text() != "⚖ Modo pericial": problem("indicador de modo pericial")
         W.set_work_mode("rapido")
-        MSG_CHOICE.append("pericial")  # aviso de exportar fotogramas: «Usar modo pericial esta vez»
-        PRE["FramesExportDialog"] = lambda d: d.r_rng.setChecked(True)
-        W.export_sequence()
-    S("modo rápido: exportar fotogramas eligiendo pericial esta vez", mode3, timeout=120)
+        def pre(d):
+            if d.modebar.mode != "rapido": problem("Procesar vídeo no vuelve al modo rápido")
+            d.modebar.toggle()  # «Usar modo pericial aquí» solo para esta función
+            d.range.setCurrentIndex(d.range.count() - 1)
+        PRE["ProcessDialog"] = pre
+        W.encode()
+    S("modo rápido: procesar vídeo con «Usar modo pericial aquí»", mode3, timeout=180)
     def mode4():
-        if not any(k == "aviso" and t == "Exportar fotogramas" for k, t, _m in LOG[-6:]):
-            problem("no se avisó del modo al exportar fotogramas")
         e = W.case.entries()[-1]
-        if e.get("accion") != "Exportación de fotogramas" or not str(e.get("modo", "")).startswith("pericial"):
-            problem(f"exportación registrada como {e.get('accion')} / {e.get('modo')}")
-    S("comprobar modo de la exportación", mode4, wait=False)
+        if not str(e.get("modo", "")).startswith("pericial"):
+            problem(f"la recodificación con modo pericial solo aquí se registró como {e.get('modo')}")
+        if W.mode_lbl.text() != "⚡ Modo rápido": problem("el modo global cambió al usar el pericial solo aquí")
+    S("comprobar modo de la recodificación", mode4, wait=False)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)
     S("fin", end, wait=False)

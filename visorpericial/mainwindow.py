@@ -824,15 +824,6 @@ class MainWindow(QMainWindow):
         self.ana_bar = QProgressBar()
         self.ana_bar.hide()
         lay.addWidget(self.ana_bar)
-        self.ana_pericial = QPushButton("  Repetir el análisis en modo pericial")
-        self.ana_pericial.setIcon(theme.icon("cpu"))
-        self.ana_pericial.setProperty("iconName", "cpu")
-        self.ana_pericial.setToolTip("El análisis se hizo en modo rápido (tarjeta gráfica). En modo pericial lo hace el "
-                                     "procesador: el recuento de fotogramas y de duplicados es exactamente el mismo en "
-                                     "cualquier equipo, también con grabaciones dañadas.")
-        self.ana_pericial.clicked.connect(lambda: self._start_analysis(self.state.path, "pericial"))
-        self.ana_pericial.hide()
-        lay.addWidget(self.ana_pericial)
         lay.addSpacing(8)
         b = QPushButton("  Ficha técnica completa")
         b.setObjectName("primary")
@@ -1444,7 +1435,6 @@ class MainWindow(QMainWindow):
             pass
         self.state.reset()
         self._seek_reset()
-        self.ana_pericial.hide()
         if self._info_dlg is not None:
             self._info_dlg.hide()
         self.view.set_scrub_image(None)
@@ -1692,16 +1682,14 @@ class MainWindow(QMainWindow):
             self._start_analysis(path)
         self._start_strip()
 
-    def _start_analysis(self, path: str, mode: str | None = None):
+    def _start_analysis(self, path: str):
         if not path:
             return
         self.ana_bar.setValue(0)
         self.ana_bar.show()
-        self.ana_pericial.hide()
-        self.verdict_lbl.setText("Analizando la cadencia de fotogramas" + (" en modo pericial (procesador)…"
-                                                                           if mode == "pericial" else "…"))
+        self.verdict_lbl.setText("Analizando la cadencia de fotogramas…")
         self.state.analysis_running = True
-        self._jobs.append(jobs.start(ops.in_mode(media.analyze_frames, mode), path, self.state.info,
+        self._jobs.append(jobs.start(media.analyze_frames, path, self.state.info,
                                      on_done=lambda a, p=path: self._analysis_done(a, p),
                                      on_fail=lambda m, p=path: self._analysis_failed(m, p),
                                      on_progress=self._analysis_progress))
@@ -1718,7 +1706,6 @@ class MainWindow(QMainWindow):
         level, text = a.verdict()
         color = theme.colors()[{"ok": "ok", "aviso": "warn", "alerta": "alert"}[level]]
         self.verdict_lbl.setText(f"<span style='color:{color};font-size:16pt'>●</span> {text}")
-        self.ana_pericial.setVisible(getattr(a, "mode", "") == "rapido")
         return level, text
 
     def _remap_marks(self, old, new):
@@ -1770,7 +1757,7 @@ class MainWindow(QMainWindow):
         self.case.log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
                       detalles={k: st.get(k) for k in ("frames", "nominal_fps", "real_fps", "fps_from_median", "cfr",
                                                        "exact_duplicates", "near_duplicates", "gaps")},
-                      modo=getattr(a, "mode", None))
+                      modo="pericial")  # el análisis lo hace siempre el procesador
         if level != "ok":
             toast(self, "Atención a la cadencia de fotogramas", text, level="warn" if level == "aviso" else "alert",
                   timeout_ms=12000)
@@ -2786,12 +2773,6 @@ class MainWindow(QMainWindow):
                 + (" (y otras tantas con la marca impresa)" if dlg.stamp.isChecked() else "")
                 + ". Puede tardar y ocupar mucho espacio. ¿Continuar?") != QMessageBox.Yes:
             return
-        mode = self.ask_mode_for("Exportar fotogramas",
-                                 "Con la tarjeta gráfica, la exportación de muchos fotogramas es mucho más rápida, pero "
-                                 "los colores de cada imagen pueden diferir en algún valor mínimo de los que da el "
-                                 "procesador, según el equipo.")
-        if mode is None:
-            return
         ext = ops.IMAGE_FORMATS[dlg.fmt.currentText()]
         stamp_imgs = dlg.stamp.isChecked()
         stem = Path(self.state.path).stem
@@ -2838,7 +2819,8 @@ class MainWindow(QMainWindow):
                     else "tramo", "marca_impresa": stamp_imgs,
                     "indice": "exacto" if exact_idx else "provisional (análisis sin terminar)"})
 
-        run_with_progress(self, f"Exportando {n} fotogramas", ops.in_mode(job, mode), on_done=done)
+        # siempre por procesador (píxeles exactos): se registra como pericial
+        run_with_progress(self, f"Exportando {n} fotogramas", ops.in_mode(job, "pericial"), on_done=done)
 
     def cut(self):
         if not self._need_video():
@@ -3186,17 +3168,16 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ modo de trabajo
     MODE_HELP = (
-        "<b>Modo rápido</b> (por defecto): la tarjeta gráfica decodifica y codifica en todo lo posible: "
-        "análisis de fotogramas, exportación de muchos fotogramas, recodificar, unir, GIF y estabilizar. "
-        "Es mucho más rápido con vídeos pesados.<br><br>"
-        "<b>Modo pericial</b>: el procesador hace lo que debe dar <i>exactamente</i> el mismo resultado en "
-        "cualquier equipo: el análisis de cadencia (recuento de fotogramas, duplicados), los píxeles de los "
-        "fotogramas exportados y la codificación de copias para prueba (reproducible).<br><br>"
-        "Siempre por procesador, en los dos modos: las huellas SHA-256, el fotograma suelto exportado, el "
-        "corte inteligente, los perfiles sin pérdida y los filtros que no tienen versión para la gráfica "
-        "(estabilizar, reducir ruido, invertir).<br><br>"
-        "Cada anotación del registro de custodia indica el modo en que se hizo. En modo rápido, las funciones "
-        "donde importa la exactitud avisan y ofrecen hacerlas en modo pericial solo esa vez.")
+        "<b>Modo rápido</b> (por defecto): la tarjeta gráfica decodifica y codifica al recodificar, recodificar "
+        "varios, unir y crear GIF, con los perfiles «por hardware». Es mucho más rápido con vídeos "
+        "pesados.<br><br>"
+        "<b>Modo pericial</b>: decodifica y codifica el procesador, con perfiles de software: más lento, pero la "
+        "copia es reproducible en cualquier equipo. Recomendado para copias que vayan a ser prueba.<br><br>"
+        "Siempre por procesador, en los dos modos, porque así es igual de rápido o más y el resultado es exacto: "
+        "el análisis de fotogramas, la exportación de fotogramas, las huellas SHA-256, el corte inteligente, los "
+        "perfiles sin pérdida y los filtros que no existen para la gráfica (estabilizar, reducir ruido, invertir)."
+        "<br><br>Cada anotación del registro de custodia indica el modo en que se hizo. En Procesar vídeo y en "
+        "Recodificar varios, «Usar modo pericial aquí» lo aplica solo a esa función.")
 
     def show_mode_help(self):
         QMessageBox.information(self, "Modo de trabajo", self.MODE_HELP)
@@ -3223,40 +3204,6 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("¿Qué cambia entre los dos modos?", self.show_mode_help)
         m.exec(self.mode_lbl.mapToGlobal(self.mode_lbl.rect().topLeft()))
-
-    def ask_mode_for(self, what: str, why: str) -> str | None:
-        """En modo rápido, aviso en las funciones donde la exactitud pericial importa, con la opción de
-        hacer ESA función en modo pericial. Devuelve el modo elegido o None si se cancela."""
-        if ops.MODE == "pericial":
-            return "pericial"
-        key = "mode_choice/" + what
-        remembered = self.settings.value(key, "")
-        if remembered in ("rapido", "pericial"):
-            return remembered
-        box = QMessageBox(self)
-        box.setIcon(QMessageBox.Information)
-        box.setWindowTitle(what)
-        box.setText(f"<b>{what}</b> se hará en modo rápido (tarjeta gráfica).")
-        box.setInformativeText(why + "\n\nSi el resultado es para una prueba pericial, use el modo pericial "
-                                     "(procesador): tarda más, pero el resultado es exacto y reproducible en cualquier "
-                                     "equipo.")
-        b_fast = box.addButton("Seguir en modo rápido", QMessageBox.AcceptRole)
-        b_per = box.addButton("Usar modo pericial esta vez", QMessageBox.ActionRole)
-        box.addButton(QMessageBox.Cancel)
-        cb = QCheckBox("No volver a preguntar para esta función")
-        box.setCheckBox(cb)
-        box.setDefaultButton(b_fast)
-        box.exec()
-        clicked = box.clickedButton()
-        if clicked is b_fast:
-            choice = "rapido"
-        elif clicked is b_per:
-            choice = "pericial"
-        else:
-            return None
-        if cb.isChecked():
-            self.settings.setValue(key, choice)
-        return choice
 
     def set_watch_indicator(self, folder):
         if folder:

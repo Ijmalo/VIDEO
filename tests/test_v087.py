@@ -39,29 +39,17 @@ def test_in_mode_only_for_that_function_and_thread():
     assert r.mode == "pericial" and ops.hw_in() == ["-hwaccel", "auto"]
 
 
-def test_sequence_export_command_by_mode(media_dir, tmp_path):
+def test_frame_work_always_on_cpu(media_dir, tmp_path):
+    """Análisis y exportación de fotogramas: siempre por procesador (medido: la gráfica no era más rápida)."""
     src = str(media_dir / "cfr.mp4")
-    idx = media.analyze_frames(src, media.probe(src)).to_index()
-    d1, d2 = tmp_path / "r", tmp_path / "p"
-    d1.mkdir()
-    d2.mkdir()
     ops.MODE = "rapido"
-    r1 = ops.export_sequence(src, d1, "s", ".png", idx.times[3], idx.times[5], 3, idx.seek_gap(3), count=3)
-    r2 = ops.in_mode(ops.export_sequence, "pericial")(src, d2, "s", ".png", idx.times[3], idx.times[5], 3,
-                                                      idx.seek_gap(3), count=3)
-    assert "-hwaccel" in r1.command and "-hwaccel" not in r2.command
-    assert len(r1.outputs) == len(r2.outputs) == 3
-
-
-def test_analysis_records_mode(media_dir):
-    src = str(media_dir / "cfr.mp4")
-    ops.MODE = "pericial"
     a = media.analyze_frames(src, media.probe(src))
     assert a.mode == "pericial" and "modo rápido" not in a.verdict()[1]
-    ops.MODE = "rapido"
-    b = media.analyze_frames(src, media.probe(src))
-    assert b.mode == "rapido" and "modo rápido" in b.verdict()[1]
-    assert a.times == b.times  # mismo resultado (en este equipo, sin gráfica, decodifica el procesador)
+    idx = a.to_index()
+    d = tmp_path / "r"
+    d.mkdir()
+    r = ops.export_sequence(src, d, "s", ".png", idx.times[3], idx.times[5], 3, idx.seek_gap(3), count=3)
+    assert "-hwaccel" not in r.command and len(r.outputs) == 3
 
 
 def test_custody_logs_mode(tmp_path, monkeypatch):

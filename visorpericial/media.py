@@ -290,10 +290,7 @@ class FrameAnalysis:
 
     def verdict(self) -> tuple[str, str]:
         """Devuelve (nivel, texto) para el semáforo: ok / aviso / alerta."""
-        res = self._verdict()
-        if self.mode == "rapido":
-            return res[0], res[1] + " · análisis en modo rápido (tarjeta gráfica si el equipo lo permite)"
-        return res
+        return self._verdict()
 
     def _verdict(self) -> tuple[str, str]:
         s = self.stats()
@@ -340,19 +337,10 @@ class FrameAnalysis:
 
 def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
                    cancelled: Callable[[], bool] | None = None) -> FrameAnalysis:
-    """En modo rápido decodifica la tarjeta gráfica; si falla (o no saca ningún fotograma) se repite con
-    el procesador. En modo pericial, siempre el procesador: mismo resultado en cualquier equipo."""
-    from . import operations as ops
-    hw = ops.hw_in()
-    if hw:
-        try:
-            a = _analyze_frames(path, info, progress, cancelled, hw)
-            if a.count or a.cancelled:
-                a.mode = "rapido"
-                return a
-        except RuntimeError:
-            if cancelled and cancelled():
-                raise
+    """Siempre con el procesador, en los dos modos de trabajo. Medido en un Mac con VideoToolbox: la
+    gráfica decodifica más deprisa, pero cada fotograma debe volver a la memoria para las sumas de
+    control y la detección de repetidos, y el análisis completo NO salía más rápido (6,6 s frente a
+    5,2 s en H.264 1080p; igual en HEVC). Además, por procesador el resultado es idéntico en cualquier equipo."""
     return _analyze_frames(path, info, progress, cancelled, [])
 
 

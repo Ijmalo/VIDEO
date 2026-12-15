@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.7 (prototipo)
+VISOR PERICIAL 0.8.8 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,16 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.8.8
+---------------------
+- Medido en un Mac con la tarjeta gráfica: el análisis de fotogramas y la exportación de muchos
+  fotogramas NO van más rápido con ella (hay que pasar cada fotograma al procesador igualmente).
+  Por eso ahora se hacen siempre por procesador, en cualquier modo, sin preguntar, y el registro
+  de custodia los anota como «pericial». Se quitan el botón «Repetir el análisis en modo
+  pericial» y el aviso al exportar fotogramas.
+- El modo rápido sigue aplicándose donde sí acelera: recodificar, recodificar varios, unir y GIF
+  (perfiles por tarjeta gráfica). Allí sigue la opción «Usar modo pericial aquí».
 
 Novedades de la 0.8.7
 ---------------------

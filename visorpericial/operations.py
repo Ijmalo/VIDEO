@@ -623,8 +623,9 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
         f.unlink(missing_ok=True)
     q = ["-q:v", "1"] if ext in (".jpg", ".jpeg") else []
     limit = ["-frames:v", str(count)] if count else ["-t", fmt_t(dur)]
-    # modo rápido: decodifica la gráfica (mucho más rápido con vídeos largos); modo pericial: el procesador
-    args = hw_in() + ["-ss", fmt_t(ss), "-i", src] + limit + ["-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
+    # siempre el procesador: con la gráfica no era más rápido (cada fotograma vuelve a la memoria para
+    # codificar el PNG) y así los píxeles son idénticos en cualquier equipo
+    args = ["-ss", fmt_t(ss), "-i", src] + limit + ["-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
         str(tmp_pattern)]
     cmd = run_ffmpeg(args, dur, progress, cancelled)
     files = sorted(out_dir.glob(f".tmp_{prefix}_*{ext}"))
