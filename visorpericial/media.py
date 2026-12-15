@@ -232,6 +232,7 @@ class FrameAnalysis:
     duration: float
     cancelled: bool = False
     partial: str = ""  # si FFmpeg se detuvo con error tras leer parte del vídeo: el motivo
+    mode: str = "pericial"  # «rapido»: decodificado por la tarjeta gráfica; «pericial»: por el procesador
 
     # ---- métricas derivadas
     @property
@@ -289,6 +290,12 @@ class FrameAnalysis:
 
     def verdict(self) -> tuple[str, str]:
         """Devuelve (nivel, texto) para el semáforo: ok / aviso / alerta."""
+        res = self._verdict()
+        if self.mode == "rapido":
+            return res[0], res[1] + " · análisis en modo rápido (tarjeta gráfica si el equipo lo permite)"
+        return res
+
+    def _verdict(self) -> tuple[str, str]:
         s = self.stats()
         if self.partial:
             return "alerta", (f"ANÁLISIS INCOMPLETO: FFmpeg se detuvo tras {self.count} fotogramas "
@@ -333,6 +340,24 @@ class FrameAnalysis:
 
 def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
                    cancelled: Callable[[], bool] | None = None) -> FrameAnalysis:
+    """En modo rápido decodifica la tarjeta gráfica; si falla (o no saca ningún fotograma) se repite con
+    el procesador. En modo pericial, siempre el procesador: mismo resultado en cualquier equipo."""
+    from . import operations as ops
+    hw = ops.hw_in()
+    if hw:
+        try:
+            a = _analyze_frames(path, info, progress, cancelled, hw)
+            if a.count or a.cancelled:
+                a.mode = "rapido"
+                return a
+        except RuntimeError:
+            if cancelled and cancelled():
+                raise
+    return _analyze_frames(path, info, progress, cancelled, [])
+
+
+def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
+                    cancelled: Callable[[], bool] | None = None, hw: list[str] | None = None) -> FrameAnalysis:
     """Decodifica todos los fotogramas del vídeo principal una vez y obtiene para cada uno
     su marca de tiempo, tipo (I/P/B), si es clave, su suma de control (duplicado exacto)
     y si es casi idéntico al anterior (filtro mpdecimate: fotograma congelado o repetido
@@ -344,7 +369,7 @@ def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | No
     vi = vs["index"]
     graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all[o1];"
              f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq[o2]")
-    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0", "-i", path,
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0"] + list(hw or []) + ["-i", path,
            "-filter_complex", graph,
            "-map", "[o1]", "-fps_mode", "passthrough", "-f", "null", "-",
            "-map", "[o2]", "-fps_mode", "passthrough", "-f", "null", "-"]

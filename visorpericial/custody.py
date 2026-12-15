@@ -103,7 +103,8 @@ class CaseFolder:
 
     def log(self, accion: str, entrada: str | None = None, entrada_sha256: str | None = None,
             salidas: list[dict] | None = None, comando: list[str] | str | None = None,
-            detalles: dict | None = None) -> dict:
+            detalles: dict | None = None, modo: str | None = None) -> dict:
+        from . import operations as _ops
         entry = {
             "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
             "accion": accion,
@@ -112,6 +113,7 @@ class CaseFolder:
             "sistema": f"{platform.system()} {platform.release()}",
             "software": f"{APP_NAME} {APP_VERSION}",
             "ffmpeg": tools.ffmpeg_version(),
+            "modo": _ops.MODE_NAMES.get(modo or _ops.current_mode(), modo or _ops.current_mode()),
         }
         if entrada:
             entry["entrada"] = entrada
@@ -183,7 +185,7 @@ class CaseFolder:
 
     def export_csv(self, dest: str) -> None:
         cols = ["fecha", "accion", "usuario", "equipo", "entrada", "entrada_sha256", "salidas", "comando",
-                "detalles", "software", "ffmpeg", "sistema"]
+                "detalles", "modo", "software", "ffmpeg", "sistema"]
         with open(dest, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f, delimiter=";")
             entries = self.entries()

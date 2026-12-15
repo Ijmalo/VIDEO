@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.6 (prototipo)
+VISOR PERICIAL 0.8.7 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,22 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.8.7
+---------------------
+- MODO RÁPIDO (por defecto) y MODO PERICIAL. Se cambia en Ver > Modo de trabajo o pulsando el
+  indicador «⚡ Modo rápido» / «⚖ Modo pericial» de la barra inferior.
+  · Rápido: la tarjeta gráfica decodifica y codifica en todo lo posible, también el análisis de
+    fotogramas y la exportación de muchos fotogramas.
+  · Pericial: el procesador hace lo que debe dar exactamente el mismo resultado en cualquier
+    equipo (análisis de cadencia, píxeles exportados, copias para prueba reproducibles).
+  · En modo rápido, donde importa la exactitud se avisa y se ofrece el modo pericial solo para
+    esa función: «Repetir el análisis en modo pericial» (pestaña Archivo), el aviso al exportar
+    fotogramas (con «No volver a preguntar») y «Usar modo pericial aquí» en Procesar vídeo y en
+    Recodificar varios.
+  · Cada anotación del registro de custodia indica el modo en que se hizo.
+  · Siempre por procesador: huellas SHA-256, fotograma suelto, corte inteligente, perfiles sin
+    pérdida y estabilizar / reducir ruido / invertir (no existen para la tarjeta gráfica).
 
 Novedades de la 0.8.6 (correcciones de la segunda auditoría externa)
 --------------------------------------------------------------------

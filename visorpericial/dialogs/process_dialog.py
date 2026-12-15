@@ -45,6 +45,9 @@ class ProcessDialog(QDialog):
         ops.register_hw_presets()
         self.preset.addItems(ops.available_presets())
         f.addRow("Perfil:", self.preset)
+        from .ops_dialogs import ModeBar
+        self.modebar = ModeBar(self.preset)
+        f.addRow(self.modebar)
         self.range = QComboBox()
         self.range.addItem("Vídeo completo", False)
         if rng:
@@ -103,6 +106,11 @@ class ProcessDialog(QDialog):
         self.denoise.addItems(list(ops.DENOISE))
         self.denoise.setToolTip(explain("Reducir ruido"))
         f.addRow("Reducir ruido:", self.denoise)
+        cpu_note = QLabel("Estabilizar, reducir ruido e invertir solo existen para el procesador: con ellos el "
+                          "proceso tarda bastante más, en cualquier modo.")
+        cpu_note.setObjectName("muted")
+        cpu_note.setWordWrap(True)
+        f.addRow(cpu_note)
         self.apply_view = QCheckBox("Aplicar los ajustes de imagen del visor (brillo, niveles, curva, nitidez…)")
         self.apply_view.setEnabled(bool(view_filters))
         self.apply_view.setChecked(False)
@@ -261,6 +269,8 @@ class ProcessDialog(QDialog):
                    "procesado": pr.describe()}
         parent, case, state = self.parent(), self.case, self.state
         self.accept()
-        run_with_progress(parent, "Procesar vídeo", ops.encode, state.path, out, preset, start, end,
+        details["modo"] = ops.MODE_NAMES[self.modebar.mode]
+        run_with_progress(parent, "Procesar vídeo", ops.in_mode(ops.encode, self.modebar.mode), state.path, out,
+                          preset, start, end,
                           audio=self.audio.currentData(), duration=dur, processing=pr, tmp_dir=self.tmp_dir,
                           on_done=lambda r, _s=state.source(): finish(parent, case, _s, "Recodificación (derivado)", r, details))

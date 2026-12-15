@@ -72,7 +72,7 @@ def finish(parent, case, state, action: str, res: ops.Result, details: dict | No
         win = parent.window() if parent else None
         sha = win.sha_of(state.path) if win is not None and hasattr(win, "sha_of") else None
     case.log(action, entrada=state.path, entrada_sha256=sha, salidas=outs, comando=res.command,
-             detalles=details)
+             detalles=details, modo=getattr(res, "mode", "") or None)
     names = ", ".join(Path(o["archivo"]).name for o in outs[:3]) + (f" y {len(outs) - 3} más" if len(outs) > 3 else "")
     text = names + (f"\n{res.notes}" if res.notes else "")
     toast(parent, f"{action}: terminado", text, level="warn" if res.notes else "ok",
@@ -480,3 +480,60 @@ class LogDialog(QDialog):
         report.write_pdf("\n".join(body), dest, "Registro de cadena de custodia")
 
 
+
+
+class ModeBar(QWidget):
+    """Aviso del modo de trabajo junto al perfil de codificación, con el botón para usar el otro modo
+    solo en esta función. En modo pericial se elige un perfil por procesador (reproducible)."""
+
+    def __init__(self, preset: QComboBox, parent=None):
+        super().__init__(parent)
+        self.preset = preset
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.lbl = QLabel()
+        self.lbl.setWordWrap(True)
+        self.lbl.setObjectName("muted")
+        self.btn = QPushButton()
+        self.btn.clicked.connect(self.toggle)
+        lay.addWidget(self.lbl, 1)
+        lay.addWidget(self.btn)
+        self.mode = ops.MODE
+        if self.mode == "pericial":
+            self._pick_software()
+        self.preset.currentTextChanged.connect(self._preset_changed)
+        self._refresh()
+
+    def _pick_software(self):
+        names = [self.preset.itemText(i) for i in range(self.preset.count())]
+        sw = ops.software_preset(names)
+        if sw:
+            self.preset.setCurrentText(sw)
+
+    def _preset_changed(self, name: str):
+        if ops.ENCODE_PRESETS.get(name, {}).get("hw") and self.mode == "pericial":
+            self.mode = "rapido"  # un perfil por tarjeta gráfica es, por definición, modo rápido
+        self._refresh()
+
+    def toggle(self):
+        self.mode = "pericial" if self.mode == "rapido" else "rapido"
+        if self.mode == "pericial":
+            self._pick_software()
+        else:
+            for i in range(self.preset.count()):
+                if ops.ENCODE_PRESETS.get(self.preset.itemText(i), {}).get("hw"):
+                    self.preset.setCurrentIndex(i)
+                    break
+        self._refresh()
+
+    def _refresh(self):
+        hw = bool(ops.ENCODE_PRESETS.get(self.preset.currentText(), {}).get("hw"))
+        if self.mode == "rapido":
+            self.lbl.setText("⚡ Modo rápido: decodifica la tarjeta gráfica" + (" y también codifica (mucho más "
+                             "rápido)." if hw else ".") + " Para una copia destinada a prueba pericial, use el modo "
+                             "pericial: el resultado es reproducible en cualquier equipo.")
+            self.btn.setText("Usar modo pericial aquí")
+        else:
+            self.lbl.setText("⚖ Modo pericial: decodifica y codifica el procesador (más lento, resultado "
+                             "reproducible en cualquier equipo).")
+            self.btn.setText("Usar modo rápido aquí")

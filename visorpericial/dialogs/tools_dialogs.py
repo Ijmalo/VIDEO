@@ -67,7 +67,8 @@ class _Base(QDialog):
         lay.addWidget(bb)
 
 
-def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: dict | None = None):
+def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: dict | None = None,
+              modo: str | None = None):
     """Las huellas de los originales (pueden ser varios GB) se calculan en segundo plano y la
     entrada del registro se escribe al terminar, sin congelar la ventana."""
     from .. import jobs
@@ -80,7 +81,7 @@ def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: di
     def write(r):
         shas, outs = r
         case.log(action, entrada=" | ".join(inputs), entrada_sha256=" | ".join(shas), salidas=outs,
-                 comando=res.command, detalles=details)
+                 comando=res.command, detalles=details, modo=modo or getattr(res, "mode", "") or None)
     jobs.start(work, on_done=write)
 
 
@@ -188,6 +189,9 @@ class BatchEncodeDialog(_Base):
         self.preset = QComboBox()
         self.preset.addItems(ops.available_presets())
         form.addRow("Perfil:", self.preset)
+        from .ops_dialogs import ModeBar
+        self.modebar = ModeBar(self.preset)
+        form.addRow(self.modebar)
         self.scale = QComboBox()
         self.scale.addItems(list(ops.SCALES))
         form.addRow("Tamaño:", self.scale)
@@ -205,7 +209,7 @@ class BatchEncodeDialog(_Base):
         out_dir = ask_dir(self, self.case.sub("recodificados"), "¿Dónde guardar los vídeos recodificados?")
         if out_dir is None:
             return
-        parent, case = self.parent(), self.case
+        parent, case, mode = self.parent(), self.case, self.modebar.mode
         self.accept()
 
         def work(progress=None, cancelled=None):
@@ -231,12 +235,12 @@ class BatchEncodeDialog(_Base):
             done, errors = res
             for f, r in done:
                 _log_many(case, "Recodificación por lotes (derivado)", r, [f], {"perfil": preset, "escala": scale,
-                                                                                "desentrelazado": deint})
+                                                                                "desentrelazado": deint}, modo=mode)
             from ..ui.feedback import toast
             toast(parent, f"{len(done)} de {len(files)} archivos recodificados", "; ".join(errors[:3]),
                   level="warn" if errors else "ok", folder=str(out_dir), timeout_ms=0 if errors else 9000)
 
-        run_with_progress(parent, f"Recodificando {len(files)} archivos", work, on_done=on_done)
+        run_with_progress(parent, f"Recodificando {len(files)} archivos", ops.in_mode(work, mode), on_done=on_done)
 
 
 class BatchRemuxDialog(_Base):

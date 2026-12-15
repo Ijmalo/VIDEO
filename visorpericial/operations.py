@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -20,6 +21,7 @@ class Result:
     outputs: list[str]
     command: list[str] | str
     notes: str = ""
+    mode: str = ""  # modo de trabajo con que se hizo (si se eligió uno solo para esta función)
 
 
 def unique_path(path: Path) -> Path:
@@ -43,10 +45,49 @@ def fmt_t(t: float) -> str:
 # inteligente ni el análisis forense, donde se exige el mismo resultado exacto en cualquier equipo.
 HW_DECODE = True
 
+# Modo de trabajo. «rapido» (por defecto): la tarjeta gráfica en todo lo posible. «pericial»: el
+# procesador allí donde la exactitud lo exige (decodificación de fotogramas y análisis idénticos en
+# cualquier equipo, codificación reproducible). Una función concreta puede pedir el modo pericial
+# solo para ella con `in_mode(fn, "pericial")`: se aplica al hilo que la ejecuta.
+MODE = "rapido"
+MODE_NAMES = {"rapido": "rápido (tarjeta gráfica)", "pericial": "pericial (procesador, resultado exacto)"}
+_LOCAL = threading.local()
+
+
+def current_mode() -> str:
+    return getattr(_LOCAL, "mode", None) or MODE
+
+
+def in_mode(fn, mode: str | None):
+    """Envuelve `fn` para que se ejecute en el modo indicado (None = el modo global)."""
+    if not mode:
+        return fn
+
+    def wrapped(*a, **k):
+        prev = getattr(_LOCAL, "mode", None)
+        _LOCAL.mode = mode
+        try:
+            res = fn(*a, **k)
+        finally:
+            _LOCAL.mode = prev
+        if isinstance(res, Result):
+            res.mode = mode
+        return res
+    return wrapped
+
 
 def hw_in() -> list[str]:
-    """Opciones de entrada para decodificar con la tarjeta gráfica (VideoToolbox, D3D11, NVDEC, QSV…)."""
-    return ["-hwaccel", "auto"] if HW_DECODE else []
+    """Opciones de entrada para decodificar con la tarjeta gráfica (VideoToolbox, D3D11, NVDEC, QSV…).
+    En modo pericial no se usan: decodifica el procesador."""
+    return ["-hwaccel", "auto"] if HW_DECODE and current_mode() == "rapido" else []
+
+
+def software_preset(presets: list[str]) -> str | None:
+    """Primer perfil que codifica por procesador (el habitual en modo pericial)."""
+    for k in presets:
+        if not ENCODE_PRESETS.get(k, {}).get("hw"):
+            return k
+    return None
 
 
 def _without_hw(args: list[str]) -> list[str]:
@@ -582,7 +623,8 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
         f.unlink(missing_ok=True)
     q = ["-q:v", "1"] if ext in (".jpg", ".jpeg") else []
     limit = ["-frames:v", str(count)] if count else ["-t", fmt_t(dur)]
-    args = ["-ss", fmt_t(ss), "-i", src] + limit + ["-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
+    # modo rápido: decodifica la gráfica (mucho más rápido con vídeos largos); modo pericial: el procesador
+    args = hw_in() + ["-ss", fmt_t(ss), "-i", src] + limit + ["-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
         str(tmp_pattern)]
     cmd = run_ffmpeg(args, dur, progress, cancelled)
     files = sorted(out_dir.glob(f".tmp_{prefix}_*{ext}"))
