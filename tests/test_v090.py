@@ -87,7 +87,10 @@ def test_frame_index_has_pts(tmp_path, app):
 
 
 def test_stamp_rows(app):
-    from visorpericial.mainwindow import MainWindow
+    try:
+        from visorpericial.mainwindow import MainWindow
+    except (ImportError, OSError):  # sin libmpv (servidor de pruebas)
+        pytest.skip("libmpv no disponible")
     ctx = {"src": "/x/v.mp4", "sha": "f" * 64, "n": 3, "st": 7.25, "times": [0.0, 0.04, 0.08],
            "types": ["I", "B", "P"], "keys": {0}, "near": [False, True, False], "exact": [False, True, False],
            "rec": datetime(2026, 12, 1, 10, 15, tzinfo=timezone.utc), "res": "1920×1080", "case": "Caso 1"}
