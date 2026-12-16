@@ -343,14 +343,29 @@ class StampOptions(QWidget):
                 c.setEnabled(False)
                 c.setToolTip("El vídeo no tiene fecha de grabación en sus metadatos")
             elif k == "fecha":
-                c.setToolTip("Fecha de grabación de los metadatos + tiempo del fotograma. Depende del reloj de la "
-                             "cámara y algunos equipos guardan la hora del final de la grabación: es una estimación.")
+                c.setToolTip("Fecha de los metadatos + tiempo del fotograma. Muchos DVR guardan la hora en que se "
+                             "exportó o copió el archivo, no la de grabación: compruébela con el reloj de la imagen.")
             elif k == "pts":
                 c.setToolTip("Tiempo de presentación absoluto del archivo, el mismo valor que pts_time de ffprobe.")
             self.checks[k] = c
             g.addWidget(c, n // 2, n % 2)
         lay.addWidget(box)
+        self.date_warn = QLabel(
+            "⚠ <b>Fecha de grabación: compruébela antes de usarla.</b> Sale de los metadatos del archivo y "
+            "muchos DVR, cámaras de vigilancia y programas guardan ahí la hora en que se <b>exportó o copió</b> "
+            "el archivo, no la de grabación (puede diferir horas o días). Compárela con el reloj impreso en la "
+            "imagen y con el nombre del archivo. En la imagen se imprime como «sin verificar».")
+        self.date_warn.setWordWrap(True)
+        self.date_warn.setTextFormat(Qt.RichText)
+        self.date_warn.setStyleSheet("QLabel{background:rgba(224,161,0,0.18);border:1px solid #e0a100;"
+                                     "border-radius:6px;padding:6px}")
+        lay.addWidget(self.date_warn)
+        self.checks["fecha"].toggled.connect(self._date_warn_vis)
         self._load()
+        self._date_warn_vis()
+
+    def _date_warn_vis(self, *_):
+        self.date_warn.setVisible(self.checks["fecha"].isChecked() and self.checks["fecha"].isEnabled())
 
     def _load(self):
         s = self.settings

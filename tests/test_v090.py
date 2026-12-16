@@ -99,7 +99,7 @@ def test_stamp_rows(app):
     assert rows["PTS"] == "7.290000 s"
     assert rows["Tipo"] == "B"
     assert rows["Repetido"].startswith("IDÉNTICO")
-    assert rows["Fecha est."].startswith("01/12/2026 10:15:00.040")
+    assert rows["Fecha metad."].startswith("01/12/2026 10:15:00.040") and "sin verificar" in rows["Fecha metad."]
     assert rows["Nota"] == "Atestado 12/2026"
     assert dict(MainWindow._stamp_rows(ctx, ["tipo"], 0))["Tipo"] == "I · clave"
 
@@ -120,3 +120,15 @@ def test_themes_complete_and_video_neutral():
         v = QColor(c["video_bg"])
         assert v.red() == v.green() == v.blue(), f"{name}: la zona del vídeo debe ser gris neutro"
     assert {"pastel", "grafito", "medianoche", "nordico", "arena", "alto_contraste"} <= set(theme.THEMES)
+
+
+def test_date_warning_visible_only_when_checked(app):
+    from visorpericial.dialogs.tools_dialogs import StampOptions
+    w = StampOptions(None, None, has_date=True)
+    w.show()
+    assert not w.date_warn.isVisible()
+    w.checks["fecha"].setChecked(True)
+    assert w.date_warn.isVisible() and "exportó o copió" in w.date_warn.text()
+    w2 = StampOptions(None, None, has_date=False)
+    w2.show()
+    assert not w2.date_warn.isVisible()

@@ -2703,8 +2703,8 @@ class MainWindow(QMainWindow):
                 rows.append(("Duración Δ", f"{d * 1000:.3f} ms"))
             elif k == "fecha" and ctx["rec"] is not None:
                 d = ctx["rec"] + timedelta(seconds=t)
-                rows.append(("Fecha est.", d.strftime("%d/%m/%Y %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
-                             + " " + (d.strftime("%z") or "") + " (metadatos)"))
+                rows.append(("Fecha metad.", d.strftime("%d/%m/%Y %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
+                             + " " + (d.strftime("%z") or "") + " (metadatos, sin verificar)"))
             elif k == "archivo":
                 rows.append(("Archivo", Path(ctx["src"]).name))
             elif k == "sha":

@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.9.0 (prototipo)
+VISOR PERICIAL 0.9.1 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,14 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.9.1
+---------------------
+- FECHA SEGÚN LOS METADATOS (datos impresos al exportar): al marcarla aparece un aviso claro. Muchos
+  DVR, cámaras de vigilancia y programas guardan en los metadatos la hora en que se exportó o copió el
+  archivo, no la de grabación (en una prueba con un DVR real, 18 horas y media de diferencia). Hay que
+  compararla con el reloj impreso en la imagen. En la imagen se imprime como «Fecha metad. … (metadatos,
+  sin verificar)». Sigue desmarcada por defecto.
 
 Novedades de la 0.9.0
 ---------------------

@@ -1230,7 +1230,7 @@ STAMP_FIELDS = [
     ("tipo", "Tipo de fotograma (I, P, B · clave)", True),
     ("repetido", "Repetido / idéntico al anterior", True),
     ("delta", "Duración del fotograma (Δ)", False),
-    ("fecha", "Fecha y hora de grabación estimada (metadatos)", False),
+    ("fecha", "Fecha y hora según los metadatos (sin verificar)", False),
     ("archivo", "Archivo de origen", True),
     ("sha", "SHA-256 del archivo de origen", True),
     ("resolucion", "Resolución", False),
