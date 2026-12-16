@@ -118,6 +118,28 @@ def start_time(info: dict) -> float:
     return fnum(info.get("format", {}).get("start_time"), 0.0) or 0.0
 
 
+def recording_start(info: dict):
+    """Fecha y hora de grabación que declaran los metadatos (com.apple.quicktime.creationdate o
+    creation_time), como datetime con zona horaria; None si no hay. Es un dato de la cámara: puede estar
+    mal ajustado y algunos equipos guardan la hora del final de la grabación."""
+    from datetime import datetime, timezone
+    tags = {}
+    for src in [info.get("format", {})] + list(info.get("streams", [])):
+        for k, v in (src.get("tags") or {}).items():
+            tags.setdefault(k.lower(), v)
+    raw = tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time")
+    if not raw:
+        return None
+    txt = str(raw).strip().replace("Z", "+00:00")
+    if re.match(r".*[+-]\d{4}$", txt):  # +0100 -> +01:00
+        txt = txt[:-2] + ":" + txt[-2:]
+    try:
+        d = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
 # --------------------------------------------------------------------------- índice rápido
 
 @dataclass

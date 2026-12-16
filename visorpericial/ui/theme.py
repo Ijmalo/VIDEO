@@ -31,7 +31,43 @@ THEMES = {
         "text": "#1d2129", "muted": "#5f6878", "accent": "#1f6feb", "accent_hover": "#3b82f6",
         "video_bg": "#111111", "ok": "#1a8a49", "warn": "#b98300", "alert": "#c93636", "range": "#e08e0b",
     },
+    # En todos los temas la zona del vídeo es negra o gris neutro: un marco de color alrededor cambia
+    # cómo se perciben los colores de la imagen.
+    "grafito": {
+        "bg": "#161617", "panel": "#1e1e20", "panel2": "#29292c", "border": "#36363a", "hover": "#303034",
+        "text": "#e6e6e8", "muted": "#8e8e93", "accent": "#d9772b", "accent_hover": "#e58a42",
+        "video_bg": "#000000", "ok": "#2fa866", "warn": "#e0a100", "alert": "#e05252", "range": "#f2b544",
+    },
+    "medianoche": {
+        "bg": "#0e1522", "panel": "#131c2c", "panel2": "#1a2537", "border": "#26344d", "hover": "#202d44",
+        "text": "#dfe6f3", "muted": "#8796b0", "accent": "#3d7eff", "accent_hover": "#5c93ff",
+        "video_bg": "#000000", "ok": "#26b06a", "warn": "#e3a72a", "alert": "#ef5a5a", "range": "#f5a524",
+    },
+    "pastel": {
+        "bg": "#f5f0f7", "panel": "#fdfafe", "panel2": "#efe6f2", "border": "#ddd0e2", "hover": "#e9ddee",
+        "text": "#372f44", "muted": "#776b85", "accent": "#7a66d4", "accent_hover": "#8b79dc",
+        "video_bg": "#141414", "ok": "#3f9873", "warn": "#b98a1f", "alert": "#c8566a", "range": "#e3964f",
+    },
+    "nordico": {
+        "bg": "#eceff4", "panel": "#f8f9fb", "panel2": "#e3e8ef", "border": "#cfd6e1", "hover": "#dbe2eb",
+        "text": "#2e3440", "muted": "#5b6779", "accent": "#4c6f9c", "accent_hover": "#5d80ad",
+        "video_bg": "#121212", "ok": "#4b8b5f", "warn": "#b0861c", "alert": "#b54a55", "range": "#d08770",
+    },
+    "arena": {
+        "bg": "#f2ede5", "panel": "#fbf8f3", "panel2": "#ebe4d8", "border": "#dad0c0", "hover": "#e4dacb",
+        "text": "#3a3128", "muted": "#776a5b", "accent": "#a95c27", "accent_hover": "#bb6e38",
+        "video_bg": "#121212", "ok": "#4f8a3f", "warn": "#b07d12", "alert": "#b8473d", "range": "#d9892f",
+    },
+    "alto_contraste": {
+        "bg": "#000000", "panel": "#000000", "panel2": "#1c1c1c", "border": "#ffffff", "hover": "#333333",
+        "text": "#ffffff", "muted": "#e6e6e6", "accent": "#0a5cff", "accent_hover": "#3d7dff",
+        "video_bg": "#000000", "ok": "#00d26a", "warn": "#ffd400", "alert": "#ff4040", "range": "#ffd400",
+    },
 }
+
+THEME_LABELS = {"oscuro": "Oscuro", "claro": "Claro", "grafito": "Grafito (gris neutro)",
+                "medianoche": "Medianoche (azul marino)", "pastel": "Pastel", "nordico": "Nórdico (frío claro)",
+                "arena": "Arena (cálido claro)", "alto_contraste": "Alto contraste"}
 
 _current = {"name": "oscuro"}
 
@@ -148,7 +184,14 @@ def stylesheet() -> str:
     QTableWidget, QListWidget, QPlainTextEdit {{ background: {c['panel']}; alternate-background-color: {c['panel2']};
         border: 1px solid {c['border']}; border-radius: 6px; gridline-color: {c['border']}; }}
     QHeaderView::section {{ background: {c['panel2']}; border: none; padding: 4px 6px; color: {c['muted']}; }}
-    QCheckBox {{ spacing: 8px; }}
+    QCheckBox, QRadioButton {{ spacing: 8px; }}
+    QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {c['muted']};
+        background: {c['panel2']}; }}
+    QCheckBox::indicator {{ border-radius: 3px; }}
+    QRadioButton::indicator {{ border-radius: 8px; }}
+    QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {c['accent']};
+        border: 1px solid {c['accent']}; }}
+    QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {c['border']}; }}
     QFrame#toast {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 8px; }}
     QWidget#welcome, QWidget#videoArea {{ background: {c['video_bg']}; }}
     QFrame#card {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}

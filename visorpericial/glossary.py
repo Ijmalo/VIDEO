@@ -103,12 +103,76 @@ def explain(key: str) -> str:
     return GLOSSARY.get(key, "")
 
 
+# Qué se puede y qué no con cada tipo de fotograma (ayuda al pasar el ratón y ventana «Tipos de fotograma»).
+OK, NO, WARN = "✓", "✗", "⚠"
+FRAME_COMMON = [
+    (OK, "Medir tiempos y velocidades. Cada fotograma tiene su propio tiempo exacto (PTS), sea I, P o B: "
+         "el tipo no cambia el tiempo. Todos sirven como punto A o B de una medición."),
+    (OK, "Exportarlo como imagen. El programa lo reconstruye completo antes de guardarlo."),
+    (NO, "Si aparece «Repetido» o «Idéntico», no es una imagen nueva: no aporta una posición nueva para "
+         "medir. Usa el fotograma distinto anterior o el siguiente."),
+]
+FRAME_TYPES = {
+    "I": ("Fotograma I (imagen completa)",
+          "Se guarda entero, sin depender de ningún otro fotograma. Suele ser el de más calidad.",
+          [(OK, "Es el más fiable para leer detalles finos (matrículas, rótulos, rostros)."),
+           (OK, "Si indica «clave», un recorte sin pérdida (sin recodificar) puede empezar exactamente aquí."),
+           (WARN, "Si es I pero no indica «clave», no es seguro empezar ahí un recorte sin pérdida: usa el "
+                  "clave más cercano o el corte inteligente.")]),
+    "P": ("Fotograma P (predicho)",
+          "Solo guarda lo que ha cambiado respecto a fotogramas anteriores; se reconstruye a partir de ellos.",
+          [(NO, "Un recorte sin pérdida no puede empezar aquí: empezaría en el fotograma clave anterior. "
+                "Para empezar justo aquí usa «Recortar» con corte inteligente (recodifica solo hasta el "
+                "siguiente clave)."),
+           (WARN, "Con mucha compresión puede tener más defectos (bloques, borrones en lo que se mueve). "
+                  "Para leer un detalle fino, compáralo con el fotograma I más cercano.")]),
+    "B": ("Fotograma B (bidireccional)",
+          "Se reconstruye con fotogramas anteriores y posteriores. Es el más comprimido.",
+          [(NO, "Un recorte sin pérdida no puede empezar aquí (usa el corte inteligente)."),
+           (WARN, "Suele ser el de menos calidad: los objetos rápidos pueden verse más borrosos o con bloques. "
+                  "Para leer un detalle fino, compáralo con el fotograma I más cercano."),
+           (OK, "Se guarda en el archivo en otro orden, pero el programa lo muestra, numera y mide en su orden "
+                "y tiempo de presentación reales, igual que ffprobe.")]),
+}
+
+
+def _items_html(items) -> str:
+    col = {OK: "#22a559", NO: "#e04848", WARN: "#e0a100"}
+    return "".join(f"<tr><td style='color:{col[m]};font-weight:700;padding-right:6px' valign='top'>{m}</td>"
+                   f"<td>{t}</td></tr>" for m, t in items)
+
+
 def frame_type_tip(ftype: str, is_key: bool) -> str:
-    base = {"I": GLOSSARY["Fotograma I"], "P": GLOSSARY["Fotograma P"], "B": GLOSSARY["Fotograma B"]}.get(ftype, "")
-    tip = "Tipo de fotograma (I, P o B).\n\n" + (f"{ftype}: {base}" if base else "")
-    if is_key:
-        tip += "\n\nEs un fotograma clave: aquí puede empezar un corte sin recodificar."
-    return tip.strip()
+    """Ayuda al pasar el ratón sobre el tipo de fotograma: qué es y qué se puede y no se puede hacer con él."""
+    if ftype not in FRAME_TYPES:
+        return ("<b>Tipo de fotograma (I, P o B)</b><br>Aparece al recorrer el vídeo; el análisis completo "
+                "lo da para todos los fotogramas.<br><br>Para todos los tipos:<table>"
+                + _items_html(FRAME_COMMON) + "</table><br><i>Clic para ver la explicación completa.</i>")
+    title, what, items = FRAME_TYPES[ftype]
+    key = (" · <b>fotograma clave</b>: aquí puede empezar un recorte sin pérdida." if is_key else "")
+    return (f"<div style='max-width:420px'><b>{title}</b>{key}<br>{what}<br><br><table>"
+            + _items_html(FRAME_COMMON + items) + "</table><br><i>Clic para comparar los tres tipos.</i></div>")
+
+
+def frame_types_html() -> str:
+    """Explicación completa de los tres tipos (ventana de ayuda)."""
+    out = ["<h3>Tipos de fotograma: qué puedo hacer con cada uno</h3>",
+           "<p>El vídeo comprimido no guarda todas las imágenes enteras. Guarda algunas completas (I) y, entre "
+           "ellas, solo las diferencias (P y B). Al reproducir, el programa reconstruye cada imagen completa.</p>",
+           "<h4>Para los tres tipos</h4><table>" + _items_html(FRAME_COMMON) + "</table>"]
+    for k in ("I", "P", "B"):
+        title, what, items = FRAME_TYPES[k]
+        out.append(f"<h4>{title}</h4><p>{what}</p><table>{_items_html(items)}</table>")
+    out.append("<h4>Resumen</h4><table border='1' cellspacing='0' cellpadding='4'>"
+               "<tr><th></th><th>I clave</th><th>P</th><th>B</th></tr>"
+               "<tr><td>Medir tiempo y velocidad</td><td>✓</td><td>✓</td><td>✓</td></tr>"
+               "<tr><td>Exportar como imagen</td><td>✓</td><td>✓</td><td>✓</td></tr>"
+               "<tr><td>Empezar un recorte sin pérdida</td><td>✓</td><td>✗</td><td>✗</td></tr>"
+               "<tr><td>Empezar un corte inteligente</td><td>✓</td><td>✓</td><td>✓</td></tr>"
+               "<tr><td>Calidad para detalles finos</td><td>la mejor</td><td>buena</td><td>la menor</td></tr>"
+               "</table><p>Si un fotograma está marcado como <b>Repetido</b> o <b>Idéntico</b>, sea del tipo "
+               "que sea, no aporta movimiento nuevo.</p>")
+    return "".join(out)
 
 
 # Ayuda de los campos de la ficha técnica: nombre del campo -> clave del glosario

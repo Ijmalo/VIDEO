@@ -651,17 +651,19 @@ def time_tag(t: float) -> str:
 
 
 def write_frame_index(csv_path: Path, frames: list[int], times: list[float], files: list[str],
-                      hashes: dict[str, str] | None = None, stamped: list[str] | None = None) -> None:
-    """Índice de la exportación: nº de fotograma, tiempo exacto, archivo y su SHA-256."""
+                      hashes: dict[str, str] | None = None, stamped: list[str] | None = None,
+                      start: float = 0.0) -> None:
+    """Índice de la exportación: nº de fotograma, tiempo exacto, PTS (como ffprobe), archivo y su SHA-256."""
     import csv
     from .hashing import sha256
     from .media import human_time
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
-        w.writerow(["fotograma", "tiempo_s", "tiempo", "archivo", "sha256"] + (["copia_con_marca"] if stamped else []))
+        w.writerow(["fotograma", "tiempo_s", "tiempo", "archivo", "sha256", "pts_s"]
+                   + (["copia_con_datos"] if stamped else []))
         for k, (n, t, fn) in enumerate(zip(frames, times, files)):
             h = (hashes or {}).get(fn) or sha256(fn)
-            row = [n, f"{t:.6f}", human_time(t), Path(fn).name, h]
+            row = [n, f"{t:.6f}", human_time(t), Path(fn).name, h, f"{t + start:.6f}"]
             if stamped:
                 row.append(Path(stamped[k]).name if k < len(stamped) else "")
             w.writerow(row)
@@ -1218,6 +1220,128 @@ def _register_hw_presets() -> list[str]:
         ENCODE_PRESETS.update(rest)
     _HW_DONE = added
     return added
+
+
+# Datos que se pueden imprimir en los fotogramas exportados: clave, texto del diálogo, marcado por defecto.
+STAMP_FIELDS = [
+    ("fotograma", "Nº de fotograma", True),
+    ("tiempo", "Tiempo desde el inicio del vídeo", True),
+    ("pts", "PTS: tiempo real del archivo (el de ffprobe)", True),
+    ("tipo", "Tipo de fotograma (I, P, B · clave)", True),
+    ("repetido", "Repetido / idéntico al anterior", True),
+    ("delta", "Duración del fotograma (Δ)", False),
+    ("fecha", "Fecha y hora de grabación estimada (metadatos)", False),
+    ("archivo", "Archivo de origen", True),
+    ("sha", "SHA-256 del archivo de origen", True),
+    ("resolucion", "Resolución", False),
+    ("exportado", "Fecha y hora de la exportación", False),
+    ("caso", "Caso", False),
+]
+STAMP_POSITIONS = [
+    ("abajo", "Banda negra debajo de la imagen (recomendado: no tapa nada)"),
+    ("arriba", "Banda negra encima de la imagen"),
+    ("sup_izq", "Recuadro sobre la imagen: arriba a la izquierda"),
+    ("sup_centro", "Recuadro sobre la imagen: arriba en el centro"),
+    ("sup_der", "Recuadro sobre la imagen: arriba a la derecha"),
+    ("inf_izq", "Recuadro sobre la imagen: abajo a la izquierda"),
+    ("inf_centro", "Recuadro sobre la imagen: abajo en el centro"),
+    ("inf_der", "Recuadro sobre la imagen: abajo a la derecha"),
+]
+
+
+def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: str = "abajo",
+                title: str = "") -> Path:
+    """Copia de la imagen con sus datos impresos (el original no se toca).
+
+    «abajo» / «arriba»: banda negra añadida fuera de la imagen (no tapa ningún píxel), con los datos en
+    columnas «ETIQUETA  valor». Esquinas y centros: recuadro negro semitransparente sobre la imagen."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+    img = QImage(src_img)
+    if img.isNull():
+        raise RuntimeError("No se pudo leer la imagen exportada")
+    W, H = img.width(), img.height()
+    band_mode = position in ("abajo", "arriba")
+    fs = max(11, min(34, round(min(W, H * 1.6) / (64 if band_mode else 80))))
+    val_f = QFont()
+    val_f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
+    val_f.setStyleHint(QFont.Monospace)
+    val_f.setPixelSize(fs)
+    lab_f = QFont()
+    lab_f.setFamilies(["Helvetica Neue", "Segoe UI", "DejaVu Sans", "Arial", "sans-serif"])
+    lab_f.setPixelSize(max(9, round(fs * 0.72)))
+    lab_f.setBold(True)
+    lab_f.setLetterSpacing(QFont.PercentageSpacing, 108)
+    tit_f = QFont(lab_f)
+    tit_f.setPixelSize(max(10, round(fs * 0.85)))
+    fmv, fml, fmt = QFontMetricsF(val_f), QFontMetricsF(lab_f), QFontMetricsF(tit_f)
+    pad, line_h = fs * 0.9, fs * 1.55
+    rows = [(str(a).upper(), str(b)) for a, b in rows]
+    lab_w = max([fml.horizontalAdvance(a) for a, _ in rows] or [0]) + fs
+    val_w = max([fmv.horizontalAdvance(b) for _, b in rows] or [0])
+    cell_w = lab_w + val_w + fs * 1.6
+    tit_h = (fmt.height() + fs * 0.5) if title else 0
+    if band_mode:
+        # Los datos cortos van en columnas; los largos (archivo, huella) ocupan una fila entera debajo.
+        avail = W - 2 * pad
+        short_w = lab_w + max([fmv.horizontalAdvance(b) for _, b in rows if fmv.horizontalAdvance(b) < avail / 3]
+                              or [0]) + fs * 2
+        cols = max(1, min(3, int(avail // max(1.0, short_w))))
+        col_w = avail / cols
+        short = [r for r in rows if lab_w + fmv.horizontalAdvance(r[1]) + fs <= col_w]
+        wide = [r for r in rows if r not in short]
+        if not short:
+            cols, col_w = 1, avail
+        per_col = -(-len(short) // cols) if short else 0
+        box_h = pad * 2 + (per_col + len(wide)) * line_h + tit_h
+        res = QImage(W, int(H + box_h), QImage.Format_RGB32)
+        res.fill(QColor(0, 0, 0))
+        p = QPainter(res)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        p.drawImage(0, 0 if position == "abajo" else int(box_h), img)
+        top = H if position == "abajo" else 0
+        p.setPen(QPen(QColor(70, 70, 70), 1))
+        ly = H if position == "abajo" else int(box_h) - 1
+        p.drawLine(0, ly, W, ly)
+        x0, y = pad, top + pad
+        cells = [(x0 + (k // per_col) * col_w, (k % per_col), col_w) for k in range(len(short))]
+        cells += [(x0, per_col + k, avail) for k in range(len(wide))]
+        rows = short + wide
+    else:
+        box_w = min(W - 2 * fs, cell_w + 2 * pad)
+        box_h = pad * 2 + len(rows) * line_h + tit_h
+        res = img.convertToFormat(QImage.Format_RGB32)
+        p = QPainter(res)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.TextAntialiasing)
+        m = fs
+        bx = {"izq": m, "der": W - m - box_w, "centro": (W - box_w) / 2}[position.split("_")[1]]
+        by = m if position.startswith("sup") else H - m - box_h
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 205))
+        p.drawRoundedRect(QRectF(bx, by, box_w, box_h), fs * 0.35, fs * 0.35)
+        x0, y = bx + pad, by + pad
+        cells = [(x0, k, box_w - 2 * pad) for k in range(len(rows))]
+    if title:
+        p.setFont(tit_f)
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(QRectF(x0, y, W - 2 * x0 if band_mode else cells[0][2] if cells else W, fmt.height()),
+                   Qt.AlignLeft | Qt.AlignVCenter, title.upper())
+        y += tit_h
+    for (lab, val), (x, r, w) in zip(rows, cells):
+        yy = y + r * line_h
+        p.setFont(lab_f)
+        p.setPen(QColor(150, 156, 166))
+        p.drawText(QRectF(x, yy, lab_w, line_h), Qt.AlignLeft | Qt.AlignVCenter, lab)
+        p.setFont(val_f)
+        p.setPen(QColor(255, 255, 255))
+        vw = max(10.0, w - lab_w - fs * 0.5)
+        p.drawText(QRectF(x + lab_w, yy, vw, line_h), Qt.AlignLeft | Qt.AlignVCenter,
+                   fmv.elidedText(val, Qt.ElideMiddle, vw))
+    p.end()
+    if not res.save(str(out)):
+        raise RuntimeError(f"No se pudo guardar {out}")
+    return out
 
 
 def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:

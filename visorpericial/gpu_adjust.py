@@ -262,3 +262,47 @@ def live_shader(curve: str = "", histeq: bool = False, params: dict[str, float] 
         out += ["//!TEXTURE VISORCURVE", f"//!SIZE {LUT_SIZE} 1", "//!FORMAT r16", "//!FILTER LINEAR",
                 "//!BORDER CLAMP", "".join(f"{v & 0xFF:02x}{v >> 8:02x}" for v in lv), ""]
     return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- 0.9.0: ajuste automático
+def auto_levels(hist: list[int], clip: float = 0.005, target: float = 0.5) -> dict[str, int]:
+    """Valores de los controles (gamma, negro, blanco) para un histograma de luminancia de 256 niveles.
+
+    Negro y blanco: los niveles por debajo y por encima de los que queda un 0,5 % de los píxeles (se estira
+    el contraste sin tocar los colores). Gamma: la que deja el tono medio (mediana) cerca de `target`.
+    Se prueba cada gamma con el mismo cálculo que hace la pantalla: primero gamma y luego niveles."""
+    import math
+    total = sum(hist)
+    if total <= 0:
+        return {"gamma": 0, "black": 0, "white": 100}
+
+    def pct(cum_vals: list[tuple[float, int]], q: float) -> float:
+        acc, lim = 0, q * total
+        for v, n in cum_vals:
+            acc += n
+            if acc >= lim:
+                return v
+        return cum_vals[-1][0]
+
+    best = None
+    for g in range(-60, 61, 2):
+        e = math.exp(math.log(8.0) * g / 100.0)
+        vals = [((i / 255.0) ** (1.0 / e), n) for i, n in enumerate(hist) if n]
+        lo, hi, med = pct(vals, clip), pct(vals, 1 - clip), pct(vals, 0.5)
+        black = max(0, min(60, int(math.floor(lo * 100))))
+        white = max(40, min(100, int(math.ceil(hi * 100))))
+        b, w = _bw(black, white)
+        m = min(1.0, max(0.0, (med - b) / max(w - b, 0.05)))
+        score = max(0.0, abs(m - target) - 0.03) + abs(g) * 0.0008  # sin cambios si ya está bien
+        if best is None or score < best[0]:
+            best = (score, g, black, white)
+    _s, g, black, white = best
+    return {"gamma": g, "black": black, "white": white}
+
+
+def luma_histogram(gray_bytes: bytes) -> list[int]:
+    """Histograma de 256 niveles de una imagen en escala de grises de 8 bits."""
+    h = [0] * 256
+    for v, n in __import__("collections").Counter(gray_bytes).items():
+        h[v] = n
+    return h

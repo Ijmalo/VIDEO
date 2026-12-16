@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QRadioButton,
-                               QVBoxLayout)
+                               QVBoxLayout, QWidget)
 
 from .. import media, operations as ops
 from .save import ask_dir, ask_file
@@ -314,8 +314,78 @@ class BatchRemuxDialog(_Base):
         run_with_progress(parent, f"Convirtiendo {len(files)} vídeos", work, on_done=on_done)
 
 
+class StampOptions(QWidget):
+    """Qué datos se imprimen en los fotogramas exportados y dónde. Se recuerda la última elección."""
+
+    def __init__(self, parent=None, settings=None, has_date: bool = True):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QGridLayout, QGroupBox, QLineEdit
+        self.settings = settings
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        form = QFormLayout()
+        self.pos = QComboBox()
+        for k, label in ops.STAMP_POSITIONS:
+            self.pos.addItem(label, k)
+        form.addRow("Dónde:", self.pos)
+        self.text = QLineEdit()
+        self.text.setPlaceholderText("Opcional, p. ej. «Atestado 123/2026 · Perito: …»")
+        form.addRow("Texto propio:", self.text)
+        lay.addLayout(form)
+        box = QGroupBox("Datos que se imprimen")
+        g = QGridLayout(box)
+        self.checks: dict[str, QCheckBox] = {}
+        for n, (k, label, default) in enumerate(ops.STAMP_FIELDS):
+            c = QCheckBox(label)
+            c.setChecked(default)
+            if k == "fecha" and not has_date:
+                c.setChecked(False)
+                c.setEnabled(False)
+                c.setToolTip("El vídeo no tiene fecha de grabación en sus metadatos")
+            elif k == "fecha":
+                c.setToolTip("Fecha de grabación de los metadatos + tiempo del fotograma. Depende del reloj de la "
+                             "cámara y algunos equipos guardan la hora del final de la grabación: es una estimación.")
+            elif k == "pts":
+                c.setToolTip("Tiempo de presentación absoluto del archivo, el mismo valor que pts_time de ffprobe.")
+            self.checks[k] = c
+            g.addWidget(c, n // 2, n % 2)
+        lay.addWidget(box)
+        self._load()
+
+    def _load(self):
+        s = self.settings
+        if s is None:
+            return
+        pos = s.value("stamp/pos")
+        i = self.pos.findData(pos) if pos else -1
+        if i >= 0:
+            self.pos.setCurrentIndex(i)
+        self.text.setText(s.value("stamp/text", "") or "")
+        saved = s.value("stamp/fields")
+        if saved is not None:
+            keys = set(saved if isinstance(saved, list) else str(saved).split(","))
+            for k, c in self.checks.items():
+                if c.isEnabled():
+                    c.setChecked(k in keys)
+
+    def save(self):
+        if self.settings is not None:
+            self.settings.setValue("stamp/pos", self.position())
+            self.settings.setValue("stamp/text", self.text.text())
+            self.settings.setValue("stamp/fields", ",".join(self.fields()))
+
+    def fields(self) -> list[str]:
+        return [k for k, c in self.checks.items() if c.isChecked() and c.isEnabled()]
+
+    def position(self) -> str:
+        return self.pos.currentData()
+
+    def free_text(self) -> str:
+        return self.text.text().strip()
+
+
 class ExportFrameDialog(QDialog):
-    def __init__(self, frame: int, parent=None, adjusted: bool = False):
+    def __init__(self, frame: int, parent=None, adjusted: bool = False, has_date: bool = True):
         super().__init__(parent)
         self.setWindowTitle(f"Exportar fotograma {frame}")
         lay = QVBoxLayout(self)
@@ -324,10 +394,12 @@ class ExportFrameDialog(QDialog):
         self.fmt.addItems(list(ops.IMAGE_FORMATS))
         form.addRow("Formato:", self.fmt)
         lay.addLayout(form)
-        self.annotate = QCheckBox("Crear también una copia con los datos impresos debajo\n"
-                                  "(nº de fotograma, tiempo, archivo de origen y huella)")
+        self.annotate = QCheckBox("Crear también una copia con los datos del fotograma impresos")
         self.annotate.setChecked(True)
         lay.addWidget(self.annotate)
+        self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date)
+        self.annotate.toggled.connect(self.stamp_opts.setEnabled)
+        lay.addWidget(self.stamp_opts)
         self.enhanced = QCheckBox("Crear también una copia «mejorada» con los ajustes de imagen actuales\n"
                                   "(derivado: los ajustes exactos quedan anotados en su ficha y en el registro)")
         self.enhanced.setChecked(adjusted)
@@ -335,13 +407,13 @@ class ExportFrameDialog(QDialog):
         if not adjusted:
             self.enhanced.setToolTip("No hay ajustes de imagen activos (brillo, niveles, curva…)")
         lay.addWidget(self.enhanced)
-        note = QLabel("La imagen principal es siempre el fotograma original, sin ajustes de imagen.")
+        note = QLabel("La imagen principal es siempre el fotograma original, limpio y sin ajustes de imagen.")
         note.setObjectName("muted")
         lay.addWidget(note)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Exportar")
         bb.button(QDialogButtonBox.Ok).setObjectName("primary")
-        bb.accepted.connect(self.accept)
+        bb.accepted.connect(lambda: (self.stamp_opts.save(), self.accept()))
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
         self.setMinimumWidth(420)
@@ -351,7 +423,11 @@ class ExportFrameDialog(QDialog):
 class FramesExportDialog(QDialog):
     """Exportar fotogramas como imágenes: vídeo entero o tramo, formato y marca de tiempo impresa."""
 
-    def __init__(self, total: int, rng: tuple[int, int] | None, parent=None):
+    OUTPUTS = [("limpias", "Limpias: el fotograma tal cual, sin nada impreso"),
+               ("datos", "Con los datos impresos"),
+               ("ambas", "Ambas: limpias y, en una subcarpeta, con los datos impresos")]
+
+    def __init__(self, total: int, rng: tuple[int, int] | None, parent=None, has_date: bool = True):
         super().__init__(parent)
         from PySide6.QtWidgets import QButtonGroup, QRadioButton
         self.setWindowTitle("Exportar fotogramas como imágenes")
@@ -371,12 +447,17 @@ class FramesExportDialog(QDialog):
         self.fmt.addItems(list(ops.IMAGE_FORMATS))
         form.addRow("Formato:", self.fmt)
         lay.addLayout(form)
-        self.stamp = QCheckBox("Crear también una copia de cada imagen con el nº de fotograma y la marca de\n"
-                               "tiempo impresos en una banda inferior (subcarpeta aparte)")
-        lay.addWidget(self.stamp)
-        note = QLabel("Cada imagen es el fotograma original, sin ajustes, y lleva en el nombre su número y su "
+        self.output = QComboBox()
+        for k, label in self.OUTPUTS:
+            self.output.addItem(label, k)
+        form.addRow("Imágenes:", self.output)
+        self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date)
+        self.output.currentIndexChanged.connect(lambda _i: self.stamp_opts.setEnabled(self.mode() != "limpias"))
+        self.stamp_opts.setEnabled(False)
+        lay.addWidget(self.stamp_opts)
+        note = QLabel("Cada imagen sale del fotograma original, sin ajustes, y lleva en el nombre su número y su "
                       "marca de tiempo (p. ej. «video_f000125_t00-00-05.000.png»). Se crea además un índice CSV "
-                      "con el número, el tiempo exacto y la huella SHA-256 de cada imagen.")
+                      "con el número, el tiempo, el PTS y la huella SHA-256 de cada imagen.")
         note.setObjectName("muted")
         note.setWordWrap(True)
         lay.addWidget(note)
@@ -391,5 +472,10 @@ class FramesExportDialog(QDialog):
     def scope(self) -> str:
         return "tramo" if self.r_rng.isChecked() else "todo"
 
+    def mode(self) -> str:
+        return self.output.currentData()
+
     def go(self):
+        if self.mode() != "limpias":
+            self.stamp_opts.save()
         self.accept()

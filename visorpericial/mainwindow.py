@@ -23,7 +23,7 @@ from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
                                   run_with_progress)
 from .dialogs.tools_dialogs import BatchEncodeDialog, BatchRemuxDialog, ExportFrameDialog, JoinDialog, RotateDialog
-from .glossary import GLOSSARY, explain, frame_type_tip
+from .glossary import GLOSSARY, explain, frame_type_tip, frame_types_html
 from .hashing import file_hashes
 from .media import human_size, human_time
 from .operations import CURVES, levels_filter
@@ -61,7 +61,7 @@ SHORTCUTS = [
                ("P", "Mostrar / ocultar el panel lateral"), ("Z", "Lupa de píxeles reales"), ("Alt + rueda", "Aumento de la lupa"),
                (f"{MOD} + rueda en la línea de tiempo", "Ampliar la línea de tiempo")]),
     ("Trackpad del portátil", [("Pellizcar", "Ampliar / reducir hacia los dedos (imagen y línea de tiempo)"),
-                               ("Dos dedos (con zoom)", "Mover la imagen ampliada"),
+                               ("Dos dedos arriba / abajo", "Ampliar / reducir (como la rueda)"),
                                ("Dos dedos a izquierda / derecha", "Fotograma siguiente / anterior (o foto)"),
                                ("Dos dedos en la línea de tiempo", "Desplazar la línea de tiempo ampliada"),
                                ("Doble toque con dos dedos (Mac)", "Ampliar ahí / ver todo"),
@@ -334,6 +334,9 @@ class MainWindow(QMainWindow):
         self.time_chip = self._chip("00:00:00.000", "Tiempo desde el inicio del vídeo.\n\n" + explain("PTS"))
         self.delta_chip = self._chip("Δ —", explain("Δ"))
         self.type_chip = self._chip("—", frame_type_tip("", False))
+        self.type_chip.setCursor(Qt.PointingHandCursor)
+        self.type_chip.setTextInteractionFlags(Qt.NoTextInteraction)
+        self.type_chip.mousePressEvent = lambda _e: self.show_frame_types()
         self.dup_chip = QLabel("")
         self.dup_chip.setObjectName("chipWarn")
         self.dup_chip.setAlignment(Qt.AlignCenter)
@@ -364,6 +367,9 @@ class MainWindow(QMainWindow):
         tr.addWidget(_tb(icon="chevrons-right", tip="10 fotogramas adelante (Mayús+→)", slot=lambda: self.step(10)))
         tr.addWidget(_tb(icon="chevron-last", tip="Último fotograma (Fin)",
                          slot=lambda: self.goto_frame(len(self.state.index) - 1)))
+        tr.addSpacing(8)
+        self.snap_btn = _tb(icon="camera", tip=f"Exportar el fotograma actual ({MOD}+E)", slot=self.export_frame)
+        tr.addWidget(self.snap_btn)
 
         # controles de la derecha
         rt = QHBoxLayout(self.transport.rt_w)
@@ -708,6 +714,23 @@ class MainWindow(QMainWindow):
     def _tab_image(self) -> QWidget:
         w, lay = self._page()
         lay.addWidget(_section("Ajustes (solo en pantalla)"))
+        arow = QHBoxLayout()
+        self.auto_frame_btn = QPushButton("Auto: este fotograma")
+        self.auto_frame_btn.setIcon(theme.icon("sparkles"))
+        self.auto_frame_btn.setProperty("iconName", "sparkles")
+        self.auto_frame_btn.setToolTip("Ajusta automáticamente negro, blanco y gamma a partir de la imagen que se "
+                                       "ve ahora. Los controles muestran los valores elegidos para retocarlos. "
+                                       "Solo cambia la vista: el original no se toca.")
+        self.auto_frame_btn.clicked.connect(lambda: self.auto_adjust(False))
+        self.auto_video_btn = QPushButton("Auto: todo el vídeo")
+        self.auto_video_btn.setToolTip("Calcula un único ajuste de negro, blanco y gamma que sirve para todo el "
+                                       "vídeo, a partir de 40 fotogramas repartidos por él. Útil para reproducirlo "
+                                       "entero o exportarlo con un ajuste constante.")
+        self.auto_video_btn.clicked.connect(lambda: self.auto_adjust(True))
+        for b in (self.auto_frame_btn, self.auto_video_btn):
+            b.setFocusPolicy(Qt.TabFocus)
+            arow.addWidget(b, 1)
+        lay.addLayout(arow)
         self.sliders = {}
         for prop, label in (("brightness", "Brillo"), ("contrast", "Contraste"), ("gamma", "Gamma"),
                             ("saturation", "Saturación")):
@@ -1087,7 +1110,7 @@ class MainWindow(QMainWindow):
         v.addAction(self.panel_act)
         tm = v.addMenu("Tema")
         grp = QActionGroup(self)
-        for name, label in (("oscuro", "Oscuro"), ("claro", "Claro")):
+        for name, label in theme.THEME_LABELS.items():
             a = QAction(label, self, checkable=True)
             a.setChecked(theme.current_theme() == name)
             a.triggered.connect(lambda _=False, n=name: self.set_theme(n))
@@ -1135,6 +1158,7 @@ class MainWindow(QMainWindow):
         h = mb.addMenu("A&yuda")
         h.addAction("Atajos de teclado", self.show_keys, "?")
         h.addAction("¿Qué es cada cosa? (glosario)", self.show_glossary, "F1")
+        h.addAction("Tipos de fotograma (I, P, B): qué puedo hacer con cada uno…", self.show_frame_types)
         h.addAction("Aceleración por hardware…", self.show_hw)
         h.addAction(f"Acerca de {APP_NAME}", self.about)
         self._toggle_hud(self.hud_act.isChecked())
@@ -2411,6 +2435,57 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Filtro no disponible: {e}", 5000)
         self.view.refresh_magnifier()
 
+    def auto_adjust(self, whole_video: bool):
+        """Ajuste automático de niveles: según el fotograma visible o según todo el vídeo."""
+        from . import gpu_adjust
+        if not self.state.path:
+            return
+
+        def apply(vals: dict, what: str):
+            self.sliders["brightness"].setValue(0)
+            self.sliders["contrast"].setValue(0)
+            self.sliders["gamma"].setValue(vals["gamma"])
+            self.lv_white.setValue(100)  # orden: así Negro y Blanco no se empujan entre sí
+            self.lv_black.setValue(vals["black"])
+            self.lv_white.setValue(vals["white"])
+            toast(self, "Ajuste automático", f"{what}: negro {vals['black']} %, blanco {vals['white']} %, "
+                                              f"gamma {vals['gamma']:+d}. Solo en pantalla.")
+
+        if not whole_video or self.state.is_image:
+            img = self.view.grab_current_frame()
+            if img is None or img.isNull():
+                QMessageBox.information(self, "Ajuste automático", "No se pudo leer la imagen visible. "
+                                                                   "Inténtelo de nuevo en un momento.")
+                return
+            from PySide6.QtGui import QImage
+            g = img.scaled(480, 480, Qt.KeepAspectRatio, Qt.SmoothTransformation).convertToFormat(QImage.Format_Grayscale8)
+            data = b"".join(bytes(g.constScanLine(y))[:g.width()] for y in range(g.height()))
+            apply(gpu_adjust.auto_levels(gpu_adjust.luma_histogram(data)), "Según esta imagen")
+            return
+        src = self.state.path
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration")) or 0.0
+        if dur <= 0 and len(self.state.index):
+            dur = self.state.index.times[-1]
+
+        def job(progress=None, cancelled=None):
+            data = bytearray()
+            n = 40
+            for k in range(n):
+                if cancelled and cancelled():
+                    raise RuntimeError("Operación cancelada")
+                t = dur * (k + 0.5) / n
+                r = tools.run([tools.ffmpeg(), "-v", "error", "-ss", f"{t:.3f}", "-i", src, "-frames:v", "1",
+                               "-vf", "scale=240:-2,format=gray", "-f", "rawvideo", "-"], timeout=60)
+                data += r.stdout or b""
+                if progress:
+                    progress((k + 1) / n)
+            if not data:
+                raise RuntimeError("No se pudo leer ningún fotograma del vídeo")
+            return gpu_adjust.auto_levels(gpu_adjust.luma_histogram(bytes(data)))
+
+        run_with_progress(self, "Ajuste automático (todo el vídeo)", job,
+                          on_done=lambda vals: apply(vals, "Según todo el vídeo"))
+
     def reset_adjust(self):
         cur = self._get_adjust()
         self._set_adjust({k: cur[k] for k in ("speed", "audio_delay", "sub_delay", "dist") if k in cur})
@@ -2584,6 +2659,66 @@ class MainWindow(QMainWindow):
                                                                                  vs.get("index")),
                           on_done=done)
 
+    def _stamp_context(self, sha: str | None) -> dict:
+        """Datos del vídeo que hacen falta para imprimir los datos de cada fotograma (se copian aquí, en
+        la interfaz, porque la impresión se hace en segundo plano)."""
+        idx, info, an = self.state.index, self.state.info or {}, self.state.analysis
+        vs = media.main_video_stream(info) or {}
+        return {"src": self.state.path, "sha": sha, "n": len(idx), "st": media.start_time(info),
+                "times": list(idx.times), "types": list(idx.types or (an.types if an else [])),
+                "keys": set(idx.keyframes), "near": list(an.near_dup) if an else None,
+                "exact": list(an.exact_dup) if an else None, "rec": media.recording_start(info),
+                "res": f"{vs.get('width')}×{vs.get('height')}" if vs.get("width") else "—",
+                "case": Path(str(self.case.root)).name}
+
+    @staticmethod
+    def _stamp_rows(ctx: dict, keys: list[str], i: int, free_text: str = "") -> list[tuple[str, str]]:
+        from datetime import timedelta
+        t = ctx["times"][i]
+        rows = []
+        for k in keys:
+            if k == "fotograma":
+                rows.append(("Fotograma", f"{i}  (de 0 a {ctx['n'] - 1})"))
+            elif k == "tiempo":
+                rows.append(("Tiempo", f"{human_time(t)}  ({t:.6f} s)"))
+            elif k == "pts":
+                rows.append(("PTS", f"{t + ctx['st']:.6f} s"))
+            elif k == "tipo":
+                ft = ctx["types"][i] if i < len(ctx["types"]) else ""
+                rows.append(("Tipo", (ft or "—") + (" · clave" if i in ctx["keys"] else "")))
+            elif k == "repetido":
+                near, exact = ctx["near"], ctx["exact"]
+                if near is None or i >= len(near):
+                    v = "sin analizar"
+                elif exact[i]:
+                    v = "IDÉNTICO al anterior (misma suma de control)"
+                elif near[i]:
+                    v = "REPETIDO (sin cambios apreciables)"
+                else:
+                    v = "no: imagen nueva"
+                rows.append(("Repetido", v))
+            elif k == "delta":
+                tt = ctx["times"]
+                d = tt[i + 1] - tt[i] if i + 1 < len(tt) else (tt[i] - tt[i - 1] if i > 0 else 0.0)
+                rows.append(("Duración Δ", f"{d * 1000:.3f} ms"))
+            elif k == "fecha" and ctx["rec"] is not None:
+                d = ctx["rec"] + timedelta(seconds=t)
+                rows.append(("Fecha est.", d.strftime("%d/%m/%Y %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
+                             + " " + (d.strftime("%z") or "") + " (metadatos)"))
+            elif k == "archivo":
+                rows.append(("Archivo", Path(ctx["src"]).name))
+            elif k == "sha":
+                rows.append(("SHA-256", ctx["sha"] or "—"))
+            elif k == "resolucion":
+                rows.append(("Resolución", ctx["res"]))
+            elif k == "exportado":
+                rows.append(("Exportado", datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S %z")))
+            elif k == "caso":
+                rows.append(("Caso", ctx["case"]))
+        if free_text:
+            rows.append(("Nota", free_text))
+        return rows
+
     def export_frame(self):
         if not self.state.path:
             return
@@ -2603,10 +2738,13 @@ class MainWindow(QMainWindow):
             return
         t, gap, exact_idx = idx.times[i], idx.seek_gap(i), bool(getattr(idx, "exact", False))
         chain = self.view_filter_chain(full=True)
-        dlg = ExportFrameDialog(i, self, adjusted=bool(chain))
+        dlg = ExportFrameDialog(i, self, adjusted=bool(chain),
+                                has_date=media.recording_start(self.state.info or {}) is not None)
         if not dlg.exec():
             return
         fmt, annotate = dlg.fmt.currentText(), dlg.annotate.isChecked()
+        st_keys, st_pos, st_text = dlg.stamp_opts.fields(), dlg.stamp_opts.position(), dlg.stamp_opts.free_text()
+        st_ctx = self._stamp_context(None)
         chain = chain if dlg.enhanced.isChecked() else []
         adj_desc = self._adjust_description(full=True) if chain else ""
         ext = ops.IMAGE_FORMATS[fmt]
@@ -2626,17 +2764,17 @@ class MainWindow(QMainWindow):
             sidecar = ops.unique_path(out.with_suffix(out.suffix + ".txt"))
             sidecar.write_text(
                 f"Origen: {src}\nSHA-256 origen: {sha}\nFotograma: {i}\n"
-                f"Tiempo: {human_time(t)} ({t:.6f} s)\nImagen: {out.name}\nSHA-256 imagen: {hashes.get(str(out))}\n"
+                f"Tiempo: {human_time(t)} ({t:.6f} s)\nPTS (como ffprobe): {t + st_ctx['st']:.6f} s\n"
+                f"Imagen: {out.name}\nSHA-256 imagen: {hashes.get(str(out))}\n"
                 f"Exportado: {stamp}\n"
                 f"Numeración: {'índice exacto' if exact_idx else 'índice provisional (análisis sin terminar)'}\n"
                 f"Fotograma original decodificado, sin ajustes de imagen\n", encoding="utf-8")
             res.outputs.append(str(sidecar))
+            st_ctx["sha"] = sha
             if annotate:
                 ann = ops.unique_path(out.with_name(out.stem + "_con_datos.png"))
-                ops.annotate_image(str(out), ann, [
-                    f"Fotograma {i}  ·  {human_time(t)}  ({t:.6f} s)",
-                    f"Origen: {Path(src).name}",
-                    f"SHA-256: {sha}"])
+                ops.stamp_image(str(out), ann, self._stamp_rows(st_ctx, st_keys, i, st_text), st_pos,
+                                f"{APP_NAME} · fotograma {i}")
                 res.outputs.append(str(ann))
             details = {"fotograma": i, "tiempo": t,
                        "indice": "exacto (todos los fotogramas decodificados)" if exact_idx
@@ -2657,10 +2795,9 @@ class MainWindow(QMainWindow):
                 details.update(copia_mejorada=enh, ajustes=adj_desc, filtros=chain)
                 if annotate:
                     ann2 = ops.unique_path(Path(enh).with_name(Path(enh).stem + "_con_datos.png"))
-                    ops.annotate_image(enh, ann2, [
-                        f"COPIA MEJORADA (derivado)  ·  Fotograma {i}  ·  {human_time(t)}",
-                        f"Ajustes: {adj_desc}",
-                        f"Origen: {Path(src).name}  ·  SHA-256: {sha}"])
+                    ops.stamp_image(enh, ann2, self._stamp_rows(st_ctx, st_keys, i, st_text)
+                                    + [("Ajustes", adj_desc)], st_pos,
+                                    f"{APP_NAME} · COPIA MEJORADA (derivado) · fotograma {i}")
                     res.outputs.append(str(ann2))
             finish(self, case, SourceRef(src, sha), "Exportación de fotograma", res, details)
 
@@ -2788,18 +2925,19 @@ class MainWindow(QMainWindow):
         from .dialogs.tools_dialogs import FramesExportDialog
         idx = self.state.index
         r = self._range()
-        dlg = FramesExportDialog(len(idx), r, self)
+        dlg = FramesExportDialog(len(idx), r, self, has_date=media.recording_start(self.state.info or {}) is not None)
         if not dlg.exec():
             return
         a, b = (r if (dlg.scope() == "tramo" and r) else (0, len(idx) - 1))
         n = b - a + 1
+        out_mode = dlg.mode()  # limpias / datos / ambas
         if n > 3000 and QMessageBox.question(
                 self, "Exportar fotogramas", f"Se van a crear {n} imágenes"
-                + (" (y otras tantas con la marca impresa)" if dlg.stamp.isChecked() else "")
+                + (" (y otras tantas con los datos impresos)" if out_mode == "ambas" else "")
                 + ". Puede tardar y ocupar mucho espacio. ¿Continuar?") != QMessageBox.Yes:
             return
         ext = ops.IMAGE_FORMATS[dlg.fmt.currentText()]
-        stamp_imgs = dlg.stamp.isChecked()
+        st_keys, st_pos, st_text = dlg.stamp_opts.fields(), dlg.stamp_opts.position(), dlg.stamp_opts.free_text()
         stem = Path(self.state.path).stem
         case = self.case
         base = ask_dir(self, case.sub("fotogramas"), f"¿Dónde guardar los {n} fotogramas? (se creará una subcarpeta)")
@@ -2811,37 +2949,52 @@ class MainWindow(QMainWindow):
         src, sha0, snap_times = self.state.path, self.sha_of(self.state.path), list(idx.times[a:b + 1])
         exact_idx = bool(getattr(idx, "exact", False))
         t_a, t_b, gap = idx.times[a], idx.times[b], idx.seek_gap(a)
+        st_ctx = self._stamp_context(sha0)
+        st_ext = ext if ext in (".png", ".jpg", ".tiff") else ".png"  # formatos que se pueden escribir con texto
 
         def job(progress=None, cancelled=None):
+            import shutil as _sh
             from .hashing import sha256
-            sub = (lambda v: progress(0.7 * v)) if progress else None
-            res = ops.export_sequence(src, out_dir, stem, ext, t_a, t_b, a, gap, sub, cancelled, count=n,
+            st_ctx["sha"] = sha0 or sha256(src)
+            # «solo con datos»: los fotogramas limpios se sacan a una carpeta temporal y se quitan al final
+            clean_dir = out_dir / ".limpias_temporal" if out_mode == "datos" else out_dir
+            clean_dir.mkdir(exist_ok=True)
+            sub = (lambda v: progress((0.6 if out_mode != "limpias" else 0.9) * v)) if progress else None
+            res = ops.export_sequence(src, clean_dir, stem, ext, t_a, t_b, a, gap, sub, cancelled, count=n,
                                       times=snap_times)
             stamped = []
-            if stamp_imgs:
-                sd = out_dir / "con_marca_de_tiempo"
+            if out_mode != "limpias":
+                sd = out_dir if out_mode == "datos" else out_dir / "con_datos"
                 sd.mkdir(exist_ok=True)
                 for k, f in enumerate(res.outputs):
                     if cancelled and cancelled():
                         raise RuntimeError("Operación cancelada")
-                    t = snap_times[k]
-                    o = sd / (Path(f).stem + "_marca.png")
-                    ops.annotate_image(f, o, [f"Fotograma {a + k}  ·  {human_time(t)}  ({t:.6f} s)",
-                                              f"Origen: {Path(src).name}"])
+                    o = sd / (Path(f).stem + ("" if out_mode == "datos" else "_datos") + st_ext)
+                    ops.stamp_image(f, o, self._stamp_rows(st_ctx, st_keys, a + k, st_text), st_pos,
+                                    f"{APP_NAME} · fotograma {a + k}")
                     stamped.append(str(o))
                     if progress and k % 20 == 0:
-                        progress(0.7 + 0.15 * k / max(1, len(res.outputs)))
+                        progress(0.6 + 0.3 * k / max(1, len(res.outputs)))
             csv_path = out_dir / f"{stem}_indice_fotogramas.csv"
-            ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, res.outputs, None, stamped)
-            res.outputs += stamped + [str(csv_path)]
-            res.src_sha = sha0 or sha256(src)
+            if out_mode == "datos":
+                ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, stamped, None, None, st_ctx["st"])
+                _sh.rmtree(clean_dir, ignore_errors=True)
+                res.outputs = stamped + [str(csv_path)]
+            else:
+                ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, res.outputs, None, stamped,
+                                      st_ctx["st"])
+                res.outputs += stamped + [str(csv_path)]
+            res.src_sha = st_ctx["sha"]
             return res
 
         def done(res):
             from .state import SourceRef
             finish(self, case, SourceRef(src, res.src_sha), "Exportación de fotogramas", res,
                    {"desde": a, "hasta": b, "fotogramas": n, "alcance": "vídeo entero" if (a, b) == (0, len(idx) - 1)
-                    else "tramo", "marca_impresa": stamp_imgs,
+                    else "tramo", "imagenes": {"limpias": "limpias", "datos": "con los datos impresos",
+                                               "ambas": "limpias y con los datos impresos"}[out_mode],
+                    "datos_impresos": st_keys if out_mode != "limpias" else [],
+                    "posicion_datos": st_pos if out_mode != "limpias" else "",
                     "indice": "exacto" if exact_idx else "provisional (análisis sin terminar)"})
 
         # siempre por procesador (píxeles exactos): se registra como pericial
@@ -3272,6 +3425,7 @@ class MainWindow(QMainWindow):
         if img and self.tabs.currentIndex() in (2, 3):
             self.tabs.setCurrentIndex(1)
         self.deint.setVisible(not img)
+        self.auto_video_btn.setVisible(not img)
         for wdg in (self.ana_title, self.verdict_lbl):
             wdg.setVisible(not img)
         if img:
@@ -3877,6 +4031,20 @@ class MainWindow(QMainWindow):
         d.deleteLater()
 
     # ================================================================== ayuda
+    def show_frame_types(self):
+        d = QDialog(self)
+        d.setWindowTitle("Tipos de fotograma")
+        d.resize(640, 680)
+        lay = QVBoxLayout(d)
+        from PySide6.QtWidgets import QTextBrowser
+        tb = QTextBrowser()
+        tb.setHtml(frame_types_html())
+        lay.addWidget(tb)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(d.reject)
+        lay.addWidget(bb)
+        d.exec()
+
     def show_keys(self):
         d = QDialog(self)
         d.setWindowTitle("Atajos de teclado")

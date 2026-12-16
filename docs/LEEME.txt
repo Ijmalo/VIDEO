@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.8.10 (prototipo)
+VISOR PERICIAL 0.9.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,28 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.9.0
+---------------------
+- ZOOM CON LA RUEDA ARREGLADO: la rueda del ratón (y dos dedos en vertical en el trackpad) vuelve a
+  ampliar siempre, también con ratones que macOS trata como trackpad (p. ej. Magic Mouse). Dos dedos en
+  horizontal pasan fotogramas; pellizcar amplía; la imagen ampliada se mueve arrastrando.
+- TIPOS DE FOTOGRAMA (I, P, B): al pasar el ratón por el tipo de fotograma se explica qué es y qué se
+  puede (✓) y no se puede (✗) hacer con él. Clic, o Ayuda > Tipos de fotograma, para la explicación
+  completa con un cuadro resumen. En corto: los tres tipos sirven para medir tiempos y velocidades; un
+  recorte sin pérdida solo puede empezar en un I «clave»; un fotograma «Repetido» no aporta movimiento.
+- DATOS IMPRESOS EN LOS FOTOGRAMAS EXPORTADOS: al exportar un fotograma o todos, se elige qué datos se
+  imprimen (nº de fotograma, tiempo, PTS como ffprobe, tipo, repetido, duración, fecha de grabación
+  estimada, archivo, SHA-256, resolución, fecha de exportación, caso y un texto propio) y dónde: banda
+  negra debajo o encima de la imagen (no tapa nada; recomendado) o recuadro en una esquina o centrado.
+  En «Todos los fotogramas» se elige: limpias, con datos o ambas. El índice CSV incluye el PTS.
+  Se recuerda la última elección.
+- BOTÓN DE CÁMARA en la barra de reproducción: exporta el fotograma actual (también Cmd/Ctrl+E).
+- AJUSTE AUTOMÁTICO (panel Imagen): «Auto: este fotograma» y «Auto: todo el vídeo» (un único ajuste
+  calculado con 40 fotogramas repartidos por el vídeo). Ajusta negro, blanco y gamma; los controles
+  muestran los valores para retocarlos. Solo cambia la vista.
+- TEMAS (Ver > Tema): Oscuro, Claro, Grafito, Medianoche, Pastel, Nórdico, Arena y Alto contraste. La
+  zona del vídeo es siempre negra o gris neutro para no alterar la percepción de los colores.
 
 Novedades de la 0.8.10
 ----------------------

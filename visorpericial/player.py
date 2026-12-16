@@ -1,16 +1,14 @@
 """Visor de vídeo: libmpv dibujando dentro de un QOpenGLWidget (API de render de mpv).
 Incluye zoom con la rueda hacia el puntero, desplazamiento arrastrando y zoom a una
 zona seleccionada (Mayús + arrastrar). En portátiles, gestos del trackpad: pellizcar para ampliar,
-dos dedos para mover la imagen ampliada o, sin zoom, deslizar en horizontal para pasar fotogramas
+dos dedos en vertical para ampliar (como la rueda), en horizontal para pasar fotogramas
 (o fotos), y doble toque con dos dedos (Mac) para ampliar / ver todo."""
 from __future__ import annotations
 
 import math
 
-import sys
-
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QInputDevice, QOpenGLContext, QPainter, QPen
+from PySide6.QtGui import QColor, QFont, QImage, QOpenGLContext, QPainter, QPen
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from .paths import setup_libmpv
@@ -20,20 +18,6 @@ import mpv  # noqa: E402
 
 
 SWIPE_PX = 60  # píxeles de desplazamiento con dos dedos por cada fotograma
-
-
-def is_touchpad_wheel(e) -> bool:
-    """¿El evento de rueda viene de un trackpad (dos dedos) y no de la rueda de un ratón?"""
-    try:
-        if e.device() is not None and e.device().type() == QInputDevice.DeviceType.TouchPad:
-            return True
-    except Exception:
-        pass
-    if not e.pixelDelta().isNull() or e.phase() != Qt.NoScrollPhase:
-        return True  # macOS: el trackpad da desplazamiento en píxeles y fases
-    ad = e.angleDelta()
-    # Windows: los trackpads de precisión mandan pasos pequeños (no múltiplos de 120) o horizontales
-    return sys.platform.startswith("win") and (ad.x() != 0 or ad.y() % 120 != 0)
 
 
 def _get_proc_address(_ctx, name):
@@ -519,34 +503,31 @@ class MpvWidget(QOpenGLWidget):
             return True
         return False
 
-    def _touchpad_scroll(self, e):
-        """Dos dedos en el trackpad: con zoom mueve la imagen; sin zoom, en horizontal pasa fotogramas."""
-        pd = e.pixelDelta()
-        d = QPointF(pd) if not pd.isNull() else QPointF(e.angleDelta()) / 2.0
-        if self._zoom > 0:
-            r = self._scaled_rect()
-            if r:
-                self._pan = [self._pan[0] + d.x() / r[2], self._pan[1] + d.y() / r[3]]
-                self._apply_view()
-            return
-        if e.phase() in (Qt.ScrollBegin, Qt.ScrollEnd):
-            self._swipe_acc = 0.0
-        if e.phase() == Qt.ScrollMomentum or abs(d.x()) <= abs(d.y()):
+    def _swipe(self, e, dx: float):
+        """Deslizar en horizontal (dos dedos o rueda lateral): pasa fotogramas o fotos."""
+        if e.phase() == Qt.ScrollMomentum:
             return  # la inercia del Mac no pasa fotogramas: solo lo que mueven los dedos
-        self._swipe_acc += d.x()
+        self._swipe_acc += dx
         while abs(self._swipe_acc) >= SWIPE_PX:
             n = -1 if self._swipe_acc > 0 else 1  # dedos hacia la izquierda = siguiente
             self._swipe_acc += SWIPE_PX * n
             self.swipeStep.emit(n)
 
     def wheelEvent(self, e):
-        steps = e.angleDelta().y() / 120.0
-        pinch_win = e.modifiers() & Qt.ControlModifier and not sys.platform == "darwin"
-        if not (self._mag_on and e.modifiers() & Qt.AltModifier) and is_touchpad_wheel(e):
-            if pinch_win:  # Windows entrega el pellizco del trackpad como Ctrl + rueda
+        """Rueda del ratón o dos dedos en vertical: ampliar hacia el puntero (siempre, también con ratones
+        que macOS trata como trackpad, p. ej. el Magic Mouse). En horizontal: fotograma siguiente / anterior.
+        La imagen ampliada se mueve arrastrando."""
+        ad, pd = e.angleDelta(), e.pixelDelta()
+        steps = ad.y() / 120.0
+        if e.phase() in (Qt.ScrollBegin, Qt.ScrollEnd):
+            self._swipe_acc = 0.0  # cada gesto empieza a contar de cero
+        if not (self._mag_on and e.modifiers() & Qt.AltModifier):
+            dx = pd.x() if not pd.isNull() else ad.x() / 2.0
+            dy = pd.y() if not pd.isNull() else ad.y() / 2.0
+            if abs(dx) > abs(dy):
+                self._swipe(e, dx)
+            elif steps:
                 self.set_zoom(self._zoom + 0.25 * steps, e.position())
-            else:
-                self._touchpad_scroll(e)
             e.accept()
             return
         if self._mag_on and e.modifiers() & Qt.AltModifier:

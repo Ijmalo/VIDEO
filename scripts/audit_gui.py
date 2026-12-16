@@ -242,17 +242,20 @@ def run(W):
         if len(imgs) != 75: problem(f"tramo 75-149 con {len(imgs)} imágenes (esperadas 75)")
         if imgs and not imgs[0].name.startswith("v1_f000075_t00-00-"): problem(f"sin marca de tiempo en el nombre: {imgs[0].name}")
         if not list(ds[-1].glob("*_indice_fotogramas.csv")): problem("falta el índice CSV de fotogramas")
-        PRE["FramesExportDialog"] = lambda d: (d.r_all.setChecked(True), d.stamp.setChecked(True))
+        PRE["FramesExportDialog"] = lambda d: (d.r_all.setChecked(True), d.output.setCurrentIndex(2))
         W.export_sequence()
     S("exportar TODOS los fotogramas con marca impresa", seq_chk, timeout=120)
     def all_chk():
+        from PIL import Image
         ds = [d for d in OUT.rglob("v1_todos_*") if d.is_dir()]
         if not ds: problem("no se creó la carpeta de todos los fotogramas"); return
         n = len(W.state.index)
         imgs = [p for p in ds[-1].iterdir() if p.suffix == ".png"]
-        marks = list((ds[-1] / "con_marca_de_tiempo").glob("*.png"))
+        marks = list((ds[-1] / "con_datos").glob("*.png"))
         if len(imgs) != n: problem(f"vídeo entero: {len(imgs)} imágenes de {n}")
-        if len(marks) != n: problem(f"copias con marca: {len(marks)} de {n}")
+        if len(marks) != n: problem(f"copias con datos: {len(marks)} de {n}")
+        if marks and Image.open(marks[0]).size[1] <= Image.open(imgs[0]).size[1]:
+            problem("la copia con datos no lleva la banda debajo")
     S("comprobar todos los fotogramas", all_chk, wait=False)
     S("GIF del tramo", W.export_gif)
     S("anotar fotograma", W.annotate)
@@ -506,6 +509,61 @@ def run(W):
     def pad2():
         if W.current_frame() != 31: problem(f"deslizar dos dedos no pasó al fotograma siguiente ({W.current_frame()})")
     S("trackpad: comprobar fotograma siguiente", pad2, wait=False)
+    # ---------------- 0.9.0
+    def wheel_zoom():
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        W.view.reset_view()
+        c = QPointF(W.view.width() / 2, W.view.height() / 2)
+        for px, ph in ((QPoint(0, 0), Qt.NoScrollPhase), (QPoint(0, 40), Qt.ScrollUpdate)):  # ratón y Magic Mouse
+            z = W.view.zoom_factor()
+            QApplication.sendEvent(W.view, QWheelEvent(c, W.view.mapToGlobal(c), px, QPoint(0, 120), Qt.NoButton,
+                                                       Qt.NoModifier, ph, False))
+            if W.view.zoom_factor() <= z: problem(f"la rueda no amplía ({ph})")
+        W.view.reset_view()
+    S("zoom con la rueda del ratón", wheel_zoom, wait=False)
+    def ftypes():
+        W.show_frame_types()
+        tip = W.type_chip.toolTip()
+        if "✓" not in tip: problem("la ayuda del tipo de fotograma no dice qué se puede hacer")
+    S("ayuda de tipos de fotograma", ftypes, wait=False)
+    def auto1():
+        W.reset_adjust()
+        W.goto_frame(40)
+        QTimer.singleShot(800, lambda: W.auto_adjust(False))
+    S("ajuste automático: este fotograma", auto1, timeout=20)
+    def auto2():
+        if not any("Ajuste automático" in str(t) for _k, t, _m in LOG[-5:]): problem("el ajuste automático no avisó")
+        W.auto_adjust(True)
+    S("ajuste automático: todo el vídeo", auto2, timeout=120)
+    def auto3():
+        if not any("todo el vídeo" in str(m) for _k, _t, m in LOG[-5:]): problem("el ajuste de todo el vídeo no terminó")
+        W.reset_adjust()
+        W.snap_btn.click()  # botón de acceso rápido: exportar el fotograma actual
+    S("botón exportar fotograma actual", auto3, timeout=60)
+    def snap_chk():
+        e = W.case.entries()[-1]
+        if e.get("accion") != "Exportación de fotograma": problem(f"el botón de la cámara no exportó ({e.get('accion')})")
+        outs = [o["archivo"] for o in e.get("salidas", [])]
+        if not any(o.endswith("_con_datos.png") for o in outs): problem("falta la copia con los datos impresos")
+        PRE["FramesExportDialog"] = lambda d: (d.r_rng.setChecked(True), d.output.setCurrentIndex(1),
+                                               d.stamp_opts.pos.setCurrentIndex(4))
+        W.export_sequence()
+    S("exportar tramo solo con datos (recuadro arriba a la derecha)", snap_chk, timeout=120)
+    def only_chk():
+        e = W.case.entries()[-1]
+        outs = [o["archivo"] for o in e.get("salidas", [])]
+        imgs = [o for o in outs if o.endswith(".png")]
+        if not imgs: problem("no se exportaron imágenes con datos"); return
+        if any(".limpias_temporal" in o for o in outs): problem("quedan imágenes limpias temporales en el registro")
+        if Path(imgs[0]).parent.joinpath(".limpias_temporal").exists(): problem("no se borró la carpeta temporal")
+        csvs = [o for o in outs if o.endswith(".csv")]
+        if not csvs or "pts_s" not in Path(csvs[0]).read_text(encoding="utf-8-sig").splitlines()[0]:
+            problem("el índice CSV no tiene la columna PTS")
+        for name in mainwindow.theme.THEMES:
+            W.set_theme(name)
+        W.set_theme("oscuro")
+    S("comprobar exportación con datos y temas", only_chk, wait=False)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)
     S("fin", end, wait=False)

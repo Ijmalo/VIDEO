@@ -37,11 +37,6 @@ def view(app):
         pass
 
 
-def test_touchpad_detection(app):
-    assert player.is_touchpad_wheel(_wheel(pixel=QPoint(3, 0), angle=QPoint(9, 0), phase=Qt.ScrollUpdate))
-    assert not player.is_touchpad_wheel(_wheel(angle=QPoint(0, 120)))
-
-
 def test_pinch_zooms_and_smart_zoom(app, view):
     QApplication.sendEvent(view, _gesture(Qt.ZoomNativeGesture, 1.0))  # escala x2
     assert view.zoom_factor() == pytest.approx(2.0)
@@ -51,12 +46,14 @@ def test_pinch_zooms_and_smart_zoom(app, view):
     assert view.zoom_factor() == pytest.approx(2.0)
 
 
-def test_two_fingers_pan_when_zoomed(app, view):
-    view.set_zoom(1.0)
-    before = list(view._pan)
-    QApplication.sendEvent(view, _wheel(pixel=QPoint(40, -20), angle=QPoint(120, -60), phase=Qt.ScrollUpdate))
-    assert view._pan[0] > before[0] and view._pan[1] < before[1]
-    assert view.zoom_factor() == pytest.approx(2.0)  # dos dedos no cambia el zoom
+def test_two_fingers_vertical_zooms(app, view):
+    """0.9.0: la rueda y dos dedos en vertical amplían siempre (también ratones que macOS trata como
+    trackpad, como el Magic Mouse); en 0.8.9 movían la imagen y el zoom con rueda dejaba de funcionar."""
+    QApplication.sendEvent(view, _wheel(pixel=QPoint(0, 30), angle=QPoint(0, 120), phase=Qt.ScrollUpdate))
+    assert view.zoom_factor() > 1.0
+    z = view.zoom_factor()
+    QApplication.sendEvent(view, _wheel(pixel=QPoint(0, -30), angle=QPoint(0, -120), phase=Qt.ScrollUpdate))
+    assert view.zoom_factor() < z
 
 
 def test_horizontal_swipe_steps_frames(app, view):
