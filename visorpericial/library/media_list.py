@@ -73,6 +73,7 @@ class MediaListModel(QAbstractTableModel):
     EntryRole = Qt.UserRole + 2
     SortRole = Qt.UserRole + 3
     changedEntries = Signal()
+    classified = Signal(object)  # MediaEntry: cambió favorito, estado o nota (se guarda en el caso)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -83,6 +84,7 @@ class MediaListModel(QAbstractTableModel):
         self.root: str | None = None
         self.thumb_provider: Callable[[MediaEntry], object] | None = None
         self.icon_provider: Callable[[MediaEntry], object] | None = None
+        self.classify_hook: Callable[[MediaEntry], None] | None = None
 
     # ------------------------------------------------------------------ Qt
     def rowCount(self, parent=QModelIndex()):
@@ -156,6 +158,8 @@ class MediaListModel(QAbstractTableModel):
             if e is None:
                 e = MediaEntry(ap)
                 e.refresh_stat()
+                if self.classify_hook is not None:
+                    self.classify_hook(e)  # clasificación guardada en el caso (favorito, estado, nota)
                 new.append(e)
                 self._by_path[ap] = e
                 self._by_id[e.id] = e
@@ -250,11 +254,13 @@ class MediaListModel(QAbstractTableModel):
     def set_favorite(self, e: MediaEntry, on: bool):
         e.favorite = on
         self.touch(e)
+        self.classified.emit(e)
 
     def set_status(self, e: MediaEntry, status: str):
         if status in STATUSES:
             e.status = status
             self.touch(e)
+            self.classified.emit(e)
 
     # ------------------------------------------------------------------ guardar y abrir listas
     def to_json(self, dest: str | None = None, selected: int | None = None, filters: dict | None = None) -> dict:

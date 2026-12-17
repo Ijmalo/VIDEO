@@ -464,6 +464,57 @@ def run(W):
         W.rot.setCurrentIndex(W.rot.findData(90))
         W.view.set_zoom(1.0)
     marks_steps(S, W, "fotograma", _prep_v, (360, 640))
+    # ---------------- F5: marcadores temporales, cronología, hoja de contactos, repetición
+    S("F5: ir al fotograma 30", lambda: W.goto_frame(30), timeout=20)
+    S("F5: añadir marcador (N)", lambda: W.add_marker(), wait=False)
+    S("F5: ir al fotograma 90", lambda: W.goto_frame(90), timeout=20)
+    def f5_add2():
+        W.add_marker()
+        ms = W.marker_store.for_path(W.state.path)
+        if [m.ordinal for m in ms] != [30, 90]: problem(f"marcadores: {[m.ordinal for m in ms]}")
+        if len(W.timeline.user_markers) != 2: problem("los marcadores no se ven en la línea de tiempo")
+        if W.markers_panel.table.rowCount() < 2: problem("el panel no muestra los marcadores")
+        if any(m.provisional for m in ms) and W.state.analysis is not None and W.state.sha256:
+            problem("marcadores provisionales con índice exacto y huella")
+        W.goto_frame(0)
+    S("F5: segundo marcador y volver al principio", f5_add2, timeout=20)
+    S("F5: marcador siguiente (.)", lambda: W.marker_step(1), timeout=20)
+    def f5_nav():
+        if W.current_frame() != 30: problem(f"«marcador siguiente» llevó al fotograma {W.current_frame()}")
+        from visorpericial.dialogs.f5_dialogs import ChronologyDialog
+        d = ChronologyDialog(W, W.marker_store, W.state.path)
+        d.table.selectRow(1); d._set_zero()
+        rows = d.rows()
+        if abs(rows[0]["rel"] + 2.0) > 0.01: problem(f"cronología: relativo {rows[0]['rel']}")
+        if rows[1]["fotogramas_desde_anterior"] not in (60, None): problem("cronología: fotogramas entre eventos")
+        d.export("csv"); d.export("html"); d.close()
+        if not list(OUT.glob("*_cronologia.csv")) or not list(OUT.glob("*_cronologia.html")):
+            problem("no se exportó la cronología")
+        if W.case.entries()[-1].get("accion") != "Cronología": problem("la cronología no quedó en el registro")
+    S("F5: cronología con instante cero", f5_nav, wait=False)
+    def f5_sheet():
+        PRE["ContactSheetDialog"] = lambda d: d.interval.setCurrentIndex(d.interval.findData(5))
+        W.contact_sheet()
+    S("F5: hoja de contactos del vídeo", f5_sheet, timeout=60)
+    def f5_sheet_chk():
+        hs = list(OUT.glob("*_hoja_contactos.png"))
+        if not hs: problem("no se creó la hoja de contactos"); return
+        from PIL import Image
+        if Image.open(hs[0]).width < 600: problem("hoja de contactos demasiado pequeña")
+        W.settings.setValue("nav/replay", 1)
+        W.goto_frame(60)
+    S("F5: comprobar hoja e ir a 2 s", f5_sheet_chk, timeout=20)
+    def f5_replay():
+        W.instant_replay()
+        t0 = time.time()
+        while getattr(W, "_replay_until", None) is not None and time.time() - t0 < 8:
+            QApplication.instance().processEvents(); time.sleep(0.02)
+        if getattr(W, "_replay_until", None) is not None: problem("la repetición no terminó")
+    S("F5: repetir el último segundo (R)", f5_replay, timeout=20)
+    def f5_replay_chk():
+        if not W.p.pause: problem("tras la repetición no quedó en pausa")
+        if abs(W.current_frame() - 60) > 1: problem(f"tras la repetición quedó en {W.current_frame()} (no en 60)")
+    S("F5: comprobar vuelta al punto", f5_replay_chk, wait=False)
     for mode in ("snap", "smart", "exact"):
         def cut(mode=mode):
             def pre(d):

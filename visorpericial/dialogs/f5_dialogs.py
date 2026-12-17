@@ -1,0 +1,267 @@
+"""F5: hoja de contactos y cronología."""
+from __future__ import annotations
+
+import csv
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout,
+                               QHeaderView, QLabel, QPushButton, QSpinBox, QTableWidget, QTableWidgetItem,
+                               QVBoxLayout)
+
+from ..library.markers import chronology, fmt_signed
+from ..media import human_time
+from ..services import contact_sheet as CS
+from .ops_dialogs import finish, run_with_progress
+from .save import ask_file
+
+
+class ContactSheetDialog(QDialog):
+    """Origen: vídeo actual, tramo marcado o los archivos de la lista (visibles con el filtro)."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Hoja de contactos")
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.src = QComboBox()
+        st = win.state
+        if st.path and not st.is_image and len(st.index):
+            self.src.addItem("Vídeo actual completo", "video")
+            if win._range():
+                self.src.addItem("Tramo marcado del vídeo actual", "tramo")
+        if win.files.visible():
+            self.src.addItem(f"Archivos de la lista ({len(win.files.visible())} con el filtro actual)", "lista")
+        form.addRow("Origen:", self.src)
+        self.interval = QComboBox()
+        for s in CS.INTERVALS:
+            self.interval.addItem(f"cada {s} s", s)
+        self.interval.setCurrentIndex(2)
+        form.addRow("Muestras:", self.interval)
+        self.cols = QSpinBox()
+        self.cols.setRange(3, 6)
+        self.cols.setValue(4)
+        form.addRow("Columnas:", self.cols)
+        self.fmt = QComboBox()
+        self.fmt.addItems(["PNG", "JPEG", "PDF"])
+        form.addRow("Formato:", self.fmt)
+        lay.addLayout(form)
+        self.est = QLabel()
+        self.est.setObjectName("muted")
+        self.est.setWordWrap(True)
+        lay.addWidget(self.est)
+        warn = QLabel("Las muestras cada N segundos pueden omitir sucesos breves. Es una vista de conjunto, no "
+                      "sustituye a revisar el vídeo fotograma a fotograma.")
+        warn.setWordWrap(True)
+        lay.addWidget(warn)
+        bb = QDialogButtonBox(QDialogButtonBox.Cancel)
+        self.ok = bb.addButton("Crear…", QDialogButtonBox.AcceptRole)
+        bb.accepted.connect(self.go)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.src.currentIndexChanged.connect(self._estimate)
+        self.interval.currentIndexChanged.connect(self._estimate)
+        self._estimate()
+
+    def samples(self) -> list[CS.Sample]:
+        win, kind, step = self.win, self.src.currentData(), float(self.interval.currentData())
+        if kind in ("video", "tramo"):
+            idx = win.state.index
+            if kind == "tramo":
+                a, b = win._range()
+                t0, t1 = idx.times[a], idx.times[b]
+            else:
+                t0, t1 = 0.0, idx.times[-1] if len(idx) else 0.0
+            name = Path(win.state.path).name
+            return [CS.Sample(win.state.path, t, name) for t in CS.sample_times(t0, t1, step)]
+        out = []
+        for e in win.files.visible():
+            if e.missing or not Path(e.path).is_file():
+                continue
+            from ..media import is_video
+            if is_video(e.path):
+                dur = float((e.meta or {}).get("duration") or 0)
+                if not dur:
+                    from .. import media
+                    try:
+                        dur = float(media.probe(e.path).get("format", {}).get("duration") or 0)
+                    except Exception:
+                        dur = 0
+                for t in CS.sample_times(0.0, max(0.0, dur - 0.05), step):
+                    out.append(CS.Sample(e.path, t, e.name))
+            else:
+                out.append(CS.Sample(e.path, None, e.name))
+        return out
+
+    def _estimate(self):
+        if self.src.count() == 0:
+            self.est.setText("No hay vídeo ni lista de archivos.")
+            self.ok.setEnabled(False)
+            return
+        kind = self.src.currentData()
+        if kind == "lista" and len(self.win.files.visible()) > 50:
+            self.est.setText("Se calculará el número de muestras al crear la hoja.")
+            return
+        n = len(self.samples())
+        self.est.setText(f"{n} muestra(s).")
+        self.ok.setEnabled(n > 0)
+
+    def go(self):
+        samples = self.samples()
+        if not samples:
+            return
+        if len(samples) > 1500:
+            from PySide6.QtWidgets import QMessageBox
+            if QMessageBox.question(self, "Hoja de contactos", f"Saldrán {len(samples)} muestras. ¿Continuar?") \
+                    != QMessageBox.Yes:
+                return
+        fmt = self.fmt.currentText()
+        ext = {"PNG": ".png", "JPEG": ".jpg", "PDF": ".pdf"}[fmt]
+        win = self.win
+        stem = Path(win.state.path).stem if self.src.currentData() != "lista" and win.state.path else "lista"
+        out = ask_file(self, win.case.sub("hojas") / f"{stem}_hoja_contactos{ext}", "Guardar hoja de contactos")
+        if out is None:
+            return
+        step, cols = float(self.interval.currentData()), self.cols.value()
+        title = f"Hoja de contactos · {stem} · muestras cada {step:g} s · {len(samples)} muestras"
+        note = "Muestras por tiempo: pueden omitir sucesos breves. Tiempos de muestreo (no ordinales verificados)."
+        case, src_ref = win.case, win.state.source()
+
+        def job(progress=None, cancelled=None):
+            return CS.build(samples, out, cols, fmt, title=title, note=note, progress=progress, cancelled=cancelled)
+
+        def done(res):
+            finish(win, case, src_ref, "Hoja de contactos", res,
+                   {"muestras": len(samples), "intervalo_s": step, "columnas": cols, "formato": fmt,
+                    "origen": self.src.currentText()})
+        self.accept()
+        run_with_progress(win, "Hoja de contactos", job, on_done=done)
+
+
+class ChronologyDialog(QDialog):
+    """Cronología de UN archivo (una cámara): eventos ordenados, instante cero elegido y tiempos relativos."""
+
+    def __init__(self, win, store, path: str):
+        super().__init__(win)
+        self.win, self.store, self.path = win, store, path
+        self.zero: str | None = None
+        self.setWindowTitle(f"Cronología — {Path(path).name}")
+        self.resize(900, 460)
+        lay = QVBoxLayout(self)
+        note = QLabel("Una cronología por archivo: sin una sincronización comprobada, los tiempos de cámaras "
+                      "distintas no se mezclan. «Fotogramas» solo aparece si el índice es exacto.")
+        note.setWordWrap(True)
+        note.setObjectName("muted")
+        lay.addWidget(note)
+        self.table = QTableWidget(0, 9)
+        self.table.setHorizontalHeaderLabels(["Cero", "Evento", "Categoría", "Tiempo", "PTS", "Relativo al cero",
+                                              "Desde el anterior", "Fotogramas", "Estado"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        lay.addWidget(self.table, 1)
+        row = QHBoxLayout()
+        b = QPushButton("Fijar como instante cero")
+        b.clicked.connect(self._set_zero)
+        row.addWidget(b)
+        row.addStretch(1)
+        e1 = QPushButton("Exportar CSV…")
+        e1.clicked.connect(lambda: self.export("csv"))
+        row.addWidget(e1)
+        e2 = QPushButton("Exportar HTML con miniaturas…")
+        e2.clicked.connect(lambda: self.export("html"))
+        row.addWidget(e2)
+        close = QPushButton("Cerrar")
+        close.clicked.connect(self.accept)
+        row.addWidget(close)
+        lay.addLayout(row)
+        self.refresh()
+
+    def rows(self) -> list[dict]:
+        return chronology(self.store.for_path(self.path), self.zero)
+
+    def refresh(self):
+        rows = self.rows()
+        self.table.setRowCount(0)
+        for r in rows:
+            i = self.table.rowCount()
+            self.table.insertRow(i)
+            vals = ["●" if r["cero"] else "", r["nombre"], r["categoria"], human_time(r["t"]),
+                    "" if r["pts"] is None else f"{r['pts']:.6f}", fmt_signed(r["rel"]), fmt_signed(r["intervalo"]),
+                    "" if r["fotogramas_desde_anterior"] is None else str(r["fotogramas_desde_anterior"]), r["estado"]]
+            for c, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                it.setData(Qt.UserRole, r["id"])
+                self.table.setItem(i, c, it)
+
+    def _set_zero(self):
+        r = self.table.currentRow()
+        if r >= 0:
+            self.zero = self.table.item(r, 0).data(Qt.UserRole)
+            self.refresh()
+
+    def export(self, kind: str):
+        rows = self.rows()
+        if not rows:
+            return
+        win = self.win
+        stem = Path(self.path).stem
+        out = ask_file(self, win.case.sub("cronologias") / f"{stem}_cronologia.{kind}", "Guardar cronología")
+        if out is None:
+            return
+        header = ["evento", "categoria", "tiempo_s", "pts_s", "relativo_al_cero_s", "desde_anterior_s",
+                  "fotogramas_desde_anterior", "fotograma", "estado", "comentario"]
+        warn = ("Cronología de un solo archivo. Tiempos según el archivo (PTS); no se comparan con otras cámaras sin "
+                "sincronización. Las filas provisionales aún no tienen índice exacto o huella.")
+        if kind == "csv":
+            with open(out, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f, delimiter=";")
+                w.writerow([f"# Archivo: {Path(self.path).name}", f"SHA-256: {win.sha_of(self.path) or 'sin calcular'}"])
+                w.writerow([f"# {warn}"])
+                w.writerow(header)
+                for r in rows:
+                    w.writerow([r["nombre"], r["categoria"], f"{r['t']:.6f}",
+                                "" if r["pts"] is None else f"{r['pts']:.6f}",
+                                "" if r["rel"] is None else f"{r['rel']:.6f}",
+                                "" if r["intervalo"] is None else f"{r['intervalo']:.6f}",
+                                "" if r["fotogramas_desde_anterior"] is None else r["fotogramas_desde_anterior"],
+                                "" if r["fotograma"] is None else r["fotograma"], r["estado"], r["comentario"]])
+            res_outputs = [str(out)]
+        else:
+            import base64
+            from ..services.contact_sheet import Sample, _thumb
+            parts = [f"<html><head><meta charset='utf-8'><title>Cronología {stem}</title>"
+                     "<style>body{font-family:sans-serif}td,th{border:1px solid #ccc;padding:4px}"
+                     "table{border-collapse:collapse}</style></head><body>",
+                     f"<h2>Cronología — {Path(self.path).name}</h2><p>{warn}</p>"
+                     f"<p>SHA-256: {win.sha_of(self.path) or 'sin calcular'} · Generada: "
+                     f"{datetime.now().astimezone().isoformat(timespec='seconds')}</p><table><tr><th>Imagen</th>"
+                     + "".join(f"<th>{h}</th>" for h in header[:-1]) + "</tr>"]
+            for r in rows:
+                try:
+                    im = _thumb(Sample(self.path, r["t"], ""), 240)
+                except Exception:
+                    im = None
+                img = ""
+                if im is not None:
+                    import io
+                    b = io.BytesIO()
+                    im.save(b, "JPEG", quality=85)
+                    img = f"<img src='data:image/jpeg;base64,{base64.b64encode(b.getvalue()).decode()}'>"
+                cells = [r["nombre"], r["categoria"], f"{r['t']:.6f}", "" if r["pts"] is None else f"{r['pts']:.6f}",
+                         fmt_signed(r["rel"]), fmt_signed(r["intervalo"]),
+                         "" if r["fotogramas_desde_anterior"] is None else str(r["fotogramas_desde_anterior"]),
+                         "" if r["fotograma"] is None else str(r["fotograma"]), r["estado"]]
+                from html import escape
+                parts.append("<tr><td>" + img + "</td>" + "".join(f"<td>{escape(c)}</td>" for c in cells) + "</tr>")
+            parts.append("</table><p>Miniaturas de vista previa extraídas por tiempo.</p></body></html>")
+            Path(out).write_text("\n".join(parts), encoding="utf-8")
+            res_outputs = [str(out)]
+        from .. import operations as ops
+        from ..state import SourceRef
+        finish(win, win.case, SourceRef(self.path, win.sha_of(self.path)), "Cronología",
+               ops.Result(res_outputs, ["Visor Pericial", "cronología", kind]),
+               {"eventos": len(rows), "cero": next((r["nombre"] for r in rows if r["cero"]), None)})

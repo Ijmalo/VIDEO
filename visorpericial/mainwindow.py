@@ -213,6 +213,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_side_panel()
         self._build_files_panel()
+        self._build_markers_panel()
         QTimer.singleShot(0, self._apply_mode)
         self._build_menu()
         self._build_status()
@@ -585,6 +586,7 @@ class MainWindow(QMainWindow):
         self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
                                      self.export_sequence)
         self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
+        m_exp.addAction(theme.icon("images"), "Hoja de contactos (vídeo, tramo o lista)…", self.contact_sheet)
         self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Añadir marcas (fotograma o foto)…", self.annotate)
         self.a_annot.setShortcut("Ctrl+Shift+E")
         m_exp.addSeparator()
@@ -728,6 +730,177 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         dock.visibilityChanged.connect(lambda on: self.files_btn.setChecked(dock.isVisible()))
         self.files_btn.toggled.connect(lambda on: self.set_files_visible(on))
+
+    def _build_markers_panel(self):
+        """Panel «Marcadores» (F5), en pestaña junto a «Archivos»."""
+        from .library.markers import MarkerStore
+        from .library.markers_panel import MarkersPanel
+        dock = QDockWidget("Marcadores", self)
+        dock.setObjectName("markers_dock")
+        dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
+        self.markers_panel = MarkersPanel(self)
+        self.markers_panel.addRequested.connect(self.add_marker)
+        self.markers_panel.openRequested.connect(self.go_marker)
+        self.markers_panel.backRequested.connect(self.marker_back)
+        self.markers_panel.chronologyRequested.connect(self.show_chronology)
+        self.markers_panel.changed.connect(self._markers_changed)
+        dock.setWidget(self.markers_panel)
+        self.markers_dock = dock
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        self.tabifyDockWidget(self.files_dock, dock)
+        self.files_dock.raise_()
+        self.marker_store = MarkerStore(self.case.root)
+        self.markers_panel.set_store(self.marker_store)
+        self._marker_back: list[tuple[str, float]] = []
+        from .library.case_state import CaseState
+        self.case_state = CaseState(self.case.root)
+        self.files.model.classify_hook = lambda e: self.case_state.apply(e)
+        self.files.model.classified.connect(lambda e: self.case_state.store(e))
+        self.timeline.thumb_fn = self._timeline_thumb
+
+    def _timeline_thumb(self, t: float):
+        s = self.strips.get(self.state.path) if self.state.path else None
+        if s is None:
+            return None, ""
+        img = s.image_near(t)
+        return img, "Vista previa aproximada (tira de miniaturas), no el fotograma exacto"
+
+    def _reload_markers(self):
+        from .library.markers import MarkerStore
+        if not hasattr(self, "markers_panel"):
+            return
+        self.marker_store = MarkerStore(self.case.root)
+        self.markers_panel.set_store(self.marker_store)
+        from .library.case_state import CaseState
+        self.case_state = CaseState(self.case.root)
+        for e in self.files.model.entries:  # la clasificación es de cada caso
+            e.favorite, e.status = False, "sin_revisar"
+            self.case_state.apply(e)
+            self.files.model.touch(e)
+        self._markers_changed()
+
+    def _markers_changed(self):
+        if not hasattr(self, "marker_store"):
+            return
+        ms = self.marker_store.for_path(self.state.path) if self.state.path and not self.state.is_image else []
+        self.timeline.set_user_markers([(m.t, m.colour, m.name) for m in ms])
+        paths = {}
+        for m in self.marker_store.items:
+            k = os.path.abspath(m.path)
+            paths[k] = paths.get(k, 0) + 1
+        model = self.files.model
+        for e in model.entries:
+            n = paths.get(os.path.abspath(e.path), 0)
+            if (e.markers or 0) != n:
+                e.markers = n
+                model.touch(e)
+        self.markers_panel.set_current_path(self.state.path)
+
+    def add_marker(self):
+        """Marcador temporal en el instante actual (N). Se puede renombrar, clasificar y comentar en el panel."""
+        from .library.markers import TemporalMarker
+        if not self.state.path or self.state.is_image:
+            self.statusBar().showMessage("Los marcadores temporales se ponen en un vídeo", 3000)
+            return
+        idx = self.state.index
+        i = self.current_frame()
+        t = self._target_time()
+        if t is None:
+            return
+        if 0 <= i < len(idx):
+            t = idx.times[i]
+        info = self.state.info or {}
+        m = TemporalMarker(path=self.state.path, t=float(t), ordinal=i if 0 <= i < len(idx) else None,
+                           pts=round(t + media.start_time(info), 6), sha256=self.sha_of(self.state.path),
+                           sig=self.state.file_sig, exact_index=bool(getattr(idx, "exact", False)))
+        self.marker_store.add(m)
+        self.markers_panel.refresh()
+        self._markers_changed()
+        self.statusBar().showMessage(f"Marcador «{m.name}» en {human_time(m.t)}"
+                                     + (" (provisional)" if m.provisional else ""), 4000)
+
+    def go_marker(self, m):
+        """Abre el archivo del marcador en su instante; «Volver» regresa al punto anterior."""
+        if self.state.path:
+            self._marker_back.append((self.state.path, self._target_time() or 0.0))
+            self.markers_panel.back_btn.setEnabled(True)
+        self._goto_file_time(m.path, m.t)
+
+    def _goto_file_time(self, path: str, t: float):
+        if not Path(path).is_file():
+            QMessageBox.information(self, "Marcadores", f"El archivo ya no está disponible:\n{path}")
+            return
+        if self.state.path and os.path.abspath(self.state.path) == os.path.abspath(path):
+            self._pause_for_step()
+            self.seek_abs(t)
+            return
+        e = self.files.model.by_path(path)
+        if e is not None:
+            self.open_entry(e, start_t=t)
+        else:
+            self.open_file(path, new_tab=False, start_t=t)
+
+    def marker_back(self):
+        if not self._marker_back:
+            return
+        path, t = self._marker_back.pop()
+        self.markers_panel.back_btn.setEnabled(bool(self._marker_back))
+        self._goto_file_time(path, t)
+
+    def marker_step(self, d: int):
+        if not self.state.path or self.state.is_image:
+            return
+        t = self._target_time() or 0.0
+        ms = self.marker_store.for_path(self.state.path)
+        cand = [m for m in ms if (m.t > t + 1e-4 if d > 0 else m.t < t - 1e-4)]
+        if not cand:
+            self.statusBar().showMessage("No hay más marcadores en esa dirección", 2500)
+            return
+        m = cand[0] if d > 0 else cand[-1]
+        self._pause_for_step()
+        self.seek_abs(m.t)
+        self.statusBar().showMessage(f"Marcador «{m.name}» · {human_time(m.t)}", 3000)
+
+    def _apply_timeline_scale(self):
+        on = getattr(self, "ord_act", None) is not None and self.ord_act.isChecked()
+        idx = self.state.index
+        self.timeline.set_ordinal_scale(list(idx.times) if on and self.state.path and not self.state.is_image
+                                        and len(idx) > 1 else None)
+
+    def _verify_markers(self):
+        self._apply_timeline_scale()
+        if not hasattr(self, "marker_store") or not self.state.path or self.state.is_image:
+            return
+        idx = self.state.index
+        self.marker_store.verify(self.state.path, self.sha_of(self.state.path), self.state.file_sig,
+                                 bool(getattr(idx, "exact", False)), list(idx.times) if len(idx) else None)
+        self.markers_panel.refresh()
+        self._markers_changed()
+
+    def show_chronology(self):
+        from .dialogs.f5_dialogs import ChronologyDialog
+        if not self.state.path or self.state.is_image:
+            QMessageBox.information(self, "Cronología", "Abra el vídeo cuya cronología quiere ver.")
+            return
+        if not self.marker_store.for_path(self.state.path):
+            QMessageBox.information(self, "Cronología", "Este archivo no tiene marcadores. Añádalos con N.")
+            return
+        ChronologyDialog(self, self.marker_store, self.state.path).exec()
+
+    def privacy_mode(self) -> bool:
+        return str(self.settings.value("privacy/on", "false")).lower() == "true"
+
+    def set_privacy_mode(self, on: bool):
+        """Modo privacidad: no guarda historial ni recientes y oculta rutas en la barra de título."""
+        self.settings.setValue("privacy/on", "true" if on else "false")
+        if on and getattr(self, "case_state", None) is not None:
+            self.case_state.clear_history()
+        self.statusBar().showMessage("Modo privacidad " + ("activado: no se guarda historial ni recientes"
+                                                           if on else "desactivado"), 4000)
+
+    def contact_sheet(self):
+        from .dialogs.f5_dialogs import ContactSheetDialog
+        ContactSheetDialog(self).exec()
 
     def set_files_visible(self, on: bool):
         if on == self.files_dock.isVisible():
@@ -1140,9 +1313,48 @@ class MainWindow(QMainWindow):
         c.addAction("Abrir carpeta de caso…", self.choose_case)
         c.addAction("Mostrar carpeta del caso", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         c.addAction("Registro de custodia…", self.show_log)
+        c.addAction("Cronología del archivo actual…", self.show_chronology)
+        self.privacy_act = c.addAction("Modo privacidad (sin historial ni recientes)")
+        self.privacy_act.setCheckable(True)
+        self.privacy_act.setChecked(self.privacy_mode())
+        self.privacy_act.toggled.connect(self.set_privacy_mode)
         c.addSeparator()
         self.watch_act = c.addAction("Carpeta vigilada (procesar automáticamente)…", self.watch_folder)
         v = mb.addMenu("&Ver")
+        mk = v.addMenu("Marcadores temporales")
+        mk.addAction("Añadir marcador aquí", self.add_marker, "N")
+        mk.addAction("Marcador siguiente", lambda: self.marker_step(1), ".")
+        mk.addAction("Marcador anterior", lambda: self.marker_step(-1), ",")
+        mk.addAction("Volver al punto anterior", self.marker_back, "Backspace")
+        mk.addAction("Mostrar el panel de marcadores", lambda: (self.markers_dock.show(), self.markers_dock.raise_()))
+        mk.addAction("Cronología del archivo actual…", self.show_chronology)
+        self.ord_act = v.addAction("Línea de tiempo por fotograma (escala uniforme)")
+        self.ord_act.setCheckable(True)
+        self.ord_act.setToolTip("Cada fotograma ocupa lo mismo en la línea de tiempo, aunque haya saltos de tiempo o "
+                                "tiempos repetidos. Desactivado: escala proporcional al tiempo real.")
+        self.ord_act.toggled.connect(lambda _on: self._apply_timeline_scale())
+        nvm = v.addMenu("Navegar")
+        nvm.addAction("Congelación siguiente", lambda: self.goto_event("freeze", 1))
+        nvm.addAction("Congelación anterior", lambda: self.goto_event("freeze", -1))
+        nvm.addAction("Discontinuidad (salto de tiempo) siguiente", lambda: self.goto_event("gap", 1))
+        nvm.addAction("Discontinuidad anterior", lambda: self.goto_event("gap", -1))
+        nvm.addSeparator()
+        nvm.addAction("Repetir los últimos segundos (R)", self.instant_replay)
+        rp = nvm.addMenu("Segundos de la repetición")
+        g7 = QActionGroup(self)
+        for n in (2, 5, 10, 30):
+            a = rp.addAction(f"{n} s", lambda n=n: self.settings.setValue("nav/replay", n))
+            a.setCheckable(True)
+            a.setChecked(int(float(self.settings.value("nav/replay", 5))) == n)
+            g7.addAction(a)
+        jm = nvm.addMenu("Salto con Mayús + flecha")
+        g8 = QActionGroup(self)
+        for key, text in self.JUMPS:
+            a = jm.addAction(text, lambda k=key: self.settings.setValue("nav/jump", k))
+            a.setCheckable(True)
+            a.setChecked(str(self.settings.value("nav/jump", "f10")) == key)
+            g8.addAction(a)
+        nvm.addAction("Cámara lenta mientras se mantiene pulsada S").setEnabled(False)
         # Modalidad de trabajo: qué se calcula al abrir cada archivo (independiente de «Procesamiento»)
         mo = v.addMenu("Modalidad")
         g2 = QActionGroup(self)
@@ -1427,6 +1639,7 @@ class MainWindow(QMainWindow):
         pending = list(old.pending) if old is not None else []
         self.case = CaseFolder(d)
         self.case.on_error = self._case_error
+        self._reload_markers()
         if pending:
             # Solo con permiso: anotaciones de OTRO caso no deben mezclarse sin que el perito lo decida.
             # Si no, siguen guardadas fuera del caso y se recuperan al abrir de nuevo el caso anterior.
@@ -1466,6 +1679,8 @@ class MainWindow(QMainWindow):
         return list(r or [])
 
     def _add_recent(self, path: str):
+        if self.privacy_mode():
+            return  # modo privacidad: no se guardan recientes
         r = [p for p in self._recent() if p != path]
         r.insert(0, path)
         self.settings.setValue("recent", r[:MAX_RECENT])
@@ -1777,6 +1992,9 @@ class MainWindow(QMainWindow):
             self.p.pause = False
         if hasattr(self, "files"):
             self.files.set_current_path(self.state.path)
+        if hasattr(self, "marker_store"):
+            self._markers_changed()
+        self._apply_timeline_scale()
         self.welcome.hide()
         self.hud.setVisible(self.hud_act.isChecked())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
@@ -2081,6 +2299,7 @@ class MainWindow(QMainWindow):
             if self.modality == "analisis" and not self.state.analysis_error:
                 self._start_analysis(path)
         self._update_status_chips()
+        self._verify_markers()
         self.state.changed.emit()
 
     def request_analysis(self, quiet: bool = False):
@@ -2170,6 +2389,7 @@ class MainWindow(QMainWindow):
             return
         self.state.analysis = a
         level, text = self._show_analysis(a)
+        self._verify_markers()
         self._update_range()
         self._refresh_segments()
         if hasattr(self, "meas_rows"):
@@ -2208,6 +2428,7 @@ class MainWindow(QMainWindow):
             return
         self.state.hashes = h
         self.hash_lbl.setText(h["sha256"])
+        self._verify_markers()
         (case or self.case).log("Archivo abierto (solo lectura)", entrada=self.state.path, entrada_sha256=h["sha256"],
                       detalles={"md5": h["md5"], "tamaño_bytes": Path(self.state.path).stat().st_size})
         self.state.changed.emit()
@@ -2270,6 +2491,8 @@ class MainWindow(QMainWindow):
             paused = self.p.pause
         except Exception:
             return
+        if getattr(self, "_replay_until", None) is not None:
+            self._check_replay(self._time())
         want = "play" if paused else "pause"
         if self.play_btn.property("iconName") != want:
             self.play_btn.setProperty("iconName", want)
@@ -2526,6 +2749,87 @@ class MainWindow(QMainWindow):
         else:
             self.step(n)
 
+    JUMPS = [("f5", "5 fotogramas"), ("f10", "10 fotogramas"), ("f25", "25 fotogramas"), ("ms100", "100 ms"),
+             ("ms500", "500 ms"), ("ms1000", "1 s"), ("ms5000", "5 s")]
+
+    def big_jump(self, d: int):
+        """Mayús + flecha: salto configurable en fotogramas o en milisegundos (Ver ▸ Salto con Mayús)."""
+        j = str(self.settings.value("nav/jump", "f10"))
+        if j.startswith("ms"):
+            if not self.state.path or self.state.is_image:
+                return
+            self._pause_for_step()
+            t = (self._target_time() or 0.0) + d * int(j[2:]) / 1000.0
+            dur = self.p.duration or 0.0
+            self.seek_abs(max(0.0, min(t, dur)) if dur else max(0.0, t))
+        else:
+            self.step(d * int(j[1:] or 10))
+
+    def instant_replay(self):
+        """R: vuelve N segundos atrás, reproduce a la velocidad actual y se detiene donde estaba."""
+        if not self.state.path or self.state.is_image:
+            return
+        n = float(self.settings.value("nav/replay", 5))
+        t0 = self._target_time() or 0.0
+        if t0 <= 0:
+            return
+        self._replay_until = t0
+        self.seek_abs(max(0.0, t0 - n))
+        self.p.pause = False
+        self.statusBar().showMessage(f"Repetición de los últimos {n:g} s; se detendrá en {human_time(t0)}", 3000)
+
+    def _check_replay(self, t: float | None):
+        ru = getattr(self, "_replay_until", None)
+        if ru is None or t is None:
+            return
+        if t >= ru - 0.0005 or self.p.pause:
+            self._replay_until = None
+            if not self.p.pause:
+                self.p.pause = True
+                self.seek_abs(ru)
+
+    def _slow_hold(self, on: bool):
+        """Mantener S: cámara lenta (¼) mientras se pulsa; al soltar se recupera la velocidad y la pausa.
+        No cambia la cadencia del archivo: solo la velocidad de reproducción."""
+        if not self.state.path or self.state.is_image:
+            return
+        if on and getattr(self, "_slow_prev", None) is None:
+            self._slow_prev = (float(self.p.speed or 1.0), bool(self.p.pause))
+            self.p.speed = 0.25
+            self.p.pause = False
+        elif not on and getattr(self, "_slow_prev", None) is not None:
+            sp, paused = self._slow_prev
+            self._slow_prev = None
+            self.p.speed = sp
+            self.p.pause = paused
+
+    def keyReleaseEvent(self, e):
+        if e.key() == Qt.Key_S and not e.isAutoRepeat():
+            self._slow_hold(False)
+            return
+        super().keyReleaseEvent(e)
+
+    def goto_event(self, kind: str, d: int):
+        """Congelación (imagen repetida) o discontinuidad (salto de tiempo) siguiente / anterior."""
+        a = self.state.analysis
+        if not self.state.path or self.state.is_image:
+            return
+        if a is None:
+            QMessageBox.information(self, "Navegar", "Hace falta el análisis de fotogramas (Ver ▸ Analizar archivo).")
+            return
+        i = self.current_frame()
+        if kind == "freeze":
+            starts = [k for k in range(len(a.near_dup)) if a.near_dup[k] and (k == 0 or not a.near_dup[k - 1])]
+            starts = [max(0, k - 1) for k in starts]  # la primera imagen que se repite
+        else:
+            st = a.stats()
+            starts = [k + 1 for k in st.get("gap_frames", [])]
+        cand = [k for k in starts if (k > i if d > 0 else k < i)]
+        if not cand:
+            self.statusBar().showMessage("No hay más en esa dirección", 2500)
+            return
+        self.goto_frame(cand[0] if d > 0 else cand[-1])
+
     def step(self, n: int):
         if not self.state.path or self.state.is_image:
             return
@@ -2736,9 +3040,14 @@ class MainWindow(QMainWindow):
         if k == Qt.Key_Space:
             self.toggle_play()
         elif k == Qt.Key_Right:
-            self.goto_key(1) if ctrl else self.step(10 if big else 1)
+            self.goto_key(1) if ctrl else (self.big_jump(1) if big else self.step(1))
         elif k == Qt.Key_Left:
-            self.goto_key(-1) if ctrl else self.step(-10 if big else -1)
+            self.goto_key(-1) if ctrl else (self.big_jump(-1) if big else self.step(-1))
+        elif k == Qt.Key_R and not ctrl and not big:
+            self.instant_replay()
+        elif k == Qt.Key_S and not ctrl and not big:
+            if not e.isAutoRepeat():
+                self._slow_hold(True)
         elif k == Qt.Key_Up:
             self.seek_abs((self._target_time() or 0) + 1.0)
         elif k == Qt.Key_Down:
@@ -3917,7 +4226,7 @@ class MainWindow(QMainWindow):
         self.file_step(d)
 
     # ================================================================== lista común y pestaña de exploración (F2)
-    def open_entry(self, e, pin: bool = False):
+    def open_entry(self, e, pin: bool = False, start_t=None):
         """Abre una entrada de la lista. Un clic: en la pestaña de exploración (se reutiliza); doble clic o
         «Fijar»: en una pestaña propia, que ya no se sustituye al pasar de archivo."""
         if e is None:
@@ -3932,8 +4241,11 @@ class MainWindow(QMainWindow):
                 if pin:
                     self._pin_tab(i)
                 self.files.set_current(e.id)
+                if start_t is not None:
+                    QTimer.singleShot(250, lambda: (self.state.path == p) and (self._pause_for_step(),
+                                                                                self.seek_abs(float(start_t))))
                 return
-        start = self._nav_start_time(e)
+        start = start_t if start_t is not None else self._nav_start_time(e)
         ex = next((i for i, d in enumerate(self.docs) if d.get("explore")), None)
         if ex is None:
             self._remember_pos()
@@ -3988,6 +4300,8 @@ class MainWindow(QMainWindow):
         except Exception:
             pass
         self._last_left = (e.last_pos, e.meta.get("duration"))
+        if getattr(self, "case_state", None) is not None:
+            self.case_state.visit(e.path, e.last_pos, self.privacy_mode())
 
     def _nav_start_time(self, e):
         """Dónde empezar el archivo al que se pasa, según la preferencia (y nunca en fotos)."""

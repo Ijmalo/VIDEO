@@ -37,6 +37,9 @@ class Timeline(QWidget):
         self.wave_step = 0.0                 # segundos por pico
         self.events: list[tuple[float, float, str]] = []   # (inicio, fin, color)
         self.measure: list[float] = []
+        self.user_markers: list[tuple[float, str, str]] = []  # (tiempo, color, nombre) — marcadores del perito
+        self.thumb_fn = None   # t → (QImage | None, texto de estado): miniatura bajo el puntero (F5)
+        self._thumb_pop = None
         self.view0 = 0.0  # ventana visible (zoom de la línea de tiempo)
         self.view1 = 0.0
         self._hover: float | None = None
@@ -88,6 +91,38 @@ class Timeline(QWidget):
         self.events = events
         self.update()
 
+    def set_user_markers(self, items: list[tuple[float, str, str]]):
+        self.user_markers = list(items)
+        self.update()
+
+    def _show_thumb(self, x: float):
+        """Miniatura bajo el puntero, encima de la línea de tiempo (de la tira ya calculada, sin decodificar)."""
+        from PySide6.QtWidgets import QLabel
+        if self.thumb_fn is None or self._hover is None:
+            return self._hide_thumb()
+        img, status = self.thumb_fn(self._hover)
+        if img is None:
+            return self._hide_thumb()
+        from PySide6.QtGui import QPixmap
+        if self._thumb_pop is None:
+            self._thumb_pop = QLabel(self.window())
+            self._thumb_pop.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._thumb_pop.setStyleSheet("background: rgba(0,0,0,200); color: white; border-radius: 4px; padding: 3px;")
+        pm = QPixmap.fromImage(img).scaledToWidth(160, Qt.SmoothTransformation)
+        lab = self._thumb_pop
+        lab.setPixmap(pm)
+        lab.setToolTip(status)
+        lab.resize(pm.width() + 6, pm.height() + 6)
+        g = self.mapTo(self.window(), QPointF(x, 0).toPoint())
+        lab.move(int(min(max(0, g.x() - lab.width() / 2), self.window().width() - lab.width())),
+                 int(max(0, g.y() - lab.height() - 4)))
+        lab.show()
+        lab.raise_()
+
+    def _hide_thumb(self):
+        if self._thumb_pop is not None:
+            self._thumb_pop.hide()
+
     def set_measure(self, times: list[float]):
         self.measure = times
         self.update()
@@ -96,14 +131,45 @@ class Timeline(QWidget):
     def _span(self) -> float:
         return max(1e-6, self.view1 - self.view0)
 
+    # Escala: «tiempo» (proporcional a los intervalos reales, por defecto) o «fotograma» (uniforme por
+    # número de orden: cada fotograma ocupa lo mismo aunque el vídeo tenga saltos o PTS iguales).
+    def set_ordinal_scale(self, times: list[float] | None):
+        self.ord_times = list(times) if times else None
+        self.update()
+
+    def _u(self, t: float) -> float:
+        """Tiempo → posición continua en la escala activa."""
+        ot = getattr(self, "ord_times", None)
+        if not ot:
+            return t
+        import bisect
+        i = bisect.bisect_right(ot, t) - 1
+        if i < 0:
+            return 0.0
+        if i >= len(ot) - 1:
+            return float(len(ot) - 1)
+        a, b = ot[i], ot[i + 1]
+        return i + ((t - a) / (b - a) if b > a else 0.0)
+
+    def _inv_u(self, u: float) -> float:
+        ot = getattr(self, "ord_times", None)
+        if not ot:
+            return u
+        i = int(max(0, min(len(ot) - 1, math.floor(u))))
+        if i >= len(ot) - 1:
+            return ot[-1]
+        return ot[i] + (ot[i + 1] - ot[i]) * (u - i)
+
     def _x(self, t: float) -> float:
-        return M + (self.width() - 2 * M) * (t - self.view0) / self._span()
+        u0, u1 = self._u(self.view0), self._u(self.view1)
+        return M + (self.width() - 2 * M) * (self._u(t) - u0) / max(1e-9, u1 - u0)
 
     def _t(self, x: float) -> float:
         if not self.duration:
             return 0.0
-        t = self.view0 + (x - M) / max(1, self.width() - 2 * M) * self._span()
-        return max(0.0, min(self.duration, t))
+        u0, u1 = self._u(self.view0), self._u(self.view1)
+        u = u0 + (x - M) / max(1, self.width() - 2 * M) * (u1 - u0)
+        return max(0.0, min(self.duration, self._inv_u(u)))
 
     def _track(self) -> QRectF:
         return QRectF(M, 26, self.width() - 2 * M, 26 if self.wave else 14)
@@ -121,6 +187,13 @@ class Timeline(QWidget):
         if not self.duration:
             p.end()
             return
+        if getattr(self, "ord_times", None):
+            f0 = QFont(self.font())
+            f0.setPointSize(theme.FONT_S - 2)
+            p.setFont(f0)
+            p.setPen(QColor("#f59e0b"))
+            p.drawText(QRectF(self.width() - 170, 2, 160, 14), Qt.AlignRight | Qt.AlignVCenter,
+                       "escala por fotograma (no por tiempo)")
         # regla
         f = QFont(self.font())
         f.setPointSize(theme.FONT_S - 2)
@@ -216,6 +289,15 @@ class Timeline(QWidget):
                 p.setPen(QPen(QColor("#22d3ee"), 2))
                 p.drawLine(QPointF(x, tr.top()), QPointF(x, self.height() - 4))
                 p.drawText(QRectF(x + 3, tr.bottom() + 1, 14, 14), Qt.AlignLeft, name)
+        # marcadores temporales del perito (banderines arriba)
+        for mt, color, _name in self.user_markers:
+            if self.view0 <= mt <= self.view1:
+                x = self._x(mt)
+                p.setPen(QPen(QColor(color), 2))
+                p.drawLine(QPointF(x, tr.top() - 3), QPointF(x, tr.bottom()))
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(color))
+                p.drawPolygon(QPolygonF([QPointF(x, tr.top() - 6), QPointF(x + 7, tr.top() - 3), QPointF(x, tr.top())]))
         # cabezal
         x = self._x(self.position)
         p.setPen(QPen(QColor(c["text"]), 2))
@@ -277,6 +359,10 @@ class Timeline(QWidget):
         x = e.position().x()
         self._hover = self._t(x) if self.duration else None
         self.setCursor(Qt.SizeHorCursor if self._handle_at(x) or self._drag in ("in", "out") else Qt.ArrowCursor)
+        if self._drag is None:
+            self._show_thumb(x)
+        else:
+            self._hide_thumb()
         if self._drag == "seek":
             t = self._t(x)
             if t != self.position:
@@ -307,13 +393,14 @@ class Timeline(QWidget):
         self.update()
 
     def leaveEvent(self, e):
+        self._hide_thumb()
         self._hover = None
         self.update()
 
     def _zoom_at(self, x: float, k: float):
         """Escala la parte visible por k (<1 amplía) dejando fijo el instante bajo x."""
         anchor = self._t(x)
-        span = max(0.5, min(self.duration, self._span() * k))
+        span = max(0.08, min(self.duration, self._span() * k))
         v0 = anchor - (anchor - self.view0) * span / self._span()
         v0 = max(0.0, min(self.duration - span, v0))
         self.view0, self.view1 = v0, v0 + span

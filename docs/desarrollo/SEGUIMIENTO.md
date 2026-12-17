@@ -160,6 +160,30 @@ volver al visor): 0 problemas [simulada]. 149 pytest correctas.
 Pruebas: `tests/test_f4.py` (A09 capas/deshacer/borrador, A11/A12 protegido y avisos, A13 banda de datos,
 zona y JPG, todas las formas) [código]; auditoría con el perfil protegido por defecto: 0 problemas
 [simulada]. 153 pytest correctas.
-## F5 · Búsqueda visual y navegación temporal ○
+## F5 · Búsqueda visual y navegación temporal ✓
+
+- ✓ Marcadores temporales por archivo (tecla N) con nombre, categoría (impacto, frenada, semáforo,
+  peatón, vehículo, referencia, otro), comentario y color; guardados en `marcadores.json` del caso con
+  rutas relativas, sin sobrescribir nunca un archivo ilegible. Se dibujan como banderas en la línea de
+  tiempo, se recorren con «.» y «,» y Retroceso vuelve al punto anterior a un salto.
+- ✓ Comprobación pericial: al terminar huella, análisis o índice, cada marcador se verifica contra el
+  SHA-256, la firma rápida y el PTS exacto; si el archivo cambió o el instante no coincide queda
+  «provisional» y se avisa.
+- ✓ Panel «Marcadores» junto a «Archivos» con edición directa y doble clic para ir.
+- ✓ Cronología del caso con cero elegible (por ejemplo, el impacto), tiempos con signo y exportación
+  CSV y HTML registrada en la cadena de custodia.
+- ✓ Hoja de contactos (cada 1, 2, 5, 10, 30 s o N fotogramas) en PNG, JPG o PDF, con celdas «Sin imagen»
+  si un fotograma no se decodifica, notas de origen, cancelable y registrada.
+- ✓ Miniatura al pasar sobre la línea de tiempo; escala por fotograma opcional (vídeos con huecos).
+- ✓ Navegación: saltos grandes configurables (Mayús+flechas), repetición instantánea (R, vuelve en pausa
+  al mismo fotograma), cámara lenta mientras se mantiene S, ir a la siguiente congelación o hueco.
+- ✓ Clasificación (favorito/estado) en `clasificacion.json` e historial de visitas; modo privado del caso
+  que no deja recientes ni historial.
+- ⚠ Limitaciones: la hoja de contactos no es interactiva; las cronologías de varias cámaras se
+  muestran por separado hasta F7; el inicio en «hora verificada» depende de F7.
+
+Pruebas: `tests/test_f5.py` (almacén y verificación de marcadores, cronología, intervalos y hoja con
+celdas vacías, privacidad) [código]; auditoría con marcadores, cronología CSV/HTML, hoja de contactos y
+repetición instantánea: 0 problemas [simulada]. 159 pytest correctas.
 ## F6 · Análisis, medición y expedientes ○
 ## F7 · Multicámara, ergonomía y validación ○
