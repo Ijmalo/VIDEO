@@ -3443,17 +3443,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         guardar: el destino se elige al exportar."""
         if not self.state.path:
             return
-        ed = getattr(self, "marks_editor", None)
-        if ed is not None:
-            ed.raise_()
-            ed.activateWindow()
-            if ed.sel.src == self.state.path:
-                return
-            if ed.has_changes():
-                QMessageBox.information(self, "Añadir marcas", "Ya hay un editor de marcas abierto con cambios. "
-                                        "Expórtelos, guárdelos como borrador o ciérrelo antes de marcar otra imagen.")
-                return
-            ed.close()
+        if not self._release_marks_editor():
+            return
+        # Petición con su contexto (caso, documento, generación): si cambia mientras se espera a que el vídeo
+        # se detenga o mientras se prepara la imagen, la petición caduca y no se abre nada.
+        self._annot_seq = getattr(self, "_annot_seq", 0) + 1
+        self._annot_req = self._annot_token()
         if self.state.is_image:
             self._annotate_now()
             return
@@ -3462,6 +3457,50 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._pause_for_step()
         self._annot_wait = 0
         self._annotate_when_settled()
+
+    def _annot_token(self) -> tuple:
+        return (getattr(self, "_annot_seq", 0), str(self.case.root), self.state.path, self._gen)
+
+    def _annot_valid(self) -> bool:
+        return getattr(self, "_annot_req", None) == self._annot_token()
+
+    def _release_marks_editor(self) -> bool:
+        """Hay un editor abierto: si es la MISMA imagen (archivo, pista y fotograma) se trae al frente; si es
+        otra, se cierra solo cuando no tiene cambios o el perito decide qué hacer con ellos."""
+        ed = getattr(self, "marks_editor", None)
+        if ed is None:
+            return True
+        try:
+            sel = ed.sel
+        except RuntimeError:
+            self.marks_editor = None
+            return True
+        same = sel.src == self.state.path
+        if same and sel.kind == "video":
+            vs = (media.main_video_stream(self.state.info or {}) or {}).get("index")
+            same = sel.ordinal == self.current_frame() and sel.stream_index == vs
+        if same:
+            ed.raise_()
+            ed.activateWindow()
+            return False
+        if ed.has_changes():
+            box = QMessageBox(QMessageBox.Question, "Añadir marcas",
+                              "El editor de marcas abierto tiene cambios en otra imagen "
+                              f"({Path(sel.src).name}" + (f", fotograma {sel.ordinal}" if sel.kind == "video" else "")
+                              + "). ¿Qué desea hacer?", parent=self)
+            b_save = box.addButton("Guardar borrador y marcar esta", QMessageBox.AcceptRole)
+            b_back = box.addButton("Volver al editor", QMessageBox.RejectRole)
+            box.addButton(QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is b_back:
+                ed.raise_()
+                ed.activateWindow()
+                return False
+            if box.clickedButton() is not b_save or not ed.save_draft():
+                return False
+        ed.close()
+        self.marks_editor = None
+        return True
 
     def _view_menu(self, pos):
         """Menú contextual de la imagen: las acciones más usadas sobre lo que se está viendo."""
@@ -3496,6 +3535,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 and bool(self.p.pause))
 
     def _annotate_when_settled(self):
+        if not self._annot_valid():
+            self.statusBar().showMessage("«Añadir marcas» cancelado: cambió el archivo o el caso.", 4000)
+            return
         if self._settled():
             self._annotate_now()
             return
@@ -3551,8 +3593,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                     ("Exportado", datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S %z")),
                     ("Caso", Path(sel.case_root).name), ("Contenido", "imagen con marcas (derivada)")]
 
+        req = self._annot_token()
+        self._annot_req = req
+
         def done(cap):
+            import shutil
             from .dialogs.annotate_dialog import MarksEditor
+            if req != self._annot_token() or getattr(self, "marks_editor", None) is not None:
+                shutil.rmtree(work, ignore_errors=True)  # petición caducada: no se abre un editor de otro contexto
+                self.statusBar().showMessage("«Añadir marcas» descartado: cambió el archivo o el caso.", 4000)
+                return
             self._marks_sha[sel.session] = cap.sha
             ed = MarksEditor(self, sel, cap, work, stamp_rows=rows)
             self.marks_editor = ed

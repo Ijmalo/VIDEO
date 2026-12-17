@@ -424,3 +424,45 @@ def test_22_contact_sheet_pdf_is_built_page_by_page(media_dir, tmp_path, monkeyp
     assert len(calls) > 1 and calls[0] is False and all(calls[1:])  # cada página se añade al archivo
     assert (tmp_path / "h.pdf").read_bytes().count(b"/Type /Page\n") + \
         (tmp_path / "h.pdf").read_bytes().count(b"/Type /Page ") >= 2 and res.outputs
+
+
+# ---------------------------------------------------------------- 13 · «Añadir marcas» con contexto
+def test_13_marks_request_identity_and_expiry(monkeypatch):
+    from types import MethodType, SimpleNamespace
+    from PySide6.QtWidgets import QApplication, QMessageBox
+    from visorpericial.mainwindow import MainWindow
+    QApplication.instance() or QApplication([])
+    calls = []
+
+    class Ed:
+        def __init__(self, ordinal, changes=False):
+            self.sel = SimpleNamespace(src="/v.mp4", kind="video", ordinal=ordinal, stream_index=0)
+            self.changes = changes
+
+        def raise_(self): calls.append("raise")
+        def activateWindow(self): pass
+        def has_changes(self): return self.changes
+        def close(self): calls.append("close")
+        def save_draft(self): calls.append("draft"); return True
+
+    from PySide6.QtWidgets import QWidget
+    w = QWidget()
+    w.state = SimpleNamespace(path="/v.mp4", info={"streams": [{"index": 0, "codec_type": "video"}]})
+    w.current_frame, w.case, w._gen = (lambda: 5), SimpleNamespace(root="/caso"), 1
+    for n in ("_release_marks_editor", "_annot_token", "_annot_valid"):
+        setattr(w, n, MethodType(getattr(MainWindow, n), w))
+    w.marks_editor = Ed(5)
+    assert not w._release_marks_editor() and calls == ["raise"]  # misma imagen: se trae al frente
+    w.marks_editor = Ed(3)  # mismo archivo, OTRO fotograma, sin cambios: se cierra y se abre el nuevo
+    calls.clear()
+    assert w._release_marks_editor() and calls == ["close"] and w.marks_editor is None
+    w.marks_editor = Ed(3, changes=True)  # con cambios: nunca se reutiliza ni se cierra sin decidir
+    calls.clear()
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)  # cancelar
+    assert not w._release_marks_editor() and "close" not in calls and w.marks_editor is not None
+    # la petición caduca si cambia el documento o el caso durante la espera
+    w._annot_seq = 1
+    w._annot_req = w._annot_token()
+    assert w._annot_valid()
+    w._gen = 2
+    assert not w._annot_valid()
