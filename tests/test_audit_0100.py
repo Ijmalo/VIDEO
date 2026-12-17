@@ -526,3 +526,38 @@ def test_17_atypical_interval_against_local_cadence():
     assert not any("perdi" in w and "no prueba" not in w for w in r["avisos"])  # no inventa pérdidas
     assert abs(local_cadence(gap, 14, 15) - 0.04) < 1e-9
     assert not any("atípico" in w for w in evaluate(times, 3, 20)["avisos"])  # cadencia regular: sin aviso
+
+
+# ---------------------------------------------------------------- 09 · manifiesto sin ambigüedad de raíz
+def test_09_manifest_root_history_and_self_exclusion(tmp_path):
+    import shutil
+    from visorpericial.custody import CaseFolder
+    from visorpericial.hashing import sha256
+    from visorpericial.services import manifest
+    case = CaseFolder(tmp_path / "caso")
+    f = case.sub("fotogramas") / "f.png"
+    Image.new("RGB", (8, 8), "red").save(f)
+    case.log("Exportar", salidas=[{"archivo": str(f), "sha256": sha256(str(f))}])
+    Image.new("RGB", (8, 8), "blue").save(f)  # se vuelve a exportar con el mismo nombre
+    case.log("Exportar", salidas=[{"archivo": str(f), "sha256": sha256(str(f))}, {"archivo": str(tmp_path / "x")}])
+    out_dir = tmp_path / "entregas"  # manifiesto FUERA de la carpeta del caso
+    out_dir.mkdir()
+    mp = out_dir / "manifiesto.json"
+    case.log("Manifiesto de derivados", salidas=[{"archivo": str(mp), "sha256": "antiguo"}])
+    with open(case.log_path, "a", encoding="utf-8") as fh:
+        fh.write("{dañada\n")
+    d = manifest.build(case, mp)
+    assert d["caso_raiz"] and len(d["derivados"]) == 1  # sin el propio manifiesto y sin duplicados
+    assert len(d["versiones_sustituidas"]) == 1 and d["sin_huella"] and d["registro_danado"]
+    r = manifest.verify(mp)
+    assert r["coinciden"] == ["fotogramas/f.png".replace("/", os.sep)] and not r["cambiados"]
+    assert r["sustituidas"] == 1 and len(r["avisos"]) == 2
+    # la carpeta del caso se movió: hay que indicarla
+    shutil.move(str(tmp_path / "caso"), str(tmp_path / "caso_movido"))
+    with pytest.raises(FileNotFoundError):
+        manifest.verify(mp)
+    assert manifest.verify(mp, case_root=tmp_path / "caso_movido")["coinciden"]
+    # vacío: se dice
+    empty = CaseFolder(tmp_path / "vacio")
+    r = manifest.verify(Path(manifest.build(empty, tmp_path / "vacio" / "m.json") and tmp_path / "vacio" / "m.json"))
+    assert r["total"] == 0 and "ningún derivado" in r["avisos"][0]

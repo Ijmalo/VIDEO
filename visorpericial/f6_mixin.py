@@ -573,9 +573,19 @@ class F6Mixin:
             QMessageBox.critical(self, "Manifiesto", f"No se pudo crear el manifiesto: {e}")
             return
         from .hashing import sha256
-        self.case.log("Manifiesto de derivados", detalles={"derivados": len(data["derivados"])},
-                      salidas=[{"archivo": str(out), "sha256": sha256(str(out))}])
-        toast(self, "Manifiesto creado", f"{len(data['derivados'])} derivado(s) · {Path(out).name}")
+        self.case.log("Manifiesto de derivados", detalles={
+            "derivados": len(data["derivados"]), "sustituidas": len(data["versiones_sustituidas"]),
+            "sin_huella": len(data["sin_huella"]), "registro_danado": data["registro_danado"]},
+            salidas=[{"archivo": str(out), "sha256": sha256(str(out))}])
+        warn = []
+        if not data["derivados"]:
+            warn.append("no hay derivados registrados")
+        if data["sin_huella"]:
+            warn.append(f"{len(data['sin_huella'])} salida(s) sin huella no incluidas")
+        if data["registro_danado"]:
+            warn.append("el registro tiene líneas dañadas")
+        toast(self, "Manifiesto creado", f"{len(data['derivados'])} derivado(s) · {Path(out).name}"
+              + ("\n⚠ " + "; ".join(warn) if warn else ""), level="warn" if warn else "ok")
         self._last_manifest = str(out)
 
     def verify_manifest(self, path: str | None = None):
@@ -588,16 +598,29 @@ class F6Mixin:
                                                   "Manifiesto (*.json)")
         if not path:
             return
+        root = None
+        try:
+            if manifest.case_root_of(Path(path)) is None:
+                from PySide6.QtWidgets import QFileDialog
+                root = QFileDialog.getExistingDirectory(self, "Localice la carpeta del caso del manifiesto",
+                                                        str(Path(path).parent))
+                if not root:
+                    return
+        except Exception as e:  # noqa: BLE001
+            QMessageBox.critical(self, "Manifiesto", f"No se pudo leer el manifiesto: {e}")
+            return
 
         def done(res):
             self._last_manifest_check = res
             self.case.log("Verificación de manifiesto", detalles={
                 "manifiesto": str(path), "total": res["total"], "coinciden": len(res["coinciden"]),
-                "cambiados": res["cambiados"], "faltan": res["faltan"]})
+                "cambiados": res["cambiados"], "faltan": res["faltan"], "avisos": res.get("avisos"),
+                "carpeta_del_caso": res.get("caso_raiz")})
             show_manifest_result(self, res)
 
         run_with_progress(self, "Verificando el manifiesto",
-                          lambda progress=None, cancelled=None: manifest.verify(Path(path), progress, cancelled),
+                          lambda progress=None, cancelled=None: manifest.verify(Path(path), progress, cancelled,
+                                                                               Path(root) if root else None),
                           on_done=done)
 
     # ================================================================== indicador del caso

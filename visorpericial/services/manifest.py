@@ -1,8 +1,12 @@
 """Manifiesto de derivados del caso y verificador local (F6).
 
 El manifiesto se construye a partir del registro de custodia: cada salida registrada con su SHA-256,
-ruta relativa al caso si está dentro de él, acción, fecha y origen. El verificador vuelve a calcular las
-huellas sin depender de la sesión del programa y dice qué coincide, qué ha cambiado y qué falta."""
+ruta relativa a la CARPETA DEL CASO (que se guarda en el propio manifiesto, `caso_raiz`), acción, fecha y
+origen. Si un archivo se registró varias veces (se volvió a exportar con el mismo nombre), vale la última
+versión y las anteriores quedan como «sustituidas». El propio manifiesto nunca se incluye. Se dice también
+qué no se pudo incluir: líneas dañadas del registro y salidas sin huella.
+El verificador vuelve a calcular las huellas sin depender de la sesión del programa y dice qué coincide,
+qué ha cambiado y qué falta. Si la carpeta del caso se movió, se le puede indicar dónde está."""
 from __future__ import annotations
 
 import json
@@ -10,47 +14,93 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-SCHEMA = 1
+SCHEMA = 2
+
+
+def _rel(p: Path, root: Path) -> str | None:
+    try:
+        rp = p.resolve()
+        return os.path.relpath(rp, root) if os.path.commonpath([str(rp), str(root)]) == str(root) else None
+    except (ValueError, OSError):
+        return None
 
 
 def build(case, out: Path) -> dict:
     root = Path(case.root).resolve()
-    items = []
-    seen = set()
-    for e in case.entries():
+    out = Path(out)
+    try:
+        out_res = out.resolve()
+    except OSError:
+        out_res = out
+    current: dict[str, dict] = {}
+    history: list[dict] = []
+    no_hash: list[dict] = []
+    entries = case.entries()
+    damaged = list(getattr(case, "read_problems", []) or [])
+    for e in entries:
         for o in e.get("salidas") or []:
-            p, sha = o.get("archivo"), o.get("sha256")
-            if not p or not sha or p in seen:
+            p = o.get("archivo")
+            if not p:
                 continue
-            seen.add(p)
             ap = Path(p)
             try:
-                rel = os.path.relpath(ap.resolve(), root) if os.path.commonpath([str(ap.resolve()), str(root)]) == str(root) else None
-            except ValueError:
-                rel = None
-            items.append({"archivo": rel or str(ap), "relativa_al_caso": rel is not None, "sha256": sha,
-                          "accion": e.get("accion"), "fecha": e.get("fecha"),
-                          "origen": Path(e["entrada"]).name if e.get("entrada") else None,
-                          "origen_sha256": e.get("entrada_sha256")})
-    data = {"schema": SCHEMA, "caso": root.name, "creado": datetime.now().astimezone().isoformat(timespec="seconds"),
-            "derivados": items,
-            "nota": "Huellas tomadas del registro de custodia. Verificar con «Caso ▸ Verificar manifiesto…»."}
-    out = Path(out)
+                if ap.resolve() == out_res:
+                    continue  # el manifiesto no se describe a sí mismo
+            except OSError:
+                pass
+            rel = _rel(ap, root)
+            sha = o.get("sha256")
+            if not sha:
+                no_hash.append({"archivo": rel or str(ap), "accion": e.get("accion"), "fecha": e.get("fecha")})
+                continue
+            key = os.path.normcase(str(ap.resolve()) if rel is None else rel)
+            item = {"archivo": rel or str(ap), "relativa_al_caso": rel is not None, "sha256": sha,
+                    "accion": e.get("accion"), "fecha": e.get("fecha"),
+                    "origen": Path(e["entrada"]).name if e.get("entrada") else None,
+                    "origen_sha256": e.get("entrada_sha256")}
+            if key in current:
+                old = current.pop(key)
+                history.append(dict(old, sustituida_por=item["fecha"]))
+            current[key] = item
+    items = list(current.values())
+    data = {"schema": SCHEMA, "caso": root.name, "caso_raiz": str(root),
+            "creado": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "derivados": items, "versiones_sustituidas": history,
+            "sin_huella": no_hash, "registro_danado": damaged,
+            "nota": "Huellas tomadas del registro de custodia (última versión registrada de cada archivo). Rutas "
+                    "relativas a la carpeta del caso. Verificar con «Caso ▸ Verificar manifiesto…»."}
     tmp = out.with_name(f".{out.name}.tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     os.replace(tmp, out)
     return data
 
 
-def verify(manifest_path: Path, progress=None, cancelled=None) -> dict:
+def case_root_of(manifest_path: Path) -> Path | None:
+    """Carpeta del caso a la que se refieren las rutas relativas, si existe (None si hay que localizarla)."""
+    mp = Path(manifest_path)
+    d = json.loads(mp.read_text(encoding="utf-8"))
+    if d.get("schema") == 1:
+        return mp.parent  # versiones anteriores: relativas a la carpeta del manifiesto
+    r = d.get("caso_raiz")
+    if r and Path(r).is_dir():
+        return Path(r)
+    if mp.parent.name == d.get("caso"):
+        return mp.parent
+    return None
+
+
+def verify(manifest_path: Path, progress=None, cancelled=None, case_root: Path | None = None) -> dict:
     from ..hashing import sha256
     mp = Path(manifest_path)
     d = json.loads(mp.read_text(encoding="utf-8"))
-    if d.get("schema") != SCHEMA:
+    if d.get("schema") not in (1, SCHEMA):
         raise RuntimeError(f"Manifiesto con esquema {d.get('schema')} no compatible.")
-    base = mp.parent
-    ok, changed, missing = [], [], []
+    base = Path(case_root) if case_root else case_root_of(mp)
     items = d.get("derivados", [])
+    if base is None and any(it.get("relativa_al_caso") for it in items):
+        raise FileNotFoundError(f"No se encuentra la carpeta del caso «{d.get('caso')}» "
+                                f"({d.get('caso_raiz')}). Indique dónde está.")
+    ok, changed, missing = [], [], []
     for k, it in enumerate(items):
         if cancelled and cancelled():
             raise RuntimeError("Operación cancelada")
@@ -63,4 +113,15 @@ def verify(manifest_path: Path, progress=None, cancelled=None) -> dict:
             changed.append(it["archivo"])
         if progress:
             progress((k + 1) / max(1, len(items)))
-    return {"total": len(items), "coinciden": ok, "cambiados": changed, "faltan": missing}
+    avisos = []
+    if not items:
+        avisos.append("El manifiesto no contiene ningún derivado: no hay nada que comprobar.")
+    if d.get("registro_danado"):
+        avisos.append("El registro tenía líneas dañadas al crear el manifiesto: " + "; ".join(d["registro_danado"]))
+    if d.get("sin_huella"):
+        avisos.append(f"{len(d['sin_huella'])} salida(s) registradas sin huella no se pudieron incluir.")
+    if d.get("schema") == 1:
+        avisos.append("Manifiesto de una versión anterior: rutas relativas a su propia carpeta.")
+    return {"total": len(items), "coinciden": ok, "cambiados": changed, "faltan": missing,
+            "sustituidas": len(d.get("versiones_sustituidas") or []), "avisos": avisos,
+            "caso_raiz": str(base) if base else None}

@@ -521,8 +521,11 @@ def show_manifest_result(parent, res: dict):
     from PySide6.QtWidgets import QMessageBox
     txt = (f"{len(res['coinciden'])} de {res['total']} derivados coinciden con su huella."
            + (f"\n\nCAMBIADOS ({len(res['cambiados'])}):\n" + "\n".join(res["cambiados"][:20]) if res["cambiados"] else "")
-           + (f"\n\nNO ENCONTRADOS ({len(res['faltan'])}):\n" + "\n".join(res["faltan"][:20]) if res["faltan"] else ""))
-    if res["cambiados"] or res["faltan"]:
+           + (f"\n\nNO ENCONTRADOS ({len(res['faltan'])}):\n" + "\n".join(res["faltan"][:20]) if res["faltan"] else "")
+           + (f"\n\n{res['sustituidas']} versión(es) anterior(es) sustituidas no se comprueban (constan en el "
+              "manifiesto)." if res.get("sustituidas") else "")
+           + ("".join("\n\n⚠ " + a for a in res.get("avisos") or [])))
+    if res["cambiados"] or res["faltan"] or not res["total"]:
         QMessageBox.critical(parent, "Verificación del manifiesto", txt)
     else:
         QMessageBox.information(parent, "Verificación del manifiesto", txt)
