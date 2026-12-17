@@ -197,8 +197,12 @@ class MainWindow(QMainWindow):
         if self.case.error:
             QTimer.singleShot(1200, lambda: self._case_error(self.case.error))
         self.tasks = TaskBar()
+        self.marks_editor = None  # editor «Añadir marcas» abierto (uno a la vez)
+        self._marks_sha: dict[str, str | None] = {}
 
         self.view = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
+        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.view.customContextMenuRequested.connect(self._view_menu)
         self.p = self.view.player
         self.view.fileDropped.connect(self._drop_one)
         self.view.swipeStep.connect(self._swipe_step)
@@ -394,6 +398,9 @@ class MainWindow(QMainWindow):
         tr.addSpacing(8)
         self.snap_btn = _tb(icon="camera", tip=f"Exportar el fotograma actual ({MOD}+E)", slot=self.export_frame)
         tr.addWidget(self.snap_btn)
+        self.marks_btn = _tb(icon="pen-line", tip=f"Añadir marcas sobre este fotograma ({MOD}+Mayús+E)",
+                             slot=self.annotate)
+        tr.addWidget(self.marks_btn)
 
         # controles de la derecha
         rt = QHBoxLayout(self.transport.rt_w)
@@ -467,8 +474,8 @@ class MainWindow(QMainWindow):
         rt.setSpacing(4)
         rt.addWidget(_tb("Convertir…", "camera", "Convertir esta foto a JPG, PNG, TIFF, WebP o JPEG XL "
                                                  "conservando los metadatos", self.photos))
-        rt.addWidget(_tb("Anotar…", "pen-line", f"Flechas, textos y medidas sobre la foto ({MOD}+Mayús+E)",
-                         self.annotate))
+        rt.addWidget(_tb("Añadir marcas…", "pen-line", f"Flechas, textos, ocultaciones y medidas sobre la foto "
+                                                      f"({MOD}+Mayús+E)", self.annotate))
         self.photo_fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
         rt.addWidget(self.photo_fs_btn)
         h.addLayout(rt)
@@ -578,7 +585,7 @@ class MainWindow(QMainWindow):
         self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
                                      self.export_sequence)
         self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
-        self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Anotar fotograma o foto…", self.annotate)
+        self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Añadir marcas (fotograma o foto)…", self.annotate)
         self.a_annot.setShortcut("Ctrl+Shift+E")
         m_exp.addSeparator()
         m_exp.addAction(theme.icon("volume-2"), "Extraer audio…", self.extract_audio)
@@ -611,7 +618,7 @@ class MainWindow(QMainWindow):
         m_ph.addAction(theme.icon("expand"), "Solo la zona ampliada (recorte)…",
                        lambda: self.export_photo_view(zone=True))
         m_ph.addAction(theme.icon("camera"), "Copia en otro formato (JPG, PNG, TIFF, WebP, JPEG XL…)…", self.photos)
-        m_ph.addAction(theme.icon("pen-line"), "Anotada con los datos de la foto…", self.annotate)
+        m_ph.addAction(theme.icon("pen-line"), "Añadir marcas…", self.annotate)
         m_ph.addSeparator()
         m_ph.addAction(theme.icon("map-pin"), "Copia sin la ubicación GPS (imagen idéntica)…",
                        lambda: self.strip_photo_meta(True))
@@ -3035,74 +3042,124 @@ class MainWindow(QMainWindow):
                                          "aumento · Z para quitarla", 6000)
 
     def annotate(self):
-        """Exporta el fotograma actual sin ajustes (o usa la foto) y abre el editor de anotaciones."""
+        """«Añadir marcas»: congela la selección (foto o fotograma en pausa, confirmado por mpv), prepara la
+        base sin pérdida con las correcciones del visor en segundo plano y abre el editor. No pregunta dónde
+        guardar: el destino se elige al exportar."""
         if not self.state.path:
             return
-        from .dialogs.annotate_dialog import AnnotateDialog
-        src, sha = self.state.path, self.state.sha256
-        snap = self.state.source()
-        stem = Path(src).stem
-        case = self.case  # el registro va al caso en que se empezó
-        out_dir = ask_dir(self, case.sub("anotaciones"), "¿Dónde guardar la imagen anotada?")
-        if out_dir is None:
-            return
-
-        def open_editor(base_png: str, label: str, details: dict, extra_outputs: list[str], command):
-            dlg = AnnotateDialog(base_png, f"Anotar — {label}", self)
-            if not dlg.exec():
-                for f in extra_outputs:  # el fotograma preparado no se usa
-                    Path(f).unlink(missing_ok=True)
+        ed = getattr(self, "marks_editor", None)
+        if ed is not None:
+            ed.raise_()
+            ed.activateWindow()
+            if ed.sel.src == self.state.path:
                 return
-            out = ops.unique_path(out_dir / (Path(base_png).stem.replace("_original", "") + "_anotado.png"))
-            try:
-                dlg.save(out)
-            except Exception as e:  # noqa: BLE001
-                QMessageBox.warning(self, "Anotar", str(e))
+            if ed.has_changes():
+                QMessageBox.information(self, "Añadir marcas", "Ya hay un editor de marcas abierto con cambios. "
+                                        "Expórtelos, guárdelos como borrador o ciérrelo antes de marcar otra imagen.")
                 return
-            details = dict(details, anotaciones=dlg.annotation_count(), medidas_px=dlg.measurements())
-            res = ops.Result(extra_outputs + [str(out)], command)
-            finish(self, case, snap, "Fotograma anotado" if "fotograma" in details else "Foto anotada",
-                   res, details)
-
+            ed.close()
         if self.state.is_image:
-            view = self.state.view_path or src
-            if self.state.view_full:
-                # la vista es una copia reducida: se anota sobre la foto a resolución completa
-                tmp = self.tmp
-                run_with_progress(self, "Preparando la foto a resolución completa",
-                                  lambda progress=None, cancelled=None: ops.full_res_view(src, tmp),
-                                  on_done=lambda full: open_editor(full, Path(src).name, {"origen": src}, [],
-                                                                   ["Visor Pericial", "anotar", src]))
-                return
-            open_editor(view, Path(src).name, {"origen": src}, [], ["Visor Pericial", "anotar", src])
+            self._annotate_now()
             return
         if not self._need_video():
             return
         self._pause_for_step()
+        self._annot_wait = 0
+        self._annotate_when_settled()
+
+    def _view_menu(self, pos):
+        """Menú contextual de la imagen: las acciones más usadas sobre lo que se está viendo."""
+        if not self.state.path:
+            return
+        from PySide6.QtWidgets import QMenu
+        m = QMenu(self)
+        m.addAction(theme.icon("pen-line"), "Añadir marcas…", self.annotate).setShortcut("Ctrl+Shift+E")
+        if self.state.is_image:
+            m.addAction(theme.icon("image"), "Exportar foto tal como se ve…", self.export_photo_view)
+        else:
+            m.addAction(theme.icon("camera"), "Exportar fotograma actual…", self.export_frame).setShortcut("Ctrl+E")
+            m.addAction(theme.icon("gauge"), "Analizar archivo", self.analyze_act.trigger)
+        m.addSeparator()
+        m.addAction("Fijar pestaña", self._pin_tab)
+        m.addAction(theme.icon("clipboard-list"), "Ficha técnica…", self.show_info)
+        m.exec(self.view.mapToGlobal(pos))
+
+    def _settled(self) -> bool:
+        """mpv ha llegado al fotograma pedido y lo ha pintado (no queda ningún salto ni paso en curso)."""
+        return (self._want_t is None and self._step_target is None and not getattr(self, "_seek_busy", False)
+                and bool(self.p.pause))
+
+    def _annotate_when_settled(self):
+        if self._settled():
+            self._annotate_now()
+            return
+        self._annot_wait = getattr(self, "_annot_wait", 0) + 1
+        if self._annot_wait > 75:  # unos 3 s
+            QMessageBox.information(self, "Añadir marcas", "El vídeo aún no ha llegado al fotograma pedido. "
+                                    "Espere un momento y vuelva a pulsar «Añadir marcas».")
+            return
+        self.statusBar().showMessage("Esperando a que el vídeo se detenga en el fotograma…", 1500)
+        QTimer.singleShot(40, self._annotate_when_settled)
+
+    def _annotate_selection(self):
+        from .services.capture import Selection
+        src = self.state.path
+        rot = int(self.rot.currentData() or 0) % 360
+        common = dict(src=src, sig=self.state.file_sig, sha=self.sha_of(src), case_root=str(self.case.root),
+                      rotation=rot, visible=self.view.visible_fraction())
+        if self.state.is_image:
+            chain = self.view_filter_chain()
+            return Selection("photo", filters=tuple(chain), adj_desc=self._adjust_description() if chain else "",
+                             view_path=self.state.view_path or src, reduced=bool(self.state.view_full), **common)
         idx = self.state.index
         i = self.current_frame()
-        # misma comprobación que al exportar: sin posición conocida no se prepara nada (antes, con i = -1,
-        # se tomaba el ÚLTIMO fotograma y se creaba «f-00001»)
         if not (0 <= i < len(idx)):
-            QMessageBox.information(self, "Anotar", "Aún no se conoce la posición exacta del vídeo. Espere un "
-                                                    "momento y vuelva a intentarlo.")
+            return None
+        info = self.state.info or {}
+        vs = media.main_video_stream(info) or {}
+        chain = self.view_filter_chain(full=True, rotate=False)
+        t = idx.times[i]
+        return Selection("video", stream_index=vs.get("index"), ordinal=i, t=t, pts=round(t + media.start_time(info), 6),
+                         gap=idx.seek_gap(i), tie_skip=idx.tie_skip(i), index_exact=bool(getattr(idx, "exact", False)),
+                         linear=media.is_raw_stream(info), total=len(idx), filters=tuple(chain),
+                         adj_desc=self._adjust_description(full=True) if chain else "", **common)
+
+    def _annotate_now(self):
+        if not self._source_ok("Añadir marcas"):
             return
-        if not self._source_ok("Anotar"):
+        sel = self._annotate_selection()
+        if sel is None:
+            QMessageBox.information(self, "Añadir marcas", "Aún no se conoce la posición exacta del vídeo. Espere un "
+                                                           "momento y vuelva a intentarlo.")
             return
-        t, gap, skip = idx.times[i], idx.seek_gap(i), idx.tie_skip(i)
-        base = ops.unique_path(out_dir / f"{stem}_f{i:06d}_original.png")
-        vs = media.main_video_stream(self.state.info or {}) or {}
-        linear, sig = media.is_raw_stream(self.state.info or {}), self.state.file_sig
+        from .services.capture import capture
+        work = Path(self.tmp) / f"marcas_{sel.session}"
+        st_ctx = self._stamp_context(sel.sha) if sel.kind == "video" else None
 
-        def done(res):
-            open_editor(str(base), f"fotograma {i} · {human_time(t)}", {"fotograma": i, "tiempo": t, "origen_sha256": sha},
-                        res.outputs, res.command)
+        def rows(o):
+            if sel.kind == "video":
+                ctx = dict(st_ctx, sha=self._marks_sha.get(sel.session) or sel.sha)
+                keys = ["fotograma", "tiempo", "pts", "archivo", "sha", "resolucion", "exportado", "caso"]
+                return self._stamp_rows(ctx, keys, sel.ordinal) + [("Contenido", "imagen con marcas (derivada)")]
+            return [("Archivo", Path(sel.src).name), ("SHA-256", self._marks_sha.get(sel.session) or sel.sha or "—"),
+                    ("Exportado", datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S %z")),
+                    ("Caso", Path(sel.case_root).name), ("Contenido", "imagen con marcas (derivada)")]
 
-        def job(progress=None, cancelled=None):
-            ops.check_source(src, sig)
-            return ops.export_frame(src, base, t, gap, vs.get("index"), skip=skip, ordinal=i, linear=linear)
+        def done(cap):
+            from .dialogs.annotate_dialog import MarksEditor
+            self._marks_sha[sel.session] = cap.sha
+            ed = MarksEditor(self, sel, cap, work, stamp_rows=rows)
+            self.marks_editor = ed
+            ed.show()
 
-        run_with_progress(self, f"Preparando fotograma {i}", ops.in_mode(job, "pericial"), on_done=done)
+        def failed(msg):
+            import shutil
+            shutil.rmtree(work, ignore_errors=True)
+            QMessageBox.critical(self, "Añadir marcas", msg)
+
+        what = f"Preparando el fotograma {sel.ordinal}" if sel.kind == "video" else "Preparando la foto"
+        self.tasks.start(what, ops.in_mode(lambda progress=None, cancelled=None: capture(sel, work, progress, cancelled),
+                                           "pericial"), on_done=done, on_fail=failed)
 
     def _stamp_context(self, sha: str | None, idx=None) -> dict:
         """Instantánea ÚNICA de todo lo que identifica la extracción (archivo, firma, pista, índice, tipos,
@@ -3564,7 +3621,7 @@ class MainWindow(QMainWindow):
             parts.append(f"giro {int(self.rot.currentData()) % 360}°")
         return ", ".join(parts) or "ninguno"
 
-    def view_filter_chain(self, full: bool = False) -> list[str]:
+    def view_filter_chain(self, full: bool = False, rotate: bool = True) -> list[str]:
         """Ajustes de imagen del visor traducidos a filtros de FFmpeg, en el mismo orden. Con `full`
         incluye además el desentrelazado y el giro manual (lo que se ve en pantalla)."""
         out = []
@@ -3584,7 +3641,7 @@ class MainWindow(QMainWindow):
             out.append(lv)
         if self.curve.currentData():
             out.append(self.curve.currentData())
-        if full:
+        if full and rotate:
             rot = int(self.rot.currentData() or 0) % 360
             out += {90: ["transpose=clock"], 180: ["transpose=clock", "transpose=clock"],
                     270: ["transpose=cclock"]}.get(rot, [])

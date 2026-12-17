@@ -1,0 +1,121 @@
+"""Selección inmutable de lo que se va a marcar (foto o fotograma) y obtención de la base sin pérdida.
+
+La selección se fija UNA vez, al pulsar «Añadir marcas», con copias de todos los datos (origen, firma,
+huella si ya existe, pista, ordinal, PTS, repetidos, estado del índice, giro, ajustes y zona visible).
+Nada de lo que pase después en el visor (otro archivo, otro fotograma, análisis que termina) la cambia."""
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .. import operations as ops
+
+
+@dataclass(frozen=True)
+class Selection:
+    kind: str                       # "photo" | "video"
+    src: str
+    sig: str | None
+    sha: str | None                 # puede llegar después (se calcula en la preparación)
+    case_root: str
+    session: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    # vídeo
+    stream_index: int | None = None
+    ordinal: int | None = None
+    t: float | None = None          # tiempo relativo al inicio (s)
+    pts: float | None = None        # PTS absoluto como lo da ffprobe (s)
+    gap: float = 0.0
+    tie_skip: int = 0
+    index_exact: bool = False
+    linear: bool = False
+    total: int = 0
+    # vista
+    rotation: int = 0
+    filters: tuple[str, ...] = ()   # correcciones del visor (FFmpeg), en orden; sin el giro
+    adj_desc: str = ""
+    visible: tuple[float, float, float, float] | None = None   # zona visible (imagen girada)
+    view_path: str | None = None    # foto: copia de vista (ya orientada) o el original
+    reduced: bool = False           # foto: la vista es una copia reducida
+
+    def label(self) -> str:
+        if self.kind == "video":
+            return f"{Path(self.src).name} · fotograma {self.ordinal}"
+        return Path(self.src).name
+
+    def key(self) -> str:
+        """Clave del borrador: archivo + fotograma concreto."""
+        import hashlib
+        base = f"{Path(self.src).resolve()}|{self.ordinal if self.kind == 'video' else ''}|{self.stream_index}"
+        return hashlib.sha1(base.encode("utf-8")).hexdigest()[:20]
+
+    def frame_dict(self) -> dict | None:
+        if self.kind != "video":
+            return None
+        return {"stream_index": self.stream_index, "ordinal": self.ordinal, "relative_seconds": self.t,
+                "pts_seconds": self.pts, "pts_ticks": None, "time_base": None, "tie_ordinal": self.tie_skip,
+                "index": "exacto" if self.index_exact else "provisional",
+                "time_origin": "PTS del contenedor (ffprobe)" if not self.linear else "orden de decodificación"}
+
+
+@dataclass
+class Capture:
+    raw: str        # base sin correcciones (canónica: orientada, sin giro manual)
+    corrected: str  # base con las correcciones del visor (misma geometría)
+    width: int
+    height: int
+    sha: str | None
+    notes: list[str] = field(default_factory=list)
+
+
+def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Capture:
+    """Trabajo en segundo plano: extrae la base sin pérdida (PNG) y su versión corregida."""
+    from PIL import Image
+
+    from ..hashing import sha256
+    work.mkdir(parents=True, exist_ok=True)
+    ops.check_source(sel.src, sel.sig)
+    notes: list[str] = []
+    stem = f"{sel.session}"
+    if sel.kind == "video":
+        raw = work / f"{stem}_base.png"
+        ops.export_frame(sel.src, raw, sel.t, sel.gap, sel.stream_index, skip=sel.tie_skip, ordinal=sel.ordinal,
+                         linear=sel.linear)
+        corr = raw
+        if sel.filters:
+            corr = work / f"{stem}_corregida.png"
+            ops.export_frame(sel.src, corr, sel.t, sel.gap, sel.stream_index, list(sel.filters), skip=sel.tie_skip,
+                             ordinal=sel.ordinal, linear=sel.linear)
+            if any(f.startswith(("bwdif", "yadif")) for f in sel.filters):
+                notes.append("Desentrelazado calculado por FFmpeg a partir del vídeo (no sobre la imagen suelta).")
+    else:
+        base = ops.full_res_view(sel.src, work) if sel.reduced else (sel.view_path or sel.src)
+        raw = work / f"{stem}_base.png"
+        img = ops.open_image(str(base))
+        from PIL import ImageOps
+        if str(base) == sel.src:
+            img = ImageOps.exif_transpose(img)  # la orientación del origen se aplica UNA sola vez
+        if img.mode not in ("RGB", "RGBA", "L"):
+            notes.append(f"La foto ({img.mode}) se convierte a RGB de 8 bits para marcarla.")
+        if img.mode == "RGBA":
+            notes.append("La transparencia de la foto no se conserva en la copia con marcas.")
+        if getattr(img, "bits", 8) and getattr(img, "bits", 8) > 8:
+            notes.append("La profundidad de color se reduce a 8 bits por canal.")
+        img.convert("RGB").save(raw, "PNG")
+        if Path(str(base)) != Path(sel.src) and Path(str(base)).parent == work:
+            Path(str(base)).unlink(missing_ok=True)
+        corr = raw
+        if sel.filters:
+            corr = work / f"{stem}_corregida.png"
+            ops.export_image_view(str(raw), corr, list(sel.filters), 0, None, progress, cancelled)
+    a, b = Image.open(raw), Image.open(corr)
+    try:
+        if a.size != b.size:
+            raise RuntimeError("La imagen corregida no tiene el mismo tamaño que la base; no se puede marcar.")
+        w, h = a.size
+    finally:
+        a.close()
+        b.close()
+    sha = sel.sha or sha256(sel.src)
+    ops.check_source(sel.src, sel.sig)  # el original no ha cambiado mientras se preparaba
+    return Capture(str(raw), str(corr), w, h, sha, notes)

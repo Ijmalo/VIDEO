@@ -101,7 +101,34 @@ estaba sesgada por el método de espera). [simulada]
 Pruebas: `tests/test_f1.py` (7) y `tests/test_f2.py` (8) [código]; auditoría de interfaz con
 secciones F1 y F2 nuevas, 0 problemas [simulada]; 144 pytest correctas.
 
-## F3 · Añadir marcas ○
+## F3 · Añadir marcas ✓
+
+- ✓ «Añadir marcas» desde el botón de lápiz junto a la cámara, el menú contextual de la imagen (nuevo),
+  el menú Exportar / Exportar foto y Ctrl+Mayús+E; mismo comando para foto y vídeo. No pregunta dónde
+  guardar al entrar.
+- ✓ Vídeo: se pausa y se espera a que mpv confirme el salto (sin salto ni paso pendiente) antes de
+  congelar la selección; sin posición conocida, aviso (nunca índice negativo).
+- ✓ Selección inmutable (`services/capture.py`): origen, firma, huella, pista, ordinal, tiempo, PTS,
+  repetidos, estado del índice, giro, correcciones y zona visible. Base sin pérdida con
+  `export_frame` (pista, gap, skip, ordinal, lineal) y versión corregida con la misma cadena de filtros
+  del visor; foto a resolución completa si la vista estaba reducida, orientación EXIF aplicada una vez.
+- ✓ Modelo puro (`annotations/model.py`), geometría única (`annotations/geometry.py`: giro 90° horario
+  (u,v)→(1−v,u), recorte en píxeles efectivos), historial (`annotations/commands.py`, QUndoStack con
+  instantáneas vectoriales) y composición común para vista previa y salida (`annotations/render.py`).
+- ✓ Editor: flecha recta y curva (Bézier cuadrática con tirador central), texto, pixelado, cubierta
+  opaca, rectángulo, elipse y regla; conserva el encuadre del visor al entrar; «Imagen completa» o «Solo
+  zona elegida»; comparar con la base sin perder las ocultaciones; correcciones después de dibujar.
+- ✓ «Exportar copia»: Correcciones actuales + marcas visibles, imagen completa, PNG por defecto; pide el
+  destino ahí; publicación atómica verificada (reabrir, dimensiones, huella) en `services/export_bundle.py`;
+  cancelar o fallar conserva el editor; tras exportar, «Volver al visor» o seguir editando.
+- ✓ Borrador privado (configuración/borradores_marcas) por archivo y fotograma; al cerrar con cambios:
+  Guardar borrador / Descartar / Volver. Temporales propios retirados al cerrar.
+
+Pruebas: `tests/test_f3.py` (prueba de salida obligatoria: foto EXIF 6 y vídeo VFR con brillo, giro,
+recorte, flecha curva a ±1 px de la referencia, cubierta comprobada en la copia reabierta, original
+intacto) y el editor en `tests/test_v04.py` [código]; auditoría de interfaz con el flujo completo en
+fotograma y foto (dibujar con el ratón, deshacer/rehacer, cancelar el guardado, exportar, registro,
+volver al visor): 0 problemas [simulada]. 149 pytest correctas.
 ## F4 · Editor completo y exportación verificable ○
 ## F5 · Búsqueda visual y navegación temporal ○
 ## F6 · Análisis, medición y expedientes ○

@@ -49,26 +49,58 @@ def test_raw_photo(tmp_path):
         assert meta and any("VisorTest" in str(v) for v in meta.values())
 
 
-def test_annotate_dialog(media_dir, tmp_path):
-    from PySide6.QtCore import QPointF
-    from PySide6.QtGui import QImage
-    from PySide6.QtWidgets import QApplication
+def test_annotate_dialog(media_dir, tmp_path, monkeypatch):
+    """El editor «Añadir marcas» (sustituye al anotador de la 0.4): marcas, deshacer, exportar y registro."""
+    import time
+
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QWidget
     _app = QApplication.instance() or QApplication([])
     assert _app is not None
-    from visorpericial.dialogs.annotate_dialog import AnnotateDialog
+    from visorpericial.annotations.commands import snapshot
+    from visorpericial.annotations.model import Mark
+    from visorpericial.custody import CaseFolder
+    from visorpericial.dialogs.annotate_dialog import MarksEditor
+    from visorpericial.services.capture import Selection, capture
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    class Host(QWidget):
+        def __init__(self):
+            super().__init__()
+            self.settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+            self.case = CaseFolder(tmp_path / "caso")
+            self.marks_editor = None
+            self.resize(1200, 800)
+
+    host = Host()
     png = tmp_path / "f.png"
     ops.export_frame(str(media_dir / "cfr.mp4"), png, 0.0, 0.04)
-    dlg = AnnotateDialog(str(png))
-    for tool, a, b in (("rect", (10, 10), (60, 50)), ("arrow", (80, 80), (150, 120)),
-                       ("measure", (0, 100), (30, 140))):
-        it = dlg.new_shape(tool, QPointF(*a))
-        dlg.update_shape(it, QPointF(*a), QPointF(*b))
-        dlg.finish_shape(it)
-    assert dlg.annotation_count() == 3
-    assert dlg.measurements() == ["50.0 px"]
-    out = dlg.save(tmp_path / "anotado.png")
-    a, b = QImage(str(png)), QImage(str(out))
-    assert a.size() == b.size()
-    assert a.convertToFormat(QImage.Format_RGB32) != b
-    dlg.undo()
-    assert dlg.annotation_count() == 2
+    sel = Selection("photo", str(png), None, None, str(host.case.root), view_path=str(png))
+    cap = capture(sel, tmp_path / "work")
+    ed = MarksEditor(host, sel, cap, tmp_path / "work")
+    for kind, pts in (("rect", [[0.1, 0.1], [0.4, 0.3]]), ("arrow", [[0.5, 0.5], [0.8, 0.7]]),
+                      ("ruler", [[0.0, 0.5], [0.0, 0.5 + 40 / cap.height]])):
+        ed.add_mark(Mark(kind, pts), snapshot(ed), kind)
+    assert len(ed.doc.marks) == 3
+    assert "40.0 px" in ed.info_for(ed.doc.marks[2])
+    ed.undo.undo()
+    assert len(ed.doc.marks) == 2
+    ed.undo.redo()
+    assert len(ed.doc.marks) == 3
+    out = tmp_path / "salida.png"
+    ed.export_copy({"profile": "rapida", "content": "todo", "area": "completa", "fmt": "PNG", "quality": 95,
+                    "stamp": False, "stamp_pos": "abajo", "protected": False}, out)
+    t0 = time.time()
+    while not ed._last_export and time.time() - t0 < 30:
+        _app.processEvents()
+        time.sleep(0.01)
+    assert ed._last_export == str(out)
+    from PIL import Image
+    a, b = Image.open(png).convert("RGB"), Image.open(out).convert("RGB")
+    assert a.size == b.size and a.tobytes() != b.tobytes()
+    assert (tmp_path / "salida.png.txt").is_file()
+    e = host.case.entries()[-1]
+    assert e["accion"] == "Imagen con marcas" and e["detalles"]["marcas"] == {"rect": 1, "arrow": 1, "ruler": 1}
+    assert not ed.has_changes()
+    ed.close()
+    assert not (tmp_path / "work").exists()  # temporales propios retirados

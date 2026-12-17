@@ -72,7 +72,10 @@ CUR = ["inicio"]
 def problem(msg):
     PROBLEMS.append(f"[{CUR[0]}] {msg}"); print("  !!", msg, flush=True)
 OPEN_ANS = {}
+SAVE_CANCEL = [0]  # nº de próximos «Guardar como» que la auditoría cancela
 def save_name(parent, title, start="", filt=""):
+    if SAVE_CANCEL[0]:
+        SAVE_CANCEL[0] -= 1; LOG.append(("guardar-cancelado", title, start)); return ("", filt)
     p = OUT / Path(start).name if start else OUT / "salida"
     LOG.append(("guardar", title, str(p))); return (str(p), filt)
 QFileDialog.getSaveFileName = staticmethod(save_name)
@@ -130,6 +133,88 @@ QDialog.exec = dexec
 sys.excepthook = lambda t, v, tb: problem("EXCEPCIÓN " + "".join(traceback.format_exception(t, v, tb))[-800:])
 
 CUST = {}
+
+MK = {}
+def marks_steps(S, W, label, prepare, expect_size):
+    """F3: «Añadir marcas» con ajustes, giro y zoom; flecha curva, cubierta y texto; exportar PNG."""
+    from PySide6.QtTest import QTest
+    from PySide6.QtCore import Qt
+    from visorpericial.hashing import sha256
+    def go():
+        prepare()
+        MK.clear()
+        MK["n"] = len(W.case.entries()); MK["path"] = W.state.path; MK["sha"] = sha256(W.state.path)
+        MK["asks"] = sum(1 for k, *_ in LOG if k in ("guardar", "carpeta"))
+        W.annotate()
+    S(f"marcas ({label}): abrir el editor sin preguntar destino", go, timeout=60)
+    def draw():
+        ed = W.marks_editor
+        if ed is None: problem("no se abrió el editor de marcas"); return
+        if sum(1 for k, *_ in LOG if k in ("guardar", "carpeta")) != MK["asks"]:
+            problem("al entrar en el editor se preguntó dónde guardar")
+        if ed.cap.corrected == ed.cap.raw: problem("el editor no recibió la imagen corregida")
+        if ed.rot != 90: problem(f"el editor no conserva el giro del visor ({ed.rot})")
+        c, mp = ed.canvas, ed.view_map
+        c.fit()
+        wpt = lambda u, v: c.to_widget(*mp.to_out(u, v)).toPoint()
+        def drag(tool, a, b, mid=None):
+            ed.set_tool(tool)
+            QTest.mousePress(c, Qt.LeftButton, Qt.NoModifier, wpt(*a))
+            for q in ([mid] if mid else []) + [b]:
+                QTest.mouseMove(c, wpt(*q))
+            QTest.mouseRelease(c, Qt.LeftButton, Qt.NoModifier, wpt(*b))
+        drag("curve_arrow", (0.2, 0.8), (0.7, 0.3), (0.5, 0.5))
+        drag("mask", (0.1, 0.1), (0.3, 0.2))
+        ed.set_tool("text")
+        QTest.mouseClick(c, Qt.LeftButton, Qt.NoModifier, wpt(0.5, 0.85))
+        ed.props.text.setPlainText("Vehículo A · ñ")
+        kinds = [m.kind for m in ed.doc.marks]
+        if kinds != ["curve_arrow", "mask", "text"]: problem(f"marcas creadas: {kinds}"); return
+        if ed.doc.marks[0].ctrl is None: problem("la flecha curva no tiene punto de control")
+        if ed.doc.marks[2].text != "Vehículo A · ñ": problem("el texto no se editó")
+        n = ed.undo.count()
+        ed.undo.undo()
+        if ed.doc.marks[-1].text == "Vehículo A · ñ": problem("deshacer no deshizo el texto")
+        ed.undo.redo()
+        if ed.undo.count() != n or ed.doc.marks[-1].text != "Vehículo A · ñ": problem("rehacer falló")
+        SAVE_CANCEL[0] = 1
+        ed.export_copy()  # cancelar el «Guardar como»: el editor sigue abierto con todo
+    S(f"marcas ({label}): dibujar y cancelar el guardado", draw, timeout=30)
+    def again():
+        ed = W.marks_editor
+        if ed is None or not ed.isVisible(): problem("al cancelar el guardado se cerró el editor"); return
+        if len(ed.doc.marks) != 3: problem("al cancelar el guardado se perdieron marcas")
+        if len(W.case.entries()) != MK["n"]: problem("se registró una exportación cancelada")
+        ed.export_copy()
+    S(f"marcas ({label}): exportar copia PNG", again, timeout=60)
+    def check():
+        from PIL import Image
+        ed = W.marks_editor
+        out = ed._last_export if ed else None
+        if not out or not Path(out).is_file(): problem("no se exportó la copia con marcas"); return
+        if not Path(out).name.endswith("_ajustada_marcas.png"): problem(f"nombre inesperado: {Path(out).name}")
+        im = Image.open(out)
+        if im.size != expect_size: problem(f"tamaño de la copia {im.size}, se esperaba {expect_size}")
+        mp = ed.export_map("completa")
+        box = __import__("visorpericial.annotations.render", fromlist=["x"]).privacy_box(ed.doc.marks[1], mp, *im.size)
+        ext = im.convert("RGB").crop(box).getextrema()
+        if any(hi > 2 for _lo, hi in ext): problem("la cubierta no tapa toda su zona")
+        new = W.case.entries()[MK["n"]:]
+        e = next((x for x in new if x.get("accion") == "Imagen con marcas"), None)
+        if e is None: problem("la copia con marcas no quedó en el registro"); return
+        d = e.get("detalles") or {}
+        if not d.get("filtros_visor"): problem("el registro no recoge las correcciones del visor")
+        if d.get("marcas") != {"curve_arrow": 1, "mask": 1, "text": 1}: problem(f"marcas registradas: {d.get('marcas')}")
+        if "Vehículo" in str(e): problem("el registro copia el texto de las marcas")
+        if sha256(MK["path"]) != MK["sha"]: problem("el original cambió")
+        sib = [p for p in Path(out).parent.iterdir() if p.name.endswith("_original.png")]
+        if sib: problem(f"quedaron fotogramas limpios no pedidos: {sib}")
+        ed.close()
+        if W.marks_editor is not None: problem("el editor no se cerró tras exportar")
+        if W.state.path != MK["path"]: problem("al volver del editor cambió el archivo")
+        W.reset_adjust(); W.rot.setCurrentIndex(W.rot.findData(0)); W.view.reset_view()
+    S(f"marcas ({label}): comprobar copia, registro y vuelta al visor", check, timeout=30)
+
 
 
 def run(W):
@@ -371,7 +456,11 @@ def run(W):
             problem("la copia con datos no lleva la banda debajo")
     S("comprobar todos los fotogramas", all_chk, wait=False)
     S("GIF del tramo", W.export_gif)
-    S("anotar fotograma", W.annotate)
+    def _prep_v():
+        W.sliders["brightness"].setValue(15)
+        W.rot.setCurrentIndex(W.rot.findData(90))
+        W.view.set_zoom(1.0)
+    marks_steps(S, W, "fotograma", _prep_v, (360, 640))
     for mode in ("snap", "smart", "exact"):
         def cut(mode=mode):
             def pre(d):
@@ -497,7 +586,11 @@ def run(W):
             d.fmt.setCurrentText("WebP") if d.fmt.findText("WebP") >= 0 else None
         PRE["PhotoDialog"] = pre; W.photos()
     S("convertir foto a WebP", conv)
-    S("anotar foto", W.annotate)
+    def _prep_f():
+        W.sliders["brightness"].setValue(15)
+        W.rot.setCurrentIndex(W.rot.findData(90))
+        W.view.set_zoom(1.0)
+    marks_steps(S, W, "foto", _prep_f, (2000, 3000))
     def pexp():
         W.gray.setChecked(True); W.export_photo_view()
     S("exportar foto tal como se ve (grises)", pexp)
