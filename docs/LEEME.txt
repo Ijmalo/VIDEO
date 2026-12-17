@@ -21,6 +21,26 @@ macOS
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
 
+Novedades de la 0.10.1 (correcciones de la auditoría de la 0.10.0)
+------------------------------------------------------------------
+- ORIGINALES A SALVO: ninguna salida (hojas de contactos, listas, CSV, PDF, fichas) puede guardarse encima
+  de un original abierto o de la lista, tampoco mediante un alias o un enlace.
+- HUELLA COMPLETA antes de marcar: si la foto o el vídeo cambió aunque conserve fecha y tamaño, se avisa y
+  no se exporta. La copia se verifica ANTES de sustituir el destino y, si algo falla, se recupera el anterior.
+- COMPARTIR PROTEGIDO: exige al menos una cubierta efectiva (también elipses), sin sello identificativo y con
+  nombre neutro; la ficha y el registro dicen lo que de verdad se aplicó.
+- MARCADORES de un archivo distinto se muestran como «Identidad incompatible» (en rojo), sin tocar la nota.
+- VARIAS CÁMARAS: la sincronización se guarda por huella (dos archivos con el mismo nombre ya no la
+  comparten), se rechazan parejas imposibles y se distingue «t relativo» de «PTS».
+- HOJA DE CONTACTOS con la pista elegida, sin bloquear la ventana y por páginas; registra los archivos usados
+  y los omitidos.
+- MEDICIONES guardadas: si los tiempos ya no coinciden se ofrece revisarlas, nunca se recalculan en silencio;
+  avisos de intervalos atípicos según la cadencia de los fotogramas vecinos.
+- MANIFIESTO portable (referido a la carpeta del caso, que se puede localizar si se movió) y con versiones
+  sustituidas. Clasificación y notas no pasan de un caso a otro; los archivos dañados se conservan.
+- Navegación más ágil en listas grandes, exploraciones canceladas que no se mezclan, listas dañadas que no
+  vacían la actual, y «Restablecer ajustes» del editor que también deshace el giro.
+
 Novedades de la 0.10.0
 ----------------------
 - ABRIR PRIMERO: por defecto (modalidad Visualización) el archivo se ve al instante; la huella se calcula
