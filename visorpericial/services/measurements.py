@@ -39,10 +39,14 @@ def evaluate(times: list[float], a: int, b: int, dist_m: float | None = None, ne
     seg = [times[i + 1] - times[i] for i in range(lo, hi)]
     if any(x <= 0 for x in seg):
         warn.append("Hay fotogramas con el mismo tiempo entre A y B.")
-    if seg:
-        med = sorted(seg)[len(seg) // 2]
-        if med > 0 and any(x > med * 1.5 for x in seg):
-            warn.append("Hay saltos de tiempo (huecos) entre A y B.")
+    cad = local_cadence(times, lo, hi)
+    if seg and cad:
+        odd = [x for x in seg if x > 0 and (x > cad * 1.5 or x < cad * 0.5)]
+        if odd:
+            big = max(odd, key=lambda x: abs(x - cad))
+            warn.append(f"Hay saltos de tiempo: {len(odd)} intervalo(s) atípico(s) entre A y B (p. ej. {big * 1000:.1f} ms frente a una "
+                        f"cadencia local de {cad * 1000:.1f} ms): tiempos irregulares o huecos. Por sí solo no prueba "
+                        "que se perdieran fotogramas.")
     if near_dup is not None and hi < len(near_dup) and any(near_dup[i] for i in range(lo + 1, hi + 1)):
         warn.append("Hay imágenes repetidas entre A y B: el movimiento pudo no registrarse en cada fotograma.")
     if not exact_index:
@@ -50,6 +54,37 @@ def evaluate(times: list[float], a: int, b: int, dist_m: float | None = None, ne
     return {"ok": True, "a": a, "b": b, "ta": times[a], "tb": times[b], "intervalos": hi - lo, "dt": dt,
             "sentido": "B posterior a A" if b > a else ("B anterior a A" if b < a else "mismo fotograma"),
             "kmh": speed_kmh(dist_m, dt), "ms": (dist_m / dt) if dist_m and dt > 0 else None, "avisos": warn}
+
+
+def local_cadence(times: list[float], lo: int, hi: int, window: int = 12) -> float | None:
+    """Cadencia típica alrededor del tramo A–B: mediana de los intervalos positivos de los fotogramas
+    vecinos (hasta `window` a cada lado) y del propio tramo. Robusta frente a un hueco aislado, que en la
+    mediana del tramo solo (o con un único intervalo) pasaría desapercibido."""
+    n = len(times)
+    i0, i1 = max(0, lo - window), min(n - 1, hi + window)
+    d = sorted(times[i + 1] - times[i] for i in range(i0, i1) if times[i + 1] > times[i])
+    if not d:
+        return None
+    m = len(d) // 2
+    return d[m] if len(d) % 2 else (d[m - 1] + d[m]) / 2
+
+
+def check_saved(m, times: list[float], sha: str | None) -> dict:
+    """Comprueba una medición guardada contra el archivo abierto, SIN recalcularla en silencio.
+    estado: «ok», «sin_huella» (no se puede comprobar el contenido), «huella» (otro contenido: solo
+    revisión), «indice» (el índice no llega a A/B) o «tiempos» (los PTS de A/B ya no son los guardados)."""
+    n = len(times)
+    if m.sha256 and sha and m.sha256 != sha:
+        return {"estado": "huella", "motivo": "el archivo abierto tiene otro contenido (SHA-256 distinto)"}
+    if not (0 <= m.a < n and 0 <= m.b < n):
+        return {"estado": "indice", "motivo": "el índice de fotogramas aún no cubre esta medición"}
+    da, db = times[m.a] - m.ta, times[m.b] - m.tb
+    if abs(da) > 1e-6 or abs(db) > 1e-6:
+        return {"estado": "tiempos", "motivo": "los tiempos de A o B no coinciden con los guardados",
+                "ta_ahora": times[m.a], "tb_ahora": times[m.b], "da": da, "db": db}
+    if not (m.sha256 and sha):
+        return {"estado": "sin_huella", "motivo": "falta la huella para comprobar que es el mismo archivo"}
+    return {"estado": "ok"}
 
 
 def sensitivity(times: list[float], a: int, b: int, dist_m: float | None, k: int = 1) -> dict:

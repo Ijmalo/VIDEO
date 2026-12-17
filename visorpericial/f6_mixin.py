@@ -134,9 +134,11 @@ class F6Mixin:
     def _refresh_meas_list(self):
         if not hasattr(self, "meas_list") or not hasattr(self, "measure_store"):
             return
+        from .services.measurements import check_saved
         self.meas_list.clear()
         if not self.state.path or self.state.is_image:
             return
+        times = list(self.state.index.times) if self.state.index is not None else []
         for m in self.measure_store.for_path(self.state.path):
             dt = abs(m.tb - m.ta)
             kmh = 3.6 * m.dist_m / dt if m.dist_m and dt > 0 else None
@@ -147,8 +149,10 @@ class F6Mixin:
             tip = [f"Distancia: {m.dist_m:.2f} m" + (f" ({m.dist_source})" if m.dist_source else "")]
             if m.notes:
                 tip.append(m.notes)
-            if m.sha256 and self.state.sha256 and m.sha256 != self.state.sha256:
-                tip.append("⚠ Guardada con OTRO contenido del archivo (SHA-256 distinto)")
+            chk = check_saved(m, times, self.state.sha256)
+            if chk["estado"] in ("huella", "tiempos"):
+                tip.append("⚠ " + chk["motivo"].capitalize())
+                it.setText("⚠ " + it.text())
             if not m.exact_index:
                 tip.append("Índice provisional al guardarla")
             it.setToolTip("\n".join(tip))
@@ -198,21 +202,51 @@ class F6Mixin:
         toast(self, "Medición guardada", m.name)
 
     def _load_measure(self, item):
+        from .services.measurements import check_saved
         m = self.measure_store.get(item.data(Qt.UserRole))
         if m is None:
             return
-        n = len(self.state.index)
-        if not n or m.a >= n or m.b >= n:
+        times = list(self.state.index.times)
+        chk = check_saved(m, times, self.state.sha256)
+        st = chk["estado"]
+        saved = (f"Guardada: A fotograma {m.a} ({m.ta:.6f} s) · B fotograma {m.b} ({m.tb:.6f} s) · "
+                 f"Δt {abs(m.tb - m.ta):.6f} s · {m.dist_m:.2f} m")
+        if st == "indice":
             QMessageBox.information(self, "Medición", "El índice de fotogramas aún no cubre esta medición.")
             return
-        if m.sha256 and self.state.sha256 and m.sha256 != self.state.sha256:
-            QMessageBox.warning(self, "Medición", "El archivo actual no tiene el mismo contenido (SHA-256) que cuando "
-                                                  "se guardó la medición. Se carga para revisarla, pero no es la misma "
-                                                  "medición.")
-        self.meas = {"a": m.a, "b": m.b}
+        if st == "huella":
+            # otro contenido: solo revisión de lo guardado; no se aplica al archivo abierto
+            QMessageBox.warning(self, "Medición", "El archivo abierto no tiene el mismo contenido (SHA-256) que "
+                                "cuando se guardó la medición, así que no se aplica.\n\n" + saved)
+            return
+        if st == "tiempos":
+            box = QMessageBox(QMessageBox.Warning, "Medición",
+                              "Los tiempos de los fotogramas guardados ya no coinciden (índice distinto: p. ej. "
+                              "provisional frente a exacto). La medición guardada no se recalcula.\n\n" + saved +
+                              f"\nAhora: A {chk['ta_ahora']:.6f} s ({chk['da'] * 1000:+.3f} ms) · "
+                              f"B {chk['tb_ahora']:.6f} s ({chk['db'] * 1000:+.3f} ms)", parent=self)
+            by_t = box.addButton("Revisar en los tiempos guardados", QMessageBox.AcceptRole)
+            by_f = box.addButton("Revisar en los fotogramas guardados", QMessageBox.ActionRole)
+            box.addButton(QMessageBox.Cancel)
+            box.exec()
+            if box.clickedButton() is by_t:
+                import bisect
+                near = [max(0, min(len(times) - 1, bisect.bisect_left(times, t - 1e-6))) for t in (m.ta, m.tb)]
+                self.meas = {"a": near[0], "b": near[1]}
+            elif box.clickedButton() is by_f:
+                self.meas = {"a": m.a, "b": m.b}
+            else:
+                return
+            self.statusBar().showMessage("Medición cargada para REVISIÓN: es una medición nueva hasta que se "
+                                         "guarde; la guardada no cambia.", 8000)
+        else:
+            self.meas = {"a": m.a, "b": m.b}
+            if st == "sin_huella":
+                self.statusBar().showMessage("Medición cargada; aún no se puede comprobar la huella del archivo.",
+                                             6000)
         self.dist.setValue(m.dist_m)
         self.meas_src.setText(m.dist_source)
-        self.goto_frame(m.a)
+        self.goto_frame(self.meas["a"])
         self._update_measure()
 
     def _remove_measure(self):

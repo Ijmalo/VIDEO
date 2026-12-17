@@ -499,3 +499,30 @@ def test_15_draft_key_per_case_and_incompatible_kept(editor, monkeypatch):
     assert ed.draft_problem(doc) == "otro fotograma entre los de igual tiempo"
     doc.frame = vsel.frame_dict()
     assert ed.draft_problem(doc) is None
+
+
+# ---------------------------------------------------------------- 16 · mediciones guardadas sin recálculo silencioso
+def test_16_saved_measure_is_checked_not_recalculated():
+    from visorpericial.services.measurements import Measurement, check_saved
+    m = Measurement(path="/v.mp4", a=2, b=4, ta=0.08, tb=0.16, sha256="h")
+    times = [0.0, 0.04, 0.08, 0.12, 0.16]
+    assert check_saved(m, times, "h")["estado"] == "ok"
+    assert check_saved(m, times, "otra")["estado"] == "huella"  # otro contenido: solo revisión
+    moved = [0.0, 0.04, 0.0801, 0.12, 0.16]  # índice exacto con otro tiempo en A
+    r = check_saved(m, moved, "h")
+    assert r["estado"] == "tiempos" and abs(r["da"] - 0.0001) < 1e-9
+    assert (m.ta, m.tb) == (0.08, 0.16)  # lo guardado no cambia
+    assert check_saved(m, times[:3], "h")["estado"] == "indice"
+    assert check_saved(m, times, None)["estado"] == "sin_huella"
+
+
+# ---------------------------------------------------------------- 17 · intervalos atípicos con cadencia local
+def test_17_atypical_interval_against_local_cadence():
+    from visorpericial.services.measurements import evaluate, local_cadence
+    times = [round(i * 0.04, 6) for i in range(30)]
+    gap = times[:15] + [t + 0.2 for t in times[15:]]  # un hueco de 200 ms entre 14 y 15
+    r = evaluate(gap, 14, 15)  # A y B a un solo intervalo: antes no se comparaba con nada
+    assert any("atípico" in w for w in r["avisos"])
+    assert not any("perdi" in w and "no prueba" not in w for w in r["avisos"])  # no inventa pérdidas
+    assert abs(local_cadence(gap, 14, 15) - 0.04) < 1e-9
+    assert not any("atípico" in w for w in evaluate(times, 3, 20)["avisos"])  # cadencia regular: sin aviso
