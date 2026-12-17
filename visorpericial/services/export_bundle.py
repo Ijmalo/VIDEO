@@ -17,6 +17,7 @@ class Published:
     sha256: str
     size: tuple[int, int]
     checks: list[str] = field(default_factory=list)
+    sidecar: str | None = None
 
 
 def save_image(img, tmp: Path, fmt: str, quality: int = 95):
@@ -30,22 +31,27 @@ def save_image(img, tmp: Path, fmt: str, quality: int = 95):
 
 
 def publish(img, out: Path, fmt: str = "PNG", quality: int = 95, protect: list[str] | None = None,
-            cancelled=None) -> Published:
+            cancelled=None, verify=None, before_commit=None, sidecar=None) -> Published:
+    """Prepara TODO en temporales privados de la misma carpeta y solo publica cuando todo está comprobado.
+
+    `verify(tmp_path) -> list[str]`: comprobaciones sobre la copia reabierta (p. ej. cubiertas); lanza si falla.
+    `before_commit()`: última comprobación del origen; lanza si cambió.
+    `sidecar(digest, checks) -> str`: texto de la ficha .txt que acompaña a la imagen (se publica con ella).
+    Si el destino ya existía, se conserva aparte hasta terminar y se restaura si algo falla: nunca queda un
+    archivo público sin verificar ni se pierde el anterior."""
     from PIL import Image
 
     from ..hashing import sha256
+    from . import guard
     out = Path(out)
-    for p in protect or []:
-        try:
-            if p and Path(p).exists() and out.exists() and os.path.samefile(p, out):
-                raise RuntimeError("El destino es el archivo original: no se puede escribir encima.")
-        except FileNotFoundError:
-            pass
-        if p and Path(p).resolve() == out.resolve():
-            raise RuntimeError("El destino es el archivo original: no se puede escribir encima.")
+    guard.check_dest(out, protect or [])
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp = out.with_name(f".vp_{uuid.uuid4().hex[:10]}{out.suffix}")
+    tok = uuid.uuid4().hex[:10]
+    tmp = out.with_name(f".vp_{tok}{out.suffix}")
+    side_tmp = side_dest = None
+    backup = None
     checks = []
+    committed = False
     try:
         save_image(img, tmp, fmt, quality)
         if cancelled and cancelled():
@@ -57,17 +63,50 @@ def publish(img, out: Path, fmt: str = "PNG", quality: int = 95, protect: list[s
         checks.append("archivo reabierto y decodificado")
         checks.append(f"dimensiones {img.size[0]}×{img.size[1]} comprobadas")
         digest = sha256(str(tmp))
+        if verify is not None:
+            checks += list(verify(str(tmp)) or [])
+        if sha256(str(tmp)) != digest:
+            raise RuntimeError("La copia preparada cambió durante las comprobaciones.")
+        checks.append("huella SHA-256 del resultado comprobada antes y después de publicar")
+        if sidecar is not None:
+            from ..operations import unique_path
+            side_dest = unique_path(Path(str(out) + ".txt"))
+            guard.check_dest(side_dest, protect or [])
+            side_tmp = side_dest.with_name(f".vp_{tok}.txt")
+            side_tmp.write_text(sidecar(digest, list(checks)), encoding="utf-8")
+        if cancelled and cancelled():
+            raise RuntimeError("Operación cancelada")
+        if before_commit is not None:
+            before_commit()
+        guard.check_dest(out, protect or [])
+        if out.exists():
+            backup = out.with_name(f".vp_anterior_{tok}{out.suffix}")
+            os.replace(out, backup)
         os.replace(tmp, out)
+        committed = True
         if sha256(str(out)) != digest:
             raise RuntimeError("La huella del archivo publicado no coincide con la comprobada.")
-        checks.append("huella SHA-256 del resultado comprobada tras publicar")
+        if side_tmp is not None:
+            os.replace(side_tmp, side_dest)
+    except BaseException:
+        if committed:
+            Path(out).unlink(missing_ok=True)
+        if backup is not None and backup.exists():
+            os.replace(backup, out)  # el destino anterior vuelve intacto
+        raise
     finally:
         tmp.unlink(missing_ok=True)
-    return Published(str(out), digest, img.size, checks)
+        if side_tmp is not None:
+            side_tmp.unlink(missing_ok=True)
+    if backup is not None:
+        backup.unlink(missing_ok=True)
+    pub = Published(str(out), digest, img.size, checks)
+    pub.sidecar = str(side_dest) if side_dest is not None else None
+    return pub
 
 
 def verify_cover(img_path: str, boxes: list[tuple[int, int, int, int]], colors: list[tuple[int, int, int]],
-                 repaint=None, tol: int = 2) -> list[int]:
+                 repaint=None, tol: int = 2, shapes: list | None = None) -> list[int]:
     """Comprobación de «Compartir protegido»: reabre la copia y verifica que cada cubierta opaca tapa el 100 %
     de su zona, bordes incluidos. Las marcas pueden ir encima: `repaint(img)` vuelve a pintarlas sobre una
     copia donde las zonas se han rellenado con su color; dentro de cada zona ambas deben coincidir píxel a
@@ -77,12 +116,16 @@ def verify_cover(img_path: str, boxes: list[tuple[int, int, int, int]], colors: 
     with Image.open(img_path) as im:
         im = im.convert("RGB")
         ref = im.copy()
-        for box, col in zip(boxes, colors):
-            ref.paste(col, box)
+        shapes = shapes or [None] * len(boxes)
+        for box, col, shp in zip(boxes, colors, shapes):
+            ref.paste(col, box, shp)
         if repaint is not None:
             ref = repaint(ref).convert("RGB")
         for i, box in enumerate(boxes):
-            diff = ImageChops.difference(im.crop(box), ref.crop(box)).getextrema()
-            if any(hi > tol for _lo, hi in diff):
+            r, g, b = ImageChops.difference(im.crop(box), ref.crop(box)).split()
+            diff = ImageChops.lighter(ImageChops.lighter(r, g), b)  # la mayor diferencia de los tres canales
+            if shapes[i] is not None:  # solo dentro de la forma (máscara binaria: la misma que pinta la cubierta)
+                diff = ImageChops.multiply(diff, shapes[i])
+            if diff.getextrema()[1] > tol:
                 bad.append(i)
     return bad

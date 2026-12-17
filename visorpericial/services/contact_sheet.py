@@ -63,9 +63,13 @@ def _font(size: int):
 def build(samples: list[Sample], out: Path, cols: int = 4, fmt: str = "PNG", thumb_w: int = 320, title: str = "",
           note: str = "", progress=None, cancelled=None) -> ops.Result:
     from PIL import Image, ImageDraw
+
+    from . import guard
     cols = max(3, min(6, int(cols)))
     if not samples:
         raise RuntimeError("No hay muestras para la hoja de contactos.")
+    sources = sorted({s.src for s in samples})
+    guard.check_dest(out, sources)  # nunca encima de un original (también si se llama al servicio directamente)
     thumbs = []
     for k, s in enumerate(samples):
         if cancelled and cancelled():
@@ -114,18 +118,24 @@ def build(samples: list[Sample], out: Path, cols: int = 4, fmt: str = "PNG", thu
     try:
         if fmt == "PDF":
             pages[0].save(tmp, "PDF", save_all=True, append_images=pages[1:], resolution=150)
+            guard.check_dest(out, sources)
             os.replace(tmp, out)
             outs = [str(out)]
         else:
             for n, page in enumerate(pages, 1):
                 dest = out if len(pages) == 1 else out.with_name(f"{out.stem}_p{n}{out.suffix}")
                 dest = ops.unique_path(dest) if dest != out else dest
+                guard.check_dest(dest, sources)
                 t2 = dest.with_name(f".vp_{uuid.uuid4().hex[:8]}{dest.suffix}")
                 if fmt == "JPEG":
                     page.save(t2, "JPEG", quality=90)
                 else:
                     page.save(t2, "PNG")
-                os.replace(t2, dest)
+                try:
+                    guard.check_dest(dest, sources)
+                    os.replace(t2, dest)
+                finally:
+                    t2.unlink(missing_ok=True)
                 outs.append(str(dest))
     finally:
         tmp.unlink(missing_ok=True)

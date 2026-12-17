@@ -246,6 +246,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.restoreState(st)
         self.ensure_on_screen()
         QTimer.singleShot(0, self.label_accessibility)
+        # originales conocidos (pestañas, lista y el visible): ninguna salida puede escribir encima
+        import weakref
+        from .services import guard
+        me = weakref.ref(self)
+
+        def _originals():
+            w = me()
+            if w is None:
+                return []
+            return ([d.get("path") for d in getattr(w, "docs", [])] + [w.state.path]
+                    + [e.path for e in w.files.model.entries])
+        self._guard_provider = _originals
+        guard.add_provider(_originals)
         # El panel lateral se abre siempre visible a la derecha. (Antes se leía dock.isVisible() con la
         # ventana aún sin mostrar, que siempre da False: al segundo arranque el panel salía oculto y
         # quedaba así guardado.)
@@ -4224,9 +4237,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not self.segments:
             QMessageBox.information(self, "Guardar tramos", "No hay tramos en la lista.")
             return
-        from PySide6.QtWidgets import QFileDialog
         base = self.case.sub("cortes") / f"{Path(self.state.path).stem}_tramos.csv"
-        f, _ = QFileDialog.getSaveFileName(self, "Guardar tramos", str(base), "CSV (*.csv)")
+        from .dialogs.save import save_dialog
+        f = save_dialog(self, "Guardar tramos", str(base), "CSV (*.csv)")
         if f:
             ops.segments_to_csv(self._seg_times(), f)
             toast(self, "Tramos guardados", Path(f).name, folder=str(Path(f).parent))
@@ -5389,6 +5402,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if self.isFullScreen():
             self.toggle_fullscreen()
         self.save_session()
+        from .services import guard
+        guard.remove_provider(getattr(self, "_guard_provider", None))
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("windowState", self.saveState())
         jobs.cancel_all()

@@ -17,19 +17,10 @@ _FILTERS = {
 
 
 def _is_protected(p: Path, protected: list[str | None]) -> bool:
-    """¿Es `p` uno de los originales? Se compara la identidad del archivo en disco, no solo la ruta:
-    así también se detectan enlaces físicos o simbólicos y mayúsculas distintas."""
-    import os
-    for o in protected:
-        if o:
-            try:
-                if p.resolve() == Path(o).resolve():
-                    return True
-                if p.exists() and Path(o).exists() and os.path.samefile(p, o):
-                    return True
-            except OSError:
-                pass
-    return False
+    """¿Es `p` uno de los originales (de esta operación o cualquiera abierto o en la lista)? Se compara
+    la identidad del archivo en disco, no solo la ruta: enlaces físicos o simbólicos y mayúsculas."""
+    from ..services import guard
+    return guard.is_protected(p, protected)
 
 
 def ask_file(parent: QWidget | None, default: Path, title: str = "Guardar como",
@@ -49,7 +40,8 @@ def ask_file(parent: QWidget | None, default: Path, title: str = "Guardar como",
         if ext and p.suffix.lower() != ext:
             p = p.with_name(p.name + ext)
         if _is_protected(p, protected or []):
-            QMessageBox.warning(parent, title, "Ese es el archivo original: no se puede escribir encima. "
+            QMessageBox.warning(parent, title, "Ese archivo es un original (de esta operación, de una pestaña "
+                                               "abierta o de la lista): no se puede escribir encima. "
                                                "Elija otro nombre o carpeta.")
             start = str(ops.unique_path(default))
             continue
@@ -62,3 +54,13 @@ def ask_dir(parent: QWidget | None, default: Path, title: str = "¿En qué carpe
     default.mkdir(parents=True, exist_ok=True)
     d = QFileDialog.getExistingDirectory(parent, title, str(default))
     return Path(d) if d else None
+
+
+def save_dialog(parent: QWidget | None, title: str, start: str, filt: str = "") -> str:
+    """Como QFileDialog.getSaveFileName, pero nunca devuelve un original (pide otro nombre)."""
+    while True:
+        f, _ = QFileDialog.getSaveFileName(parent, title, start, filt)
+        if not f or not _is_protected(Path(f), []):
+            return f or ""
+        QMessageBox.warning(parent, title, "Ese archivo es un original: no se puede escribir encima. "
+                                           "Elija otro nombre o carpeta.")

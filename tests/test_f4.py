@@ -47,7 +47,8 @@ def editor(tmp_path, monkeypatch):
     # el borrador va a la configuración aislada de la prueba
     monkeypatch.setattr(type(ed), "draft_path", lambda self: tmp_path / "borradores" / f"{self.sel.key()}.json")
     yield ed, app, tmp_path, host
-    ed._dirty_saved = True
+    ed.undo.setClean()
+    ed._merged_dirty = False
     ed.close()
 
 
@@ -133,7 +134,7 @@ def test_a11_protected_cover_and_a12_warnings(editor):
     dlg = ExportDialog(ed)
     assert dlg.profile.currentData() != "protegido" or not dlg.ok.isEnabled()
     dlg.profile.setCurrentIndex(dlg.profile.findData("protegido"))
-    assert not dlg.ok.isEnabled() and "cubierta" in dlg.warn.text()
+    assert not dlg.ok.isEnabled() and "desactivada" in dlg.warn.text()
     ed.toggle_attr(mask.id, "visible")
     dlg.profile.setCurrentIndex(dlg.profile.findData("evidencia"))
     assert "quedará visible" in dlg.warn.text()  # aviso explícito antes de una salida limpia

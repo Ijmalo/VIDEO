@@ -457,14 +457,14 @@ class LogDialog(QDialog):
         self.table.resizeRowsToContents()
 
     def export_csv(self):
-        dest, _ = QFileDialog.getSaveFileName(self, "Exportar", str(self.case.sub("informes") / "registro_custodia.csv"),
-                                              "CSV (*.csv)")
+        from .save import save_dialog
+        dest = save_dialog(self, "Exportar", str(self.case.sub("informes") / "registro_custodia.csv"), "CSV (*.csv)")
         if dest:
             self.case.export_csv(dest)
 
     def export_pdf(self):
-        dest, _ = QFileDialog.getSaveFileName(self, "Exportar", str(self.case.sub("informes") / "registro_custodia.pdf"),
-                                              "PDF (*.pdf)")
+        from .save import save_dialog
+        dest = save_dialog(self, "Exportar", str(self.case.sub("informes") / "registro_custodia.pdf"), "PDF (*.pdf)")
         if not dest:
             return
         entries = self.case.entries()

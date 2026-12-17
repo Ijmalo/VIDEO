@@ -990,12 +990,16 @@ class ExportDialog(QDialog):
         if k == "protegido":
             self.fmt.setCurrentText("PNG")
             self.fmt.setEnabled(False)
+            # los datos impresos (caso, archivo, huella) identificarían la copia: no se permiten aquí
+            self.stamp.setChecked(False)
+        self.stamp.setEnabled(k != "protegido")
         self._update()
 
     def options(self) -> dict:
         return {"profile": self.profile.currentData(), "content": self.content.currentData(),
                 "area": self.area.currentData(), "fmt": self.fmt.currentText(), "quality": self.quality.value(),
-                "stamp": self.stamp.isChecked(), "stamp_pos": self.stamp_pos.currentData(),
+                "stamp": self.stamp.isChecked() and self.profile.currentData() != "protegido",
+                "stamp_pos": self.stamp_pos.currentData(),
                 "protected": self.profile.currentData() == "protegido"}
 
     def _update(self):
@@ -1007,15 +1011,16 @@ class ExportDialog(QDialog):
                                                                Qt.SmoothTransformation))
         self.size_lbl.setText(f"Tamaño final: {w} × {h} px · "
                               + ("imagen completa" if o["area"] == "completa" else "solo la zona elegida")
-                              + (" · más la banda de datos" if o["stamp"] and o["stamp_pos"] in ("abajo", "arriba") else ""))
+                              + (" · con los datos impresos (vista previa con el contenido real)" if o["stamp"] else ""))
         warn = []
         masks = [m for m in self.ed.doc.marks if m.kind in PRIVACY]
         if o["content"] == "limpia":
             warn.append("⚠ La evidencia limpia omite TODAS las marcas" + (" y las ocultaciones: la zona tapada "
                         "quedará visible." if masks else "."))
+        problem = self.ed.protected_problem(o) if o["protected"] else None
         if o["protected"]:
-            if not any(m.kind == "mask" and m.visible for m in masks):
-                warn.append("⚠ Compartir protegido exige al menos una cubierta opaca visible.")
+            if problem:
+                warn.append("⚠ " + problem)
             if any(m.kind in ("pixelate", "blur") and m.visible for m in masks):
                 warn.append("El pixelado y el desenfoque son efectos visuales que pueden dejar información "
                             "reconocible: no garantizan la anonimización. Use la cubierta opaca para ocultar.")
@@ -1027,7 +1032,7 @@ class ExportDialog(QDialog):
         if out:
             warn.append(f"⚠ {out} marca(s) quedan total o parcialmente fuera de la zona exportada.")
         self.warn.setText("\n".join(warn))
-        self.ok.setEnabled(not (o["protected"] and not any(m.kind == "mask" and m.visible for m in masks)))
+        self.ok.setEnabled(not problem)
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -1066,7 +1071,7 @@ class MarksEditor(QDialog):
         self.stamp_kind = str(self.settings.value("marks/stamp_kind", "num"))
         self.undo = QUndoStack(self)
         self.undo.cleanChanged.connect(lambda _c: self._update_status())
-        self._dirty_saved = True
+        self._merged_dirty = False
         self._styles = self._load_styles()
         self._merge_key = None
         self._layer_sig = None
@@ -1334,7 +1339,6 @@ class MarksEditor(QDialog):
         after = snapshot(self)
         cmd = StateCommand(self, before, after, text)
         self.undo.push(cmd)
-        self._dirty_saved = False
         self.marks_changed()
 
     def add_mark(self, m: Mark, before: dict, text: str):
@@ -1391,7 +1395,8 @@ class MarksEditor(QDialog):
             cmd = self.undo.command(self.undo.count() - 1)
             if isinstance(cmd, StateCommand):
                 cmd.after = snapshot(self)
-                self._dirty_saved = False
+                # el paso fusionado cambió DESPUÉS de guardar: la pila sigue «limpia» pero hay cambios
+                self._merged_dirty = self._merged_dirty or self.undo.isClean()
                 self.marks_changed(live=True)
                 self.layers.refresh()
                 return
@@ -1607,7 +1612,7 @@ class MarksEditor(QDialog):
         msg = f"{n} marca(s)"
         if self._last_export:
             msg += f" · exportado {Path(self._last_export).name}"
-        if not self._dirty_saved:
+        if self.has_changes():
             msg += " · cambios sin guardar"
         self.status.setText(msg)
 
@@ -1646,17 +1651,115 @@ class MarksEditor(QDialog):
             p.end()
         if s < 1:
             q = q.scaled(int(full.out_w * s) or 1, int(full.out_h * s) or 1, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        return q, (int(full.out_w), int(full.out_h))
+        size = (int(full.out_w), int(full.out_h))
+        if o.get("stamp") and self.stamp_rows and not o.get("protected"):
+            q, size = self._stamped_preview(q, o, size)
+        return q, size
+
+    def _stamped_preview(self, q, o: dict, size):
+        """Vista previa con los datos impresos de verdad (mismas filas) y tamaño final real (se calcula
+        sellando una imagen vacía del tamaño de salida)."""
+        from .. import operations as ops
+        rows = self.stamp_rows(o)
+        key = (size, o["stamp_pos"], tuple(rows))
+        cache = getattr(self, "_stamp_size_cache", {})
+        tmp_in = self.work / f"{self.sel.session}_prev_in.png"
+        tmp_out = self.work / f"{self.sel.session}_prev_out.png"
+        try:
+            if key not in cache:
+                QImage(size[0], size[1], QImage.Format_RGB32).save(str(tmp_in), "PNG")
+                ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], "Visor Pericial · imagen con marcas")
+                cache[key] = QImage(str(tmp_out)).size().toTuple()
+                self._stamp_size_cache = cache
+            q.save(str(tmp_in), "PNG")
+            ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], "Visor Pericial · imagen con marcas")
+            out = QImage(str(tmp_out))
+            return (out if not out.isNull() else q), cache[key]
+        except Exception:
+            return q, size
+        finally:
+            tmp_in.unlink(missing_ok=True)
+            tmp_out.unlink(missing_ok=True)
+
+    def protected_problem(self, o: dict) -> str | None:
+        """Motivo por el que no se puede entregar una copia protegida, o None."""
+        hidden = [m for m in self.doc.marks if m.kind in PRIVACY and not m.visible]
+        if hidden:
+            return (f"Hay {len(hidden)} ocultación(es) desactivada(s): actívelas o bórrelas antes de compartir "
+                    "(una zona que se quería tapar quedaría visible).")
+        if not self.protected_regions(o):
+            return ("Compartir protegido exige al menos una cubierta opaca visible dentro de la zona exportada "
+                    "(el pixelado y el desenfoque no cuentan como protección).")
+        return None
+
+    def protected_regions(self, o: dict, marks=None, mp=None) -> list:
+        """Cubiertas opacas efectivas en coordenadas de salida: (marca, caja, color, forma o None)."""
+        mp = mp or self.export_map(o["area"])
+        out = []
+        for m in (marks if marks is not None else self.doc.marks):
+            if m.kind != "mask" or not m.visible or len(m.pts) < 2:
+                continue
+            box = R.privacy_box(m, mp, int(mp.out_w), int(mp.out_h))
+            if box is None:
+                continue
+            c = QColor(m.style.get("fill") or m.style.get("color") or "#000000")
+            shape = None
+            if m.style.get("mask_shape") == "ellipse":
+                from PIL import ImageDraw
+                rw, rh = box[2] - box[0], box[3] - box[1]
+                shape = Image.new("L", (rw, rh), 0)
+                ImageDraw.Draw(shape).ellipse((0, 0, rw - 1, rh - 1), fill=255)  # la misma máscara que pinta
+            out.append((m, box, (c.red(), c.green(), c.blue()), shape))
+        return out
+
+    def effective(self, o: dict, marks=None, image=None) -> dict:
+        """Descripción ÚNICA de lo que lleva de verdad la salida: la usan la ficha, el registro y el sello."""
+        corr, edit, with_marks, priv = self._render_opts(o)
+        marks = marks if marks is not None else self.doc.marks
+        image = image if image is not None else self.doc.image
+        mp = self.export_map(o["area"])
+        counts, partial = {}, 0
+        for m in marks:
+            if not m.visible:
+                continue
+            is_priv = m.kind in PRIVACY
+            if (is_priv and not priv) or (not is_priv and not with_marks):
+                continue
+            vis = mp.visibility(m.bbox()) if o["area"] == "zona" else "dentro"
+            if vis == "fuera":
+                continue
+            if vis != "dentro":
+                partial += 1
+            counts[m.kind] = counts.get(m.kind, 0) + 1
+        priv_n = sum(v for k, v in counts.items() if k in PRIVACY)
+        marks_n = sum(v for k, v in counts.items() if k not in PRIVACY)
+        if o["content"] == "limpia":
+            kind = "COPIA DERIVADA sin marcas ni ocultaciones ni ajustes (evidencia limpia)"
+        else:
+            parts = []
+            if marks_n:
+                parts.append("con marcas")
+            if priv_n:
+                parts.append("con ocultaciones")
+            if corr and (self.sel.filters or (edit and R.has_adjust(image))):
+                parts.append("con ajustes de imagen")
+            kind = "COPIA DERIVADA " + (", ".join(parts) if parts else "sin marcas")
+        return {"marcas": counts, "ocultaciones": priv_n, "marcas_parciales": partial,
+                "ajustes_visor": (self.sel.adj_desc or "ninguno") if corr else "no aplicados",
+                "filtros_visor": list(self.sel.filters) if corr else [],
+                "ajustes_editor": (dict(image) or "ninguno") if edit else "no aplicados",
+                "descripcion": kind}
 
     def suggested_name(self, o: dict) -> str:
         stem = Path(self.sel.src).stem
         tag = {"todo": "_ajustada_marcas" if (self.sel.filters or R.has_adjust(self.doc.image)) else "_marcas",
                "marcas": "_marcas", "correcciones": "_ajustada", "limpia": "_limpia"}[o["content"]]
+        ext = {"PNG": ".png", "TIFF": ".tiff", "JPG": ".jpg"}[o["fmt"]]
         if o["protected"]:
-            tag = "_protegida"
+            return "imagen_protegida" + ext  # nombre neutro: ni el archivo ni el caso se deducen del nombre
         if self.sel.kind == "video":
             stem += f"_f{self.sel.ordinal:06d}"
-        return stem + tag + {"PNG": ".png", "TIFF": ".tiff", "JPG": ".jpg"}[o["fmt"]]
+        return stem + tag + ext
 
     def export_copy(self, options: dict | None = None, out: Path | None = None):
         """Pide opciones y destino, y exporta en segundo plano. Si se cancela o falla, el editor sigue."""
@@ -1674,9 +1777,12 @@ class MarksEditor(QDialog):
                                     "Hay zonas ocultadas y esta variante las mostrará sin ocultar. ¿Seguro que quiere "
                                     "exportarla?") != QMessageBox.Yes:
                 return
-        if o["protected"] and not any(m.kind == "mask" for m in masks):
-            QMessageBox.information(self, "Compartir protegido", "Añada al menos una cubierta opaca visible.")
-            return
+        if o["protected"]:
+            o = dict(o, stamp=False)
+            why = self.protected_problem(o)
+            if why:
+                QMessageBox.information(self, "Compartir protegido", why)
+                return
         from .save import ask_file
         if out is None:
             folder = self.case.sub("marcas") if not o["protected"] else self.case.sub("compartir")
@@ -1688,10 +1794,14 @@ class MarksEditor(QDialog):
         run_with_progress(self, "Exportando copia con marcas", job, on_done=lambda res: self._exported(res, o))
 
     def _export_job(self, o: dict, out: Path):
-        """Prepara un trabajo independiente del estado vivo del editor (copias profundas)."""
+        """Prepara un trabajo independiente del estado vivo del editor (copias profundas). Todo se comprueba en
+        temporales (imagen, cubiertas, ficha, origen) antes de publicar; ver services.export_bundle.publish."""
         from .. import operations as ops
         from ..services import export_bundle as EB
+        from ..services.capture import verify_source
         sel, cap = self.sel, self.cap
+        if o["protected"] and o.get("stamp"):
+            raise RuntimeError("Compartir protegido no admite datos impresos.")
         marks = [m.clone() for m in self.doc.marks]
         image = dict(self.doc.image)
         corr, edit, with_marks, priv = self._render_opts(o)
@@ -1699,6 +1809,32 @@ class MarksEditor(QDialog):
         stamp_rows = self.stamp_rows(o) if (o["stamp"] and self.stamp_rows) else None
         work = self.work
         doc_snapshot = self.doc.to_dict()
+        eff = self.effective(o, marks, image)
+        regions = self.protected_regions(o, marks, mp) if o["protected"] else []
+        if o["protected"]:
+            why = self.protected_problem(o)
+            if why:
+                raise RuntimeError(why)
+        details = self._details(o, eff)
+        rot = self.rot
+
+        def sidecar_text(digest, checks):
+            lines = [f"Imagen: {out.name}", f"SHA-256 imagen: {digest}",
+                     f"Origen: {sel.src}", f"SHA-256 origen: {cap.sha}",
+                     f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}",
+                     f"Contenido: {details['contenido']}"]
+            if sel.kind == "video":
+                lines += [f"Fotograma: {sel.ordinal}", f"Tiempo: {sel.t:.6f} s",
+                          f"PTS (como ffprobe): {sel.pts:.6f} s",
+                          "Numeración: " + ("índice exacto" if sel.index_exact else "índice provisional")]
+            lines += [f"Ajustes del visor: {eff['ajustes_visor']}",
+                      f"Correcciones del editor: {eff['ajustes_editor']}", f"Giro: {rot}°",
+                      f"Zona: {details['zona'] if isinstance(details['zona'], str) else 'recorte'}",
+                      f"Marcas aplicadas: {eff['marcas'] or 'ninguna'}",
+                      f"Ocultaciones aplicadas: {eff['ocultaciones']}",
+                      f"{eff['descripcion']}: no es el original.",
+                      "Comprobaciones: " + "; ".join(checks)]
+            return "\n".join(lines) + "\n"
 
         def job(progress=None, cancelled=None):
             ops.check_source(sel.src, sel.sig)
@@ -1717,98 +1853,75 @@ class MarksEditor(QDialog):
                 tmp2.unlink(missing_ok=True)
             if cancelled and cancelled():
                 raise RuntimeError("Operación cancelada")
-            pub = EB.publish(img, out, o["fmt"], o["quality"], protect=[sel.src], cancelled=cancelled)
-            if o["protected"]:
-                boxes, cols = [], []
-                band = 0
-                if stamp_rows and o["stamp_pos"] == "arriba":
-                    band = img.height - int(mp.out_h)
-                for m in marks:
-                    if m.kind == "mask" and m.visible and len(m.pts) >= 2 and m.style.get("mask_shape") != "ellipse":
-                        b = R.privacy_box(m, mp, int(mp.out_w), int(mp.out_h))
-                        if b:
-                            boxes.append((b[0], b[1] + band, b[2], b[3] + band))
-                            c = QColor(m.style.get("fill") or "#000000")
-                            cols.append((c.red(), c.green(), c.blue()))
-                others = [m for m in marks if m.kind not in PRIVACY] if with_marks else []
+
+            def verify(tmp_path):
+                if not o["protected"]:
+                    return []
+                others = [m for m in marks if m.kind not in PRIVACY and m.visible] if with_marks else []
 
                 def repaint(pil):
-                    # mismas marcas encima, desplazadas si hay banda de datos arriba
                     q2 = R.pil_to_qimage(pil)
                     pp = QPainter(q2)
-                    pp.translate(0, band)
                     R.paint_marks(pp, others, mp)
                     pp.end()
                     return R.qimage_to_pil(q2)
-                bad = EB.verify_cover(pub.path, boxes, cols, repaint if others else None)
-                if bad:
-                    Path(pub.path).unlink(missing_ok=True)
+                bad = EB.verify_cover(tmp_path, [r[1] for r in regions], [r[2] for r in regions],
+                                      repaint if others else None, shapes=[r[3] for r in regions])
+                if bad or not regions:
                     raise RuntimeError("La comprobación de la copia protegida ha fallado: alguna cubierta no tapa "
                                        "el 100 % de su zona. No se ha entregado nada.")
-                pub.checks.append(f"{len(boxes)} cubierta(s) opaca(s) comprobadas al 100 % en la copia reabierta")
-            ops.check_source(sel.src, sel.sig)
-            res = ops.Result([pub.path], ["Visor Pericial", "marcas", sel.src])
+                n_ell = sum(1 for r in regions if r[3] is not None)
+                return [f"{len(regions)} cubierta(s) opaca(s) comprobadas al 100 % en la copia reabierta"
+                        + (f" ({n_ell} elíptica(s), comprobadas con su forma)" if n_ell else "")]
+
+            def before_commit():
+                # el origen sigue siendo EXACTAMENTE el que se preparó (huella completa)
+                verify_source(sel.src, sel.sig, cap.sha, None, cancelled)
+
+            pub = EB.publish(img, out, o["fmt"], o["quality"], protect=[sel.src], cancelled=cancelled,
+                             verify=verify, before_commit=before_commit,
+                             sidecar=None if o["protected"] else sidecar_text)
+            outs = [pub.path] + ([pub.sidecar] if pub.sidecar else [])
+            res = ops.Result(outs, ["Visor Pericial", "marcas", sel.src])
             res.hashes = {pub.path: pub.sha256}
             res.published = pub
             res.doc = doc_snapshot
+            res.details = dict(details, tamano=list(pub.size), comprobaciones=pub.checks)
             res.mode = "pericial (procesador)"
             return res
         return job
+
+    def _details(self, o: dict, eff: dict) -> dict:
+        d = {
+            "contenido": dict(CONTENTS)[o["content"]], "perfil": dict(PROFILES)[o["profile"]],
+            "formato": o["fmt"] + (f" calidad {o['quality']}" if o["fmt"] == "JPG" else ""),
+            "zona": "imagen completa" if o["area"] == "completa" else
+                    {"recorte_canonico": [round(v, 6) for v in (self.crop_frac or [])]},
+            "giro": self.rot, "ajustes_visor": eff["ajustes_visor"], "filtros_visor": eff["filtros_visor"],
+            "ajustes_editor": eff["ajustes_editor"], "marcas": eff["marcas"], "ocultaciones": eff["ocultaciones"],
+            "marcas_parciales": eff["marcas_parciales"] or None, "descripcion": eff["descripcion"],
+            "version_render": self.doc.to_dict().get("render_version"), "datos_impresos": bool(o["stamp"]),
+            "estado": "Entrega completada" if self.case.writable else "Registro pendiente",
+        }
+        if self.sel.kind == "video":
+            d.update(fotograma=self.sel.ordinal, tiempo=self.sel.t, pts=self.sel.pts, pista=self.sel.stream_index,
+                     indice="exacto" if self.sel.index_exact else "provisional",
+                     mismo_pts_que_anteriores=self.sel.tie_skip or None)
+        if self.cap.notes:
+            d["notas"] = self.cap.notes
+        return d
 
     def _exported(self, res, o: dict):
         from ..dialogs.ops_dialogs import finish
         from ..state import SourceRef
         pub = res.published
-        doc = res.doc
-        counts: dict[str, int] = {}
-        for m in doc["objects"]:
-            if m.get("visible", True):
-                counts[m["kind"]] = counts.get(m["kind"], 0) + 1
-        details = {
-            "contenido": dict(CONTENTS)[o["content"]], "perfil": dict(PROFILES)[o["profile"]],
-            "formato": o["fmt"] + (f" calidad {o['quality']}" if o["fmt"] == "JPG" else ""),
-            "zona": "imagen completa" if o["area"] == "completa" else
-                    {"recorte_canonico": [round(v, 6) for v in (self.crop_frac or [])]},
-            "giro": self.rot, "tamano": list(pub.size),
-            "ajustes_visor": self.sel.adj_desc or "ninguno", "filtros_visor": list(self.sel.filters),
-            "ajustes_editor": doc["image"] or "ninguno", "marcas": counts,
-            "ocultaciones": sum(v for k, v in counts.items() if k in PRIVACY),
-            "version_render": doc.get("render_version"), "comprobaciones": pub.checks,
-            "datos_impresos": bool(o["stamp"]),
-            "estado": "Entrega completada" if self.case.writable else "Registro pendiente",
-        }
-        if self.sel.kind == "video":
-            details.update(fotograma=self.sel.ordinal, tiempo=self.sel.t, pts=self.sel.pts, pista=self.sel.stream_index,
-                           indice="exacto" if self.sel.index_exact else "provisional",
-                           mismo_pts_que_anteriores=self.sel.tie_skip or None)
-        if self.cap.notes:
-            details["notas"] = self.cap.notes
-        if not o["protected"]:
-            side = Path(pub.path + ".txt")
-            from .. import operations as ops
-            side = ops.unique_path(side)
-            lines = [f"Imagen: {Path(pub.path).name}", f"SHA-256 imagen: {pub.sha256}",
-                     f"Origen: {self.sel.src}", f"SHA-256 origen: {self.cap.sha}",
-                     f"Exportado: {datetime.now().astimezone().isoformat(timespec='seconds')}",
-                     f"Contenido: {details['contenido']}"]
-            if self.sel.kind == "video":
-                lines += [f"Fotograma: {self.sel.ordinal}", f"Tiempo: {self.sel.t:.6f} s",
-                          f"PTS (como ffprobe): {self.sel.pts:.6f} s",
-                          "Numeración: " + ("índice exacto" if self.sel.index_exact else "índice provisional")]
-            lines += [f"Ajustes del visor: {self.sel.adj_desc or 'ninguno'}",
-                      f"Correcciones del editor: {doc['image'] or 'ninguna'}", f"Giro: {self.rot}°",
-                      f"Zona: {details['zona'] if isinstance(details['zona'], str) else 'recorte'}",
-                      f"Marcas: {counts or 'ninguna'}", "COPIA DERIVADA con marcas: no es el original.",
-                      "Comprobaciones: " + "; ".join(pub.checks)]
-            side.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            res.outputs.append(str(side))
-        finish(self, self.case, SourceRef(self.sel.src, self.cap.sha), "Imagen con marcas", res, details)
+        finish(self, self.case, SourceRef(self.sel.src, self.cap.sha), "Imagen con marcas", res, res.details)
         pending = not self.case.writable
         self._last_export = pub.path
-        self._dirty_saved = True
-        self.undo.setClean()
-        self.back_btn.setVisible(True)
+        # la copia exportada es plana: las marcas editables se conservan además como borrador
+        self.save_draft()
         self._update_status()
+        self.back_btn.setVisible(True)
         self.status.setText(f"Exportado: {Path(pub.path).name}. " + (
             "⚠ Registro pendiente: el caso no admite escritura; se guardará al poder." if pending else
             "Entrega completada. Puede seguir editando o volver al visor."))
@@ -1828,7 +1941,7 @@ class MarksEditor(QDialog):
         except OSError as e:
             QMessageBox.critical(self, "Guardar borrador", f"No se pudo guardar el borrador: {e}")
             return False
-        self._dirty_saved = True
+        self._merged_dirty = False
         self.undo.setClean()
         self._update_status()
         self.status.setText("Borrador guardado (se recupera al volver a marcar este archivo y fotograma).")
@@ -1867,7 +1980,7 @@ class MarksEditor(QDialog):
         self.crop_frac = ed.get("crop")
         self.area = ed.get("area", "completa") if self.crop_frac else "completa"
         self.commit(before, "Recuperar borrador")
-        self._dirty_saved = True
+        self._merged_dirty = False
         self.undo.setClean()
         self.image_panel.refresh()
         self._sync_area()
@@ -1875,7 +1988,12 @@ class MarksEditor(QDialog):
 
     # ---------------------------------------------------------- cierre
     def has_changes(self) -> bool:
-        return not self._dirty_saved and not self.undo.isClean()
+        """Una única referencia: la revisión guardada de la pila de deshacer (más los pasos fusionados tras
+        guardar). Exportar una copia plana no guarda el documento editable: lo hace save_draft."""
+        try:
+            return (not self.undo.isClean()) or self._merged_dirty
+        except RuntimeError:  # pila ya destruida al cerrar
+            return False
 
     def closeEvent(self, e):
         if self.has_changes():

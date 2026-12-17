@@ -68,16 +68,42 @@ class Capture:
     notes: list[str] = field(default_factory=list)
 
 
-def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Capture:
-    """Trabajo en segundo plano: extrae la base sin pérdida (PNG) y su versión corregida."""
-    from PIL import Image
+class SourceMismatch(RuntimeError):
+    pass
 
-    from ..hashing import sha256
+
+def _mismatch(expected: str, got: str):
+    raise SourceMismatch("El contenido del archivo de origen ya no es el que se abrió: su huella SHA-256 no coincide "
+                         f"con la registrada ({expected[:12]}… frente a {got[:12]}…), aunque conserve tamaño y fecha. "
+                         "No se ha preparado nada; vuelva a abrir el archivo para trabajar con la versión actual.")
+
+
+def verify_source(src: str, sig: str | None, expected_sha: str | None, progress=None, cancelled=None) -> str:
+    """Huella COMPLETA del origen, comparada con la esperada. Se usa al preparar y antes de publicar."""
+    from ..hashing import sha256_stable
+    ops.check_source(src, sig)
+    got = sha256_stable(src, progress, cancelled)
+    if expected_sha and got != expected_sha:
+        _mismatch(expected_sha, got)
+    return got
+
+
+def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Capture:
+    """Trabajo en segundo plano: extrae la base sin pérdida (PNG) y su versión corregida.
+
+    La base queda ligada a una versión concreta del origen: las fotos se decodifican desde una instantánea
+    privada cuyos bytes son los que se resumen en la huella; en vídeo se calcula la huella completa antes de
+    extraer y se comprueba la firma al terminar (y de nuevo la huella antes de publicar)."""
+    import hashlib
+
+    from PIL import Image
     work.mkdir(parents=True, exist_ok=True)
     ops.check_source(sel.src, sel.sig)
     notes: list[str] = []
     stem = f"{sel.session}"
     if sel.kind == "video":
+        sha = verify_source(sel.src, sel.sig, sel.sha,
+                            (lambda v: progress(v * 0.6)) if progress else None, cancelled)
         raw = work / f"{stem}_base.png"
         ops.export_frame(sel.src, raw, sel.t, sel.gap, sel.stream_index, skip=sel.tie_skip, ordinal=sel.ordinal,
                          linear=sel.linear)
@@ -89,21 +115,33 @@ def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Captur
             if any(f.startswith(("bwdif", "yadif")) for f in sel.filters):
                 notes.append("Desentrelazado calculado por FFmpeg a partir del vídeo (no sobre la imagen suelta).")
     else:
-        base = ops.full_res_view(sel.src, work) if sel.reduced else (sel.view_path or sel.src)
-        raw = work / f"{stem}_base.png"
-        img = ops.open_image(str(base))
-        from PIL import ImageOps
-        if str(base) == sel.src:
-            img = ImageOps.exif_transpose(img)  # la orientación del origen se aplica UNA sola vez
-        if img.mode not in ("RGB", "RGBA", "L"):
-            notes.append(f"La foto ({img.mode}) se convierte a RGB de 8 bits para marcarla.")
-        if img.mode == "RGBA":
-            notes.append("La transparencia de la foto no se conserva en la copia con marcas.")
-        if getattr(img, "bits", 8) and getattr(img, "bits", 8) > 8:
-            notes.append("La profundidad de color se reduce a 8 bits por canal.")
-        img.convert("RGB").save(raw, "PNG")
-        if Path(str(base)) != Path(sel.src) and Path(str(base)).parent == work:
-            Path(str(base)).unlink(missing_ok=True)
+        # instantánea privada: se decodifica exactamente lo que se resume en la huella
+        data = Path(sel.src).read_bytes()
+        ops.check_source(sel.src, sel.sig)
+        sha = hashlib.sha256(data).hexdigest()
+        if sel.sha and sha != sel.sha:
+            _mismatch(sel.sha, sha)
+        snap = work / f"{stem}_origen{Path(sel.src).suffix.lower()}"
+        snap.write_bytes(data)
+        del data
+        try:
+            base = ops.full_res_view(str(snap), work) if sel.reduced else str(snap)
+            raw = work / f"{stem}_base.png"
+            img = ops.open_image(str(base))
+            from PIL import ImageOps
+            if str(base) == str(snap):
+                img = ImageOps.exif_transpose(img)  # la orientación del origen se aplica UNA sola vez
+            if img.mode not in ("RGB", "RGBA", "L"):
+                notes.append(f"La foto ({img.mode}) se convierte a RGB de 8 bits para marcarla.")
+            if img.mode == "RGBA":
+                notes.append("La transparencia de la foto no se conserva en la copia con marcas.")
+            if getattr(img, "bits", 8) and getattr(img, "bits", 8) > 8:
+                notes.append("La profundidad de color se reduce a 8 bits por canal.")
+            img.convert("RGB").save(raw, "PNG")
+            if str(base) != str(snap):
+                Path(str(base)).unlink(missing_ok=True)
+        finally:
+            snap.unlink(missing_ok=True)
         corr = raw
         if sel.filters:
             corr = work / f"{stem}_corregida.png"
@@ -116,6 +154,5 @@ def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Captur
     finally:
         a.close()
         b.close()
-    sha = sel.sha or sha256(sel.src)
     ops.check_source(sel.src, sel.sig)  # el original no ha cambiado mientras se preparaba
     return Capture(str(raw), str(corr), w, h, sha, notes)

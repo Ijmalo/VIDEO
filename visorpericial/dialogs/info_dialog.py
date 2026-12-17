@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QColor, QFont
-from PySide6.QtWidgets import (QApplication, QDialog, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableView, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
@@ -556,7 +556,8 @@ class InfoDialog(QDialog):
     # ------------------------------------------------------------------ exportación
     def _dest(self, suffix: str, filt: str) -> str | None:
         base = self.case.sub("informes") / f"{Path(self.state.path).stem}_{suffix}"
-        dest, _ = QFileDialog.getSaveFileName(self, "Guardar", str(base), filt)
+        from .save import save_dialog
+        dest = save_dialog(self, "Guardar", str(base), filt)
         return dest or None
 
     def export_pdf(self):

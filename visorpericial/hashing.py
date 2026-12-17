@@ -45,3 +45,25 @@ def file_hashes(path: str, progress: Callable[[float], None] | None = None,
 def sha256(path: str) -> str:
     h = file_hashes(path)
     return h["sha256"] if h else ""
+
+
+def sha256_stable(path: str, progress=None, cancelled=None) -> str:
+    """SHA-256 completo de una versión concreta del archivo (falla si cambia mientras se lee o se cancela)."""
+    sig = file_sig(path)
+    h = hashlib.sha256()
+    size = os.path.getsize(path) or 1
+    done = 0
+    with open(path, "rb") as f:
+        while True:
+            if cancelled and cancelled():
+                raise RuntimeError("Operación cancelada")
+            buf = f.read(CHUNK)
+            if not buf:
+                break
+            h.update(buf)
+            done += len(buf)
+            if progress:
+                progress(done / size)
+    if file_sig(path) != sig:
+        raise RuntimeError("El archivo de origen cambió mientras se calculaba su huella.")
+    return h.hexdigest()

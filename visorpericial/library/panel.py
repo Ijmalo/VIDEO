@@ -317,7 +317,8 @@ class FilesPanel(QWidget):
 
     # ------------------------------------------------------------------ listas guardadas
     def save_list_dialog(self):
-        dest, _ = QFileDialog.getSaveFileName(self, "Guardar lista", str(Path(self.settings.value(
+        from ..dialogs.save import save_dialog
+        dest = save_dialog(self, "Guardar lista", str(Path(self.settings.value(
             "last_dir", str(Path.home()))) / "lista.vplista.json"), "Lista de Visor Pericial (*.json)")
         if dest:
             try:
