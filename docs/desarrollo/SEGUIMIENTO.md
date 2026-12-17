@@ -243,3 +243,48 @@ lanzadera, densidad, paleta, ventana fuera de pantalla, nombres accesibles, espa
 multicámara (parejas, «Sin imagen», exportación y registro), inversa, jog/shuttle, espacios, paleta, centro de
 tareas y copiar tiempo [simulada]. Auditoría completa tras F7: 149 acciones, 0 problemas. 172 pytest
 correctas.
+
+## Auditoría externa de la 0.10.0 (commit f197487) → 0.10.1 ✓
+
+Se comprobaron los 23 hallazgos del informe «Auditoría Visor Pericial 0.10.0». Los 23 eran ciertos, aunque
+algunos solo en parte (se indica en «Riesgos pendientes»). Cada arreglo tiene una prueba en
+`tests/test_audit_0100.py`. Las 27 pruebas de ese archivo se ejecutaron sobre f197487 y **fallaron las 27**:
+14 por fallo de comprobación (`AssertionError`, `Failed`, `KeyError`) y 13 porque la función del arreglo aún no
+existía (`ImportError`, `AttributeError`, `TypeError`). La prueba de la segunda pista se añadió después.
+Después del arreglo pasan todas. No se reescribió ningún asiento histórico del registro ni se recalculó en
+silencio ninguna medición guardada. El trabajo sigue en la rama `claude/plan-marcas` (el informe proponía una
+rama nueva).
+
+| ID | Archivo · función | Prueba | Resultado | Riesgos pendientes |
+|---|---|---|---|---|
+| 01 | `services/guard.py` (nuevo) · `check_dest`; `contact_sheet.build`; `dialogs/save.save_dialog` (todas las salidas) | `test_01_*` (destino = original, enlace duro, simbólico, otro abierto) | ✓ | Un original de otro programa que no esté abierto ni en la lista no se conoce. |
+| 02 | `services/capture.capture` · `verify_source`; `hashing.sha256_stable` | `test_02_*` (foto y vídeo sustituidos con la misma fecha y tamaño) | ✓ | Leer el vídeo entero antes de marcar tarda en archivos muy grandes (barra de progreso). |
+| 03 | `annotate_dialog` · `protected_problem`, `protected_regions`; `export_bundle.verify_cover` (elipses) | `test_03_*` | ✓ | La pixelación no cuenta como cubierta (decisión prudente). |
+| 04 | `export_bundle.publish` (verificar antes de publicar, copia del destino previo, reversión) | `test_04_*` con fallo provocado | ✓ | Sin prueba de disco lleno real. |
+| 05 | `annotate_dialog` · `effective`, `_details` | `test_05_*` | ✓ | — |
+| 06 | `library/markers.py` · `verify`, campo `mismatch`; `mainwindow._markers_changed` (rojo) | `test_06_*`, `test_f5` | ✓ | — |
+| 07 | `dialogs/f7_dialogs.MultiCamDialog` · generación de carga, caché (cámara, generación, fotograma), descarte de resultados atrasados, exportar desactivado al cargar, identidad antes de componer | `test_07_*` | ✓ | — |
+| 08 | `annotate_dialog.ExportDialog` (perfil protegido sin sello y con nombre neutro) | `test_08_*` | ✓ | — |
+| 09 | `services/manifest.py` (esquema 2: `caso_raiz`, sin incluirse, versiones sustituidas, avisos) · `f6_mixin.verify_manifest` (localizar la carpeta) | `test_09_*`, `test_f6` | ✓ | Los manifiestos antiguos (esquema 1) se siguen leyendo como antes. |
+| 10 | `MultiCamDialog._sync_key` (huella y pista de A y B), formato antiguo solo si coinciden las huellas, aviso de fallos al guardar | `test_10_*` | ✓ | — |
+| 11 | `services/multicam.fit` (`SyncError`), `coverage_end`, `frame_at` con fin exclusivo; rótulos «t relativo · PTS» | `test_11_*` | ✓ | Sin la duración del flujo, el fin de cobertura se estima y se dice. |
+| 12 | `contact_sheet.Sample.stream_index`, `_thumb` (`vsel`), fuentes reales y omisiones en el registro (`f5_dialogs`) | `test_12_*` (vídeo de dos pistas rojo/azul) | ✓ | La cronología usa la pista principal (la misma del visor). |
+| 13 | `mainwindow.annotate` · `_release_marks_editor`, `_annot_token` (caso, documento, generación) | `test_13_*` | ✓ | Sin prueba nativa de doble pulsación ni con mpv real. |
+| 14 | `annotate_dialog.has_changes` (`_merged_dirty`) | `test_14_*` | ✓ | — |
+| 15 | `capture.Selection.key` (con el caso), `MarksEditor.draft_problem` (PTS, desempate, giro), borradores incompatibles apartados | `test_15_*` | ✓ | Los borradores antiguos (sin caso) se siguen ofreciendo una vez. |
+| 16 | `services/measurements.check_saved` · `f6_mixin._load_measure` (revisión, nunca recálculo silencioso) | `test_16_*` | ✓ | — |
+| 17 | `measurements.local_cadence`, aviso de intervalos atípicos | `test_17_*`, `test_f6` | ✓ | — |
+| 18 | `library/case_state.py` (nada se hereda; dañado o de otra versión se conserva) · `mainwindow` avisos | `test_18_*` | ✓ | — |
+| 19 | `library/panel.start_scan` (generación de lista, testigos), `media_list.scan` (cancelación dentro de la carpeta) | `test_19_*` | ✓ | — |
+| 20 | `MediaListModel.load` (valida antes de sustituir, selección reubicada) | `test_20_*`, `test_f2` | ✓ | — |
+| 21 | `MediaListModel.row_of` (caché), `FilesPanel.neighbor`/`_update_pos` sin construir la lista, lotes intercalados | `test_21_*` | ✓ | Sin la comparativa en un equipo modesto pedida en el informe. |
+| 22 | `contact_sheet.build` por páginas (PDF añadido página a página); `f5_dialogs` sin leer archivos en la interfaz | `test_22_*` | ✓ | Ídem. |
+| 23 | `MarksEditor.reset_image` (también el giro de entrada, en una orden) | `test_23_*` | ✓ | — |
+
+Pruebas automatizadas: 200 pytest correctas (Linux, PySide6 6.12.1, FFmpeg 6.1.1); auditoría de interfaz
+simulada (`scripts/audit_gui.py`, xvfb) con la multicámara corregida (parejas coherentes y una imposible que se
+rechaza).
+
+**No ejecutado (pruebas nativas):** ninguna prueba manual en macOS ni en Windows con mpv real, lectores de
+pantalla, escalados 125/150 % ni monitores 1280×720/1366×768; ni la comparativa de rendimiento en un equipo
+modesto con caché fría y caliente; ni la revisión de derivados ya entregados con versiones anteriores.

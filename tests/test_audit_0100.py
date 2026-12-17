@@ -686,3 +686,17 @@ def test_23_reset_image_restores_input_rotation_in_one_step(editor):
     assert ed.rot == ed.sel.rotation % 360 and ed.doc.image == {} and ed.undo.count() == n + 1
     ed.undo.undo()
     assert ed.rot == 90 and ed.doc.image == {"brillo": 10}  # una sola orden deshace ambas cosas
+
+
+def test_12_second_stream_is_shown_in_contact_sheet(tmp_path):
+    import subprocess
+    from visorpericial import tools
+    from visorpericial.services.contact_sheet import Sample, _thumb
+    dual = tmp_path / "dual.mkv"
+    subprocess.run([tools.ffmpeg(), "-n", "-loglevel", "error", "-f", "lavfi", "-i", "color=red:s=64x64:d=1",
+                    "-f", "lavfi", "-i", "color=blue:s=64x64:d=1", "-map", "0:v", "-map", "1:v", "-c:v", "ffv1",
+                    str(dual)], check=True)
+    r, g, b = _thumb(Sample(str(dual), 0.5, "", 1), 64).getpixel((32, 20))
+    assert b > 200 and r < 60  # la segunda pista (azul), no la primera
+    r, g, b = _thumb(Sample(str(dual), 0.5, "", 0), 64).getpixel((32, 20))
+    assert r > 200 and b < 60
