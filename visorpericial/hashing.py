@@ -8,8 +8,19 @@ from typing import Callable
 CHUNK = 4 * 1024 * 1024
 
 
+def file_sig(path: str) -> str | None:
+    """Firma rápida del contenido en disco (tamaño y fecha de modificación). Si cambia, el archivo se ha
+    sustituido o modificado y nada de lo calculado antes (huella, índice, análisis) le corresponde ya."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return f"{st.st_size}:{st.st_mtime_ns}"
+
+
 def file_hashes(path: str, progress: Callable[[float], None] | None = None,
                 cancelled: Callable[[], bool] | None = None) -> dict[str, str] | None:
+    sig = file_sig(path)
     size = os.path.getsize(path) or 1
     sha = hashlib.sha256()
     md5 = hashlib.md5()
@@ -26,7 +37,9 @@ def file_hashes(path: str, progress: Callable[[float], None] | None = None,
             done += len(buf)
             if progress:
                 progress(done / size)
-    return {"sha256": sha.hexdigest(), "md5": md5.hexdigest()}
+    after = file_sig(path)
+    # si el archivo cambió mientras se leía, la huella no corresponde a ninguna versión concreta
+    return {"sha256": sha.hexdigest(), "md5": md5.hexdigest(), "sig": sig if sig == after else None}
 
 
 def sha256(path: str) -> str:

@@ -7,7 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
                                QHBoxLayout, QLabel, QListWidget, QMessageBox, QPushButton, QRadioButton,
-                               QVBoxLayout, QWidget)
+                               QLayout, QVBoxLayout, QWidget)
 
 from .. import media, operations as ops
 from .save import ask_dir, ask_file
@@ -317,10 +317,15 @@ class BatchRemuxDialog(_Base):
 class StampOptions(QWidget):
     """Qué datos se imprimen en los fotogramas exportados y dónde. Se recuerda la última elección."""
 
-    def __init__(self, parent=None, settings=None, has_date: bool = True):
+    def __init__(self, parent=None, settings=None, has_date: bool = True, case_root=None):
         super().__init__(parent)
         from PySide6.QtWidgets import QGridLayout, QGroupBox, QLineEdit
+        import hashlib
         self.settings = settings
+        # el texto propio (nº de atestado, perito…) es de cada CASO: se guarda aparte para cada carpeta de caso
+        # y nunca pasa a las imágenes de otro caso
+        self.text_key = ("stamp/text_" + hashlib.sha1(str(case_root).encode("utf-8")).hexdigest()[:16]
+                         if case_root else None)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         form = QFormLayout()
@@ -375,7 +380,7 @@ class StampOptions(QWidget):
         i = self.pos.findData(pos) if pos else -1
         if i >= 0:
             self.pos.setCurrentIndex(i)
-        self.text.setText(s.value("stamp/text", "") or "")
+        self.text.setText((s.value(self.text_key, "") or "") if self.text_key else "")
         saved = s.value("stamp/fields")
         if saved is not None:
             keys = set(saved if isinstance(saved, list) else str(saved).split(","))
@@ -386,7 +391,9 @@ class StampOptions(QWidget):
     def save(self):
         if self.settings is not None:
             self.settings.setValue("stamp/pos", self.position())
-            self.settings.setValue("stamp/text", self.text.text())
+            if self.text_key:
+                self.settings.setValue(self.text_key, self.text.text())
+            self.settings.remove("stamp/text")  # el antiguo texto común a todos los casos
             self.settings.setValue("stamp/fields", ",".join(self.fields()))
 
     def fields(self) -> list[str]:
@@ -404,6 +411,8 @@ class ExportFrameDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Exportar fotograma {frame}")
         lay = QVBoxLayout(self)
+        # el diálogo nunca se encoge por debajo de lo que ocupa su contenido (las casillas no se aplastan)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)
         form = QFormLayout()
         self.fmt = QComboBox()
         self.fmt.addItems(list(ops.IMAGE_FORMATS))
@@ -412,7 +421,8 @@ class ExportFrameDialog(QDialog):
         self.annotate = QCheckBox("Crear también una copia con los datos del fotograma impresos")
         self.annotate.setChecked(True)
         lay.addWidget(self.annotate)
-        self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date)
+        self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date,
+                                      case_root=getattr(getattr(parent, "case", None), "root", None))
         self.annotate.toggled.connect(self.stamp_opts.setEnabled)
         lay.addWidget(self.stamp_opts)
         self.enhanced = QCheckBox("Crear también una copia «mejorada» con los ajustes de imagen actuales\n"
@@ -447,6 +457,8 @@ class FramesExportDialog(QDialog):
         from PySide6.QtWidgets import QButtonGroup, QRadioButton
         self.setWindowTitle("Exportar fotogramas como imágenes")
         lay = QVBoxLayout(self)
+        # el diálogo nunca se encoge por debajo de lo que ocupa su contenido (las casillas no se aplastan)
+        lay.setSizeConstraint(QLayout.SetMinimumSize)
         self.r_all = QRadioButton(f"Vídeo entero ({total} fotogramas)")
         self.r_rng = QRadioButton(f"Tramo marcado: fotogramas {rng[0]}–{rng[1]} ({rng[1] - rng[0] + 1})" if rng
                                   else "Tramo marcado (marque antes la entrada I y la salida O)")
@@ -466,7 +478,8 @@ class FramesExportDialog(QDialog):
         for k, label in self.OUTPUTS:
             self.output.addItem(label, k)
         form.addRow("Imágenes:", self.output)
-        self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date)
+        self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date,
+                                      case_root=getattr(getattr(parent, "case", None), "root", None))
         self.output.currentIndexChanged.connect(lambda _i: self.stamp_opts.setEnabled(self.mode() != "limpias"))
         self.stamp_opts.setEnabled(False)
         lay.addWidget(self.stamp_opts)

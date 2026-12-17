@@ -118,26 +118,42 @@ def start_time(info: dict) -> float:
     return fnum(info.get("format", {}).get("start_time"), 0.0) or 0.0
 
 
+def _date_tags(info: dict) -> list[tuple[str, str]]:
+    """(campo, valor) de fecha en los metadatos: primero los del archivo y luego los de la pista de vídeo
+    principal (no se mezclan etiquetas de otras pistas)."""
+    out = []
+    vs = main_video_stream(info) or {}
+    for where, src in (("archivo", info.get("format", {})), ("pista de vídeo", vs)):
+        tags = {k.lower(): v for k, v in (src.get("tags") or {}).items()}
+        for k in ("com.apple.quicktime.creationdate", "creation_time"):
+            if tags.get(k):
+                out.append((f"{k} ({where})", str(tags[k])))
+    return out
+
+
+def recording_field(info: dict) -> str | None:
+    t = _date_tags(info)
+    return t[0][0] if t else None
+
+
 def recording_start(info: dict):
-    """Fecha y hora de grabación que declaran los metadatos (com.apple.quicktime.creationdate o
-    creation_time), como datetime con zona horaria; None si no hay. Es un dato de la cámara: puede estar
-    mal ajustado y algunos equipos guardan la hora del final de la grabación."""
-    from datetime import datetime, timezone
-    tags = {}
-    for src in [info.get("format", {})] + list(info.get("streams", [])):
-        for k, v in (src.get("tags") or {}).items():
-            tags.setdefault(k.lower(), v)
-    raw = tags.get("com.apple.quicktime.creationdate") or tags.get("creation_time")
-    if not raw:
+    """Fecha y hora que declaran los metadatos (com.apple.quicktime.creationdate o creation_time), como
+    datetime. Si el valor no indica zona horaria se devuelve SIN zona (no se supone UTC): quien la muestra
+    debe decir «zona horaria desconocida». Es un dato de la cámara o del programa que exportó el archivo:
+    muchos DVR guardan la hora de exportación y no la de grabación."""
+    from datetime import datetime
+    tags = _date_tags(info)
+    if not tags:
         return None
-    txt = str(raw).strip().replace("Z", "+00:00")
+    txt = tags[0][1].strip()
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
     if re.match(r".*[+-]\d{4}$", txt):  # +0100 -> +01:00
         txt = txt[:-2] + ":" + txt[-2:]
     try:
-        d = datetime.fromisoformat(txt)
+        return datetime.fromisoformat(txt)
     except ValueError:
         return None
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
 # --------------------------------------------------------------------------- índice rápido
@@ -169,16 +185,37 @@ class FrameIndex:
         return 0.04
 
     def seek_gap(self, i: int) -> float:
-        """El intervalo más corto que separa el fotograma i de sus vecinos (anterior y siguiente).
-        Para extraerlo se busca un poco antes de su tiempo, sin llegar nunca al fotograma anterior:
-        tras un salto de tiempo el intervalo hacia delante es enorme y no sirve de margen."""
+        """El intervalo más corto que separa el tiempo del fotograma i de los tiempos DISTINTOS vecinos
+        (anterior y siguiente). Para extraerlo se busca un poco antes de su tiempo, sin llegar nunca al
+        fotograma anterior: tras un salto de tiempo el intervalo hacia delante es enorme y no sirve de
+        margen. Los fotogramas con el mismo tiempo que i no cuentan (eso lo resuelve tie_skip)."""
         t, gaps = self.times, []
-        if 0 < i < len(t):
-            gaps.append(t[i] - t[i - 1])
-        if 0 <= i < len(t) - 1:
-            gaps.append(t[i + 1] - t[i])
+        if 0 <= i < len(t):
+            j = i - 1
+            while j >= 0 and t[j] >= t[i]:
+                j -= 1
+            if j >= 0:
+                gaps.append(t[i] - t[j])
+            k = i + 1
+            while k < len(t) and t[k] <= t[i]:
+                k += 1
+            if k < len(t):
+                gaps.append(t[k] - t[i])
         gaps = [g for g in gaps if g > 0]
         return min(gaps) if gaps else 0.04
+
+    def tie_skip(self, i: int) -> int:
+        """Cuántos fotogramas ANTERIORES a i tienen exactamente su mismo tiempo. Un salto en el tiempo no
+        distingue imágenes con el mismo PTS: se busca la primera de ellas y se descartan estas."""
+        t, n = self.times, 0
+        while 0 <= i - n - 1 < len(t) and abs(t[i - n - 1] - t[i]) < 1e-9:
+            n += 1
+        return n
+
+    def ties(self) -> int:
+        """Número de fotogramas que repiten el tiempo del anterior (PTS iguales)."""
+        t = self.times
+        return sum(1 for k in range(1, len(t)) if abs(t[k] - t[k - 1]) < 1e-9)
 
     def deltas(self) -> list[float]:
         t = self.times
@@ -255,6 +292,11 @@ class FrameAnalysis:
     cancelled: bool = False
     partial: str = ""  # si FFmpeg se detuvo con error tras leer parte del vídeo: el motivo
     mode: str = "pericial"  # «rapido»: decodificado por la tarjeta gráfica; «pericial»: por el procesador
+    decode_errors: list = field(default_factory=list)  # avisos de FFmpeg al leer (archivo truncado, dañado…)
+    backwards: int = 0  # fotogramas cuyo tiempo retrocede respecto al anterior (antes de ordenar)
+    raw_stream: bool = False  # flujo sin contenedor: los tiempos los reconstruye FFmpeg, no son de la cámara
+    expected_frames: int | None = None  # nº de fotogramas que declara la cabecera (si lo declara)
+    video_duration: float | None = None  # duración de la pista de vídeo según la cabecera (si se conoce)
 
     # ---- métricas derivadas
     @property
@@ -284,7 +326,10 @@ class FrameAnalysis:
         unique = n - near
         types = {t: self.types.count(t) for t in sorted(set(self.types))}
         gops = [b - a for a, b in zip(self.keyframes, self.keyframes[1:])]
+        ties = sum(1 for x in self.deltas if abs(x) < 1e-9)
         res.update(
+            ties=ties,
+            backwards=self.backwards,
             span=span,
             median_interval=med,
             min_interval=min(d),
@@ -293,7 +338,8 @@ class FrameAnalysis:
             real_fps=real_fps,
             irregular_intervals=irregular,
             irregular_pct=100.0 * irregular / len(d),
-            cfr=(irregular / len(d)) <= 0.01,
+            cfr=(irregular / len(d)) <= 0.01 and not ties and not self.backwards,
+            cfr_intervals=(irregular / len(d)) <= 0.01,
             min_fps=1.0 / max(d),
             max_fps=1.0 / min(d),
             gaps=len(gaps),
@@ -315,10 +361,39 @@ class FrameAnalysis:
         return self._verdict()
 
     def _verdict(self) -> tuple[str, str]:
-        s = self.stats()
         if self.partial:
             return "alerta", (f"ANÁLISIS INCOMPLETO: FFmpeg se detuvo tras {self.count} fotogramas "
                               f"({self.partial}). La numeración exacta no está garantizada más allá de ese punto.")
+        pre, pre_level = [], None
+        if self.decode_errors:
+            pre_level = "alerta"
+            pre.append(f"ARCHIVO CON ERRORES DE LECTURA ({'; '.join(self.decode_errors[:3])}): se han podido leer "
+                       f"{self.count} fotogramas" + (f" de los {self.expected_frames} que declara la cabecera"
+                                                     if self.expected_frames else "")
+                       + ". Los leídos son válidos, pero puede faltar parte del vídeo")
+        elif self.expected_frames and self.count < self.expected_frames:
+            pre_level = "alerta"
+            pre.append(f"FALTAN FOTOGRAMAS: la cabecera declara {self.expected_frames} y solo se han podido leer "
+                       f"{self.count}")
+        if self.times and self.video_duration and not self.raw_stream:
+            d = [x for x in self.deltas if x > 0]
+            end = self.times[-1] + (statistics.median(d) if d else 0.0)
+            if end < self.video_duration * 0.9 - 0.1:
+                pre_level = "alerta"
+                pre.append(f"la cabecera indica {human_time(self.video_duration)} de vídeo pero solo hay imagen "
+                           f"hasta {human_time(end)}")
+        if self.raw_stream:
+            pre_level = pre_level or "aviso"
+            pre.append("Flujo de vídeo sin contenedor: los tiempos los reconstruye FFmpeg (no los grabó la cámara) "
+                       "y no sirven por sí solos para medir velocidades")
+        lvl, txt = self._verdict_cadence()
+        if not pre:
+            return lvl, txt
+        order = {"ok": 0, "aviso": 1, "alerta": 2}
+        return max(lvl, pre_level, key=order.get), "; ".join(pre + [txt])
+
+    def _verdict_cadence(self) -> tuple[str, str]:
+        s = self.stats()
         if s.get("cfr") is None:
             return "aviso", "No hay fotogramas suficientes para analizar la cadencia"
         nominal = s.get("nominal_fps")
@@ -327,6 +402,10 @@ class FrameAnalysis:
         level = "ok"
         if s["cfr"]:
             parts.append(f"Frecuencia constante: {real:.3f} fps")
+        elif s.get("cfr_intervals"):
+            level = "aviso"
+            parts.append(f"Intervalo habitual de {1000 / real:.2f} ms ({real:.3f} fps), pero con tiempos repetidos "
+                         "o que retroceden")
         else:
             level = "aviso"
             parts.append(f"Frecuencia VARIABLE: {s['min_fps']:.2f}–{s['max_fps']:.2f} fps "
@@ -351,10 +430,42 @@ class FrameAnalysis:
         if s["gaps"]:
             level = "alerta" if s["gaps"] > 2 else ("aviso" if level == "ok" else level)
             parts.append(f"{s['gaps']} saltos de tiempo (posibles fotogramas perdidos)")
+        if s.get("ties") or s.get("backwards"):
+            level = "alerta"
+            if s.get("ties"):
+                parts.append(f"{s['ties']} fotograma(s) con el MISMO tiempo (PTS) que el anterior: entre ellos el "
+                             "intervalo es 0 y no se puede medir velocidad")
+            if s.get("backwards"):
+                parts.append(f"{s['backwards']} fotograma(s) cuyo tiempo RETROCEDE respecto al anterior")
         return level, "; ".join(parts)
 
     def to_index(self) -> FrameIndex:
         return FrameIndex(times=list(self.times), keyframes=list(self.keyframes), types=list(self.types), exact=True)
+
+
+DECODE_ERR_RE = re.compile(r"(?i)ended prematurely|truncat|corrupt|invalid data|error while decoding|"
+                           r"concealing|decode_slice|missing reference|"
+                           r"packet too small|partial file|moov atom not found")
+RAW_FORMATS = {"h264", "hevc", "mpegvideo", "m4v", "cavsvideo", "vc1", "avs2", "avs3", "vvc", "mjpeg",
+               "rawvideo", "obu", "dirac"}
+
+
+def _video_duration(info: dict, vs: dict) -> float | None:
+    """Duración de la pista de vídeo: la suya si la declara; si no, la del archivo solo cuando no hay otras
+    pistas (el audio puede durar más que la imagen y daría una falsa alarma)."""
+    d = fnum(vs.get("duration"))
+    if d:
+        return d
+    others = [x for x in info.get("streams", []) if x is not vs and x.get("codec_type") in ("audio", "video")]
+    return None if others else fnum(info.get("format", {}).get("duration"))
+
+
+def is_raw_stream(info: dict) -> bool:
+    """¿Flujo de vídeo sin contenedor (p. ej. .h264 / .264 / .h265 de un DVR)? En ellos no hay tiempos
+    grabados ni búsqueda por tiempo fiable: los tiempos los reconstruye FFmpeg y para extraer un
+    fotograma hay que decodificar desde el principio y contar."""
+    names = set(str((info or {}).get("format", {}).get("format_name", "")).split(","))
+    return bool(names & RAW_FORMATS)
 
 
 def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
@@ -386,18 +497,30 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
     proc = tools.popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     all_frames: list[tuple[int, float, bool, str, str]] = []
     uniq_pts: set[int] = set()
+    errors: list[str] = []
+    backwards, last_pts = 0, None
     was_cancelled = False
     assert proc.stderr is not None
     for raw in proc.stderr:
         line = raw.decode("utf-8", "replace")
         m = SHOWINFO_RE.search(line)
         if not m:
+            # el nombre del archivo y sus metadatos (líneas «Input #…» y sangradas) no cuentan: una carpeta
+            # llamada «corrupto» o un título con «truncated» no son errores de lectura
+            body = line.replace(path, "«archivo»")
+            if not body.startswith((" ", "\t", "Input #", "Output #", "Stream mapping")) and DECODE_ERR_RE.search(body):
+                msg = re.sub(r"^\[[^\]]*\]\s*", "", body.strip())[:160]
+                if msg and msg not in errors and len(errors) < 20:
+                    errors.append(msg)
             continue
         which, _n, pts, pts_time, iskey, ftype, checksum = m.groups()
         t_frame = fnum(pts_time)
         if t_frame is None:  # «N/A» en flujos dañados: el fotograma no tiene tiempo, no se puede situar
             continue
         if which == "all":
+            if last_pts is not None and int(pts) < last_pts:
+                backwards += 1
+            last_pts = int(pts)
             all_frames.append((int(pts), t_frame, iskey == "1", ftype, checksum))
             if progress and duration and len(all_frames) % 25 == 0:
                 progress(min(1.0, t_frame / duration))
@@ -430,7 +553,9 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
     return FrameAnalysis(times=times, types=types, keyframes=keys, checksums=sums, exact_dup=exact,
                          near_dup=near, nominal_fps=parse_rate(vs.get("r_frame_rate")),
                          avg_fps=parse_rate(vs.get("avg_frame_rate")), duration=duration,
-                         cancelled=was_cancelled, partial=partial)
+                         cancelled=was_cancelled, partial=partial, decode_errors=errors, backwards=backwards,
+                         raw_stream=is_raw_stream(info), video_duration=_video_duration(info, vs),
+                         expected_frames=int(vs["nb_frames"]) if str(vs.get("nb_frames", "")).isdigit() else None)
 
 
 # --------------------------------------------------------------------------- resumen legible

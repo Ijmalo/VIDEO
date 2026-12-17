@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.9.1 (prototipo)
+VISOR PERICIAL 0.9.2 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,30 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.9.2 (correcciones de la auditoría de la 0.9.1)
+---------------------------------------------------------------
+- PISTA CORRECTA: en archivos con varias pistas de vídeo, todas las exportaciones y el análisis usan la
+  misma pista que se ve en pantalla (antes algunas tomaban siempre la primera).
+- FOTOGRAMAS CON EL MISMO TIEMPO: si dos fotogramas tienen el mismo PTS, cada uno se exporta por su
+  número (antes se podía exportar el primero dos veces). El análisis lo avisa.
+- ARCHIVOS CORTADOS O DAÑADOS: el análisis avisa si FFmpeg encuentra errores de lectura, si faltan
+  fotogramas o si la duración declarada no coincide con la imagen. Ya no da «correcto» a un archivo
+  truncado. Los flujos sin contenedor (.264/.265 de DVR) se extraen contando fotogramas desde el principio.
+- ARCHIVO SUSTITUIDO: si el vídeo cambia en el disco tras abrirlo, no se exporta nada y se pide volver
+  a abrirlo; la huella ya calculada no se reutiliza.
+- EXPORTAR FOTOGRAMAS: todo se escribe en una carpeta provisional que solo toma su nombre final si
+  termina bien; al cancelar o fallar se borra entera. El CSV incluye la ruta y la huella de la copia con
+  datos. El registro guarda pista, PTS, campos impresos, posición y texto propio.
+- DATOS IMPRESOS: los valores largos (huella, fecha) se parten en varias líneas en vez de cortarse con
+  «…»; si el recuadro no cabe en la imagen se usa la banda exterior. El diálogo ya no se puede encoger
+  hasta aplastar las casillas. El texto propio se recuerda para cada caso, no para todos.
+- FECHA SIN ZONA HORARIA: ya no se supone UTC; se imprime «zona horaria desconocida».
+- REGISTRO DE CUSTODIA: cada anotación dice el motor que se usó de verdad (procesador o tarjeta
+  gráfica), las anotaciones de huella y análisis van al caso en que se abrió el archivo, una línea
+  dañada (también en la cola de pendientes) se conserva y se avisa, y la carpeta vigilada detecta una
+  nueva versión de un archivo con el mismo nombre.
+- El ajuste automático de todo el vídeo se descarta si mientras tanto se cambió de archivo.
 
 Novedades de la 0.9.1
 ---------------------

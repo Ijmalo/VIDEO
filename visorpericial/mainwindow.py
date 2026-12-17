@@ -1,6 +1,7 @@
 """Ventana principal."""
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import tempfile
@@ -24,7 +25,7 @@ from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog
                                   run_with_progress)
 from .dialogs.tools_dialogs import BatchEncodeDialog, BatchRemuxDialog, ExportFrameDialog, JoinDialog, RotateDialog
 from .glossary import GLOSSARY, explain, frame_type_tip, frame_types_html
-from .hashing import file_hashes
+from .hashing import file_hashes, file_sig
 from .media import human_size, human_time
 from .operations import CURVES, levels_filter
 from .paths import IS_MAC, config_dir, default_cases_dir
@@ -1291,9 +1292,12 @@ class MainWindow(QMainWindow):
                 except Exception:
                     pass
         if self.case.recovered:
-            QTimer.singleShot(0, lambda n=self.case.recovered: toast(
+            QTimer.singleShot(0, lambda n=self.case.recovered, bad=self.case.recovered_damaged: toast(
                 self, "Registro recuperado", f"Se han guardado {n} anotación(es) que quedaron pendientes en una "
-                                             "sesión anterior."))
+                                             "sesión anterior." + (f" {bad} de ellas estaban dañadas: se han guardado "
+                                                                    "tal cual, marcadas como «LÍNEA DAÑADA "
+                                                                    "RECUPERADA», para revisarlas." if bad else ""),
+                level="warn" if bad else "ok"))
         if self.case.error:
             QTimer.singleShot(0, lambda: self._case_error(self.case.error))
         self.settings.setValue("case_dir", d)
@@ -1397,7 +1401,7 @@ class MainWindow(QMainWindow):
         self._load(p)
 
     _STATE_KEYS = ("path", "view_path", "is_image", "info", "index", "analysis", "analysis_error", "hashes", "exif",
-                   "exif_basic", "opened_at", "gps", "view_full")
+                   "exif_basic", "opened_at", "gps", "view_full", "file_sig")
 
     def _tab_of_button(self, b) -> int:
         for i in range(self.doc_tabs.count()):
@@ -1504,6 +1508,7 @@ class MainWindow(QMainWindow):
         self.state.path = str(Path(path).resolve())
         self.state.is_image = media.is_image(path)
         self.state.opened_at = datetime.now().astimezone().isoformat(timespec="seconds")
+        self.state.file_sig = file_sig(self.state.path)
         self._add_recent(self.state.path)
         self.in_f = self.out_f = None
         self.segments = []
@@ -1578,7 +1583,7 @@ class MainWindow(QMainWindow):
         self.hash_bar.setValue(0)
         self.hash_bar.show()
         self._jobs.append(jobs.start(file_hashes, self.state.path,
-                                     on_done=lambda h, p=self.state.path: self._hash_done(h, p),
+                                     on_done=lambda h, p=self.state.path, c=self.case: self._hash_done(h, p, c),
                                      on_progress=lambda v: self.hash_bar.setValue(int(v * 100)),
                                      on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
         self._jobs.append(jobs.start(self._probe_job, self.state.path, on_done=self._probe_done,
@@ -1613,13 +1618,28 @@ class MainWindow(QMainWindow):
         """Huella SHA-256 ya calculada de un archivo abierto (en esta pestaña o en otra)."""
         if not path:
             return None
+        # Solo si el archivo en disco sigue siendo el mismo que se midió: si se sustituyó por otro con
+        # la misma ruta, la huella guardada ya no le corresponde y hay que calcularla de nuevo.
+        now = file_sig(path)
         if self.state.path == path and self.state.sha256:
-            return self.state.sha256
+            return self.state.sha256 if self.state.hashes.get("sig") == now else None
         for d in self.docs:
             h = ((d.get("state") or {}).get("hashes") or {})
             if d.get("path") == path and h.get("sha256"):
-                return h["sha256"]
+                return h["sha256"] if h.get("sig") == now else None
         return None
+
+    def _source_ok(self, what: str) -> bool:
+        """El archivo abierto sigue siendo el mismo que se analizó. Si se ha modificado o sustituido en el
+        disco, el índice de fotogramas, la huella y la vista ya no le corresponden: no se exporta nada."""
+        path = self.state.path
+        if path and self.state.file_sig and file_sig(path) != self.state.file_sig:
+            QMessageBox.warning(self, what, "El archivo ha cambiado en el disco desde que se abrió (otro tamaño o "
+                                            "fecha de modificación). La huella, el índice de fotogramas y la vista "
+                                            "ya no le corresponden.\n\nCierre esta pestaña y vuelva a abrir el "
+                                            "archivo para trabajar con la versión actual. No se ha exportado nada.")
+            return False
+        return True
 
     def _restore_doc(self, saved: dict, ui: dict):
         """Vuelve a una pestaña: recupera huella, análisis, tramos y vista sin recalcular nada
@@ -1637,7 +1657,7 @@ class MainWindow(QMainWindow):
             self.hash_bar.setValue(0)
             self.hash_bar.show()
             self._jobs.append(jobs.start(file_hashes, st.path,
-                                         on_done=lambda h, p=st.path: self._hash_done(h, p),
+                                         on_done=lambda h, p=st.path, c=self.case: self._hash_done(h, p, c),
                                          on_progress=lambda v: self.hash_bar.setValue(int(v * 100)),
                                          on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
         if st.info is None and not st.exif:
@@ -1732,7 +1752,7 @@ class MainWindow(QMainWindow):
         self.verdict_lbl.setText("Analizando la cadencia de fotogramas…")
         self.state.analysis_running = True
         self._jobs.append(jobs.start(media.analyze_frames, path, self.state.info,
-                                     on_done=lambda a, p=path: self._analysis_done(a, p),
+                                     on_done=lambda a, p=path, c=self.case: self._analysis_done(a, p, c),
                                      on_fail=lambda m, p=path: self._analysis_failed(m, p),
                                      on_progress=self._analysis_progress))
 
@@ -1781,7 +1801,7 @@ class MainWindow(QMainWindow):
         self.ana_bar.setValue(int(v * 100))
         self.state.analysisProgress.emit(v)
 
-    def _analysis_done(self, a, path: str | None = None):
+    def _analysis_done(self, a, path: str | None = None, case=None):
         if path is not None and path != self.state.path:
             return  # era de otra pestaña: se repetirá al volver a ella
         self.ana_bar.hide()
@@ -1796,7 +1816,8 @@ class MainWindow(QMainWindow):
             self._update_measure()
         self.state.changed.emit()
         st = a.stats()
-        self.case.log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
+        # el registro va al caso que estaba activo al lanzar el análisis (no al que haya ahora)
+        (case or self.case).log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
                       detalles={k: st.get(k) for k in ("frames", "nominal_fps", "real_fps", "fps_from_median", "cfr",
                                                        "exact_duplicates", "near_duplicates", "gaps")},
                       modo="pericial")  # el análisis lo hace siempre el procesador
@@ -1813,7 +1834,7 @@ class MainWindow(QMainWindow):
         self.verdict_lbl.setText("No se pudo analizar: " + msg)
         self.state.changed.emit()
 
-    def _hash_done(self, h, path: str | None = None):
+    def _hash_done(self, h, path: str | None = None, case=None):
         if path is not None and path != self.state.path:
             return  # la huella era de otra pestaña: nunca se mezcla con el archivo que se ve
         self.hash_bar.hide()
@@ -1821,7 +1842,7 @@ class MainWindow(QMainWindow):
             return
         self.state.hashes = h
         self.hash_lbl.setText(h["sha256"])
-        self.case.log("Archivo abierto (solo lectura)", entrada=self.state.path, entrada_sha256=h["sha256"],
+        (case or self.case).log("Archivo abierto (solo lectura)", entrada=self.state.path, entrada_sha256=h["sha256"],
                       detalles={"md5": h["md5"], "tamaño_bytes": Path(self.state.path).stat().st_size})
         self.state.changed.emit()
 
@@ -2474,7 +2495,8 @@ class MainWindow(QMainWindow):
                 if cancelled and cancelled():
                     raise RuntimeError("Operación cancelada")
                 t = dur * (k + 0.5) / n
-                r = tools.run([tools.ffmpeg(), "-v", "error", "-ss", f"{t:.3f}", "-i", src, "-frames:v", "1",
+                r = tools.run([tools.ffmpeg(), "-v", "error", "-ss", f"{t:.3f}", "-i", src, "-map", ops.vsel(src),
+                               "-frames:v", "1",
                                "-vf", "scale=240:-2,format=gray", "-f", "rawvideo", "-"], timeout=60)
                 data += r.stdout or b""
                 if progress:
@@ -2483,8 +2505,15 @@ class MainWindow(QMainWindow):
                 raise RuntimeError("No se pudo leer ningún fotograma del vídeo")
             return gpu_adjust.auto_levels(gpu_adjust.luma_histogram(bytes(data)))
 
-        run_with_progress(self, "Ajuste automático (todo el vídeo)", job,
-                          on_done=lambda vals: apply(vals, "Según todo el vídeo"))
+        def done(vals):
+            # si mientras tanto se cambió de pestaña o de archivo, el ajuste no es de lo que se ve: se descarta
+            if self.state.path != src:
+                toast(self, "Ajuste automático", "Se descartó el ajuste de todo el vídeo porque ahora se está "
+                                                 "viendo otro archivo. Vuelva a pedirlo en su pestaña.", level="warn")
+                return
+            apply(vals, "Según todo el vídeo")
+
+        run_with_progress(self, "Ajuste automático (todo el vídeo)", job, on_done=done)
 
     def reset_adjust(self):
         cur = self._get_adjust()
@@ -2609,7 +2638,8 @@ class MainWindow(QMainWindow):
         src, sha = self.state.path, self.state.sha256
         snap = self.state.source()
         stem = Path(src).stem
-        out_dir = ask_dir(self, self.case.sub("anotaciones"), "¿Dónde guardar la imagen anotada?")
+        case = self.case  # el registro va al caso en que se empezó
+        out_dir = ask_dir(self, case.sub("anotaciones"), "¿Dónde guardar la imagen anotada?")
         if out_dir is None:
             return
 
@@ -2627,7 +2657,7 @@ class MainWindow(QMainWindow):
                 return
             details = dict(details, anotaciones=dlg.annotation_count(), medidas_px=dlg.measurements())
             res = ops.Result(extra_outputs + [str(out)], command)
-            finish(self, self.case, snap, "Fotograma anotado" if "fotograma" in details else "Foto anotada",
+            finish(self, case, snap, "Fotograma anotado" if "fotograma" in details else "Foto anotada",
                    res, details)
 
         if self.state.is_image:
@@ -2644,32 +2674,50 @@ class MainWindow(QMainWindow):
             return
         if not self._need_video():
             return
+        self._pause_for_step()
         idx = self.state.index
         i = self.current_frame()
-        t = idx.times[i]
+        # misma comprobación que al exportar: sin posición conocida no se prepara nada (antes, con i = -1,
+        # se tomaba el ÚLTIMO fotograma y se creaba «f-00001»)
+        if not (0 <= i < len(idx)):
+            QMessageBox.information(self, "Anotar", "Aún no se conoce la posición exacta del vídeo. Espere un "
+                                                    "momento y vuelva a intentarlo.")
+            return
+        if not self._source_ok("Anotar"):
+            return
+        t, gap, skip = idx.times[i], idx.seek_gap(i), idx.tie_skip(i)
         base = ops.unique_path(out_dir / f"{stem}_f{i:06d}_original.png")
         vs = media.main_video_stream(self.state.info or {}) or {}
+        linear, sig = media.is_raw_stream(self.state.info or {}), self.state.file_sig
 
         def done(res):
             open_editor(str(base), f"fotograma {i} · {human_time(t)}", {"fotograma": i, "tiempo": t, "origen_sha256": sha},
                         res.outputs, res.command)
 
-        run_with_progress(self, f"Preparando fotograma {i}",
-                          lambda progress=None, cancelled=None: ops.export_frame(src, base, t, idx.seek_gap(i),
-                                                                                 vs.get("index")),
-                          on_done=done)
+        def job(progress=None, cancelled=None):
+            ops.check_source(src, sig)
+            return ops.export_frame(src, base, t, gap, vs.get("index"), skip=skip, ordinal=i, linear=linear)
 
-    def _stamp_context(self, sha: str | None) -> dict:
-        """Datos del vídeo que hacen falta para imprimir los datos de cada fotograma (se copian aquí, en
-        la interfaz, porque la impresión se hace en segundo plano)."""
-        idx, info, an = self.state.index, self.state.info or {}, self.state.analysis
+        run_with_progress(self, f"Preparando fotograma {i}", ops.in_mode(job, "pericial"), on_done=done)
+
+    def _stamp_context(self, sha: str | None, idx=None) -> dict:
+        """Instantánea ÚNICA de todo lo que identifica la extracción (archivo, firma, pista, índice, tipos,
+        repetidos, tiempos): se toma ANTES de mostrar el diálogo y de ella salen los píxeles, el nombre, la
+        ficha, los datos impresos, el CSV y el registro. Si el análisis termina mientras tanto, esta copia
+        no cambia (y la exportación se detiene para que se vuelva a elegir con el índice nuevo)."""
+        idx = idx if idx is not None else self.state.index
+        info, an = self.state.info or {}, self.state.analysis
         vs = media.main_video_stream(info) or {}
+        same = bool(an) and len(an.times) == len(idx)  # el análisis corresponde a este índice
         return {"src": self.state.path, "sha": sha, "n": len(idx), "st": media.start_time(info),
-                "times": list(idx.times), "types": list(idx.types or (an.types if an else [])),
-                "keys": set(idx.keyframes), "near": list(an.near_dup) if an else None,
-                "exact": list(an.exact_dup) if an else None, "rec": media.recording_start(info),
+                "idx": idx, "times": list(idx.times), "exact_idx": bool(getattr(idx, "exact", False)),
+                "types": list(idx.types or (an.types if same else [])),
+                "keys": set(idx.keyframes), "near": list(an.near_dup) if same else None,
+                "exact": list(an.exact_dup) if same else None, "rec": media.recording_start(info),
+                "rec_field": media.recording_field(info),
                 "res": f"{vs.get('width')}×{vs.get('height')}" if vs.get("width") else "—",
-                "case": Path(str(self.case.root)).name}
+                "case": Path(str(self.case.root)).name, "vs_index": vs.get("index"),
+                "linear": media.is_raw_stream(info), "sig": self.state.file_sig}
 
     @staticmethod
     def _stamp_rows(ctx: dict, keys: list[str], i: int, free_text: str = "") -> list[tuple[str, str]]:
@@ -2699,12 +2747,19 @@ class MainWindow(QMainWindow):
                 rows.append(("Repetido", v))
             elif k == "delta":
                 tt = ctx["times"]
-                d = tt[i + 1] - tt[i] if i + 1 < len(tt) else (tt[i] - tt[i - 1] if i > 0 else 0.0)
-                rows.append(("Duración Δ", f"{d * 1000:.3f} ms"))
+                j = i + 1
+                while j < len(tt) and tt[j] <= t:
+                    j += 1
+                if j < len(tt):
+                    v = f"{(tt[j] - t) * 1000:.3f} ms" + (" (hasta el siguiente tiempo distinto)" if j > i + 1 else "")
+                else:  # último fotograma: el archivo no dice cuánto dura; no se inventa
+                    v = "desconocida (último fotograma)"
+                rows.append(("Duración Δ", v))
             elif k == "fecha" and ctx["rec"] is not None:
                 d = ctx["rec"] + timedelta(seconds=t)
+                zone = d.strftime("%z") if d.tzinfo else "zona horaria desconocida"
                 rows.append(("Fecha metad.", d.strftime("%d/%m/%Y %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
-                             + " " + (d.strftime("%z") or "") + " (metadatos, sin verificar)"))
+                             + f" {zone} ({ctx.get('rec_field') or 'metadatos'}, sin verificar)"))
             elif k == "archivo":
                 rows.append(("Archivo", Path(ctx["src"]).name))
             elif k == "sha":
@@ -2736,15 +2791,24 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Exportar fotograma", "Aún no se conoce la posición exacta del vídeo. "
                                                                 "Espere un momento y vuelva a intentarlo.")
             return
+        if not self._source_ok("Exportar fotograma"):
+            return
         t, gap, exact_idx = idx.times[i], idx.seek_gap(i), bool(getattr(idx, "exact", False))
+        skip = idx.tie_skip(i)
+        st_ctx = self._stamp_context(None, idx)  # instantánea única, antes del diálogo
         chain = self.view_filter_chain(full=True)
         dlg = ExportFrameDialog(i, self, adjusted=bool(chain),
                                 has_date=media.recording_start(self.state.info or {}) is not None)
         if not dlg.exec():
             return
+        if self.state.index is not idx:
+            QMessageBox.information(self, "Exportar fotograma",
+                                    "Mientras estaba abierto el diálogo terminó el análisis y el índice de "
+                                    "fotogramas ha cambiado. Para que la imagen, su número y sus datos coincidan, "
+                                    "vuelva a pulsar Exportar fotograma. No se ha exportado nada.")
+            return
         fmt, annotate = dlg.fmt.currentText(), dlg.annotate.isChecked()
         st_keys, st_pos, st_text = dlg.stamp_opts.fields(), dlg.stamp_opts.position(), dlg.stamp_opts.free_text()
-        st_ctx = self._stamp_context(None)
         chain = chain if dlg.enhanced.isChecked() else []
         adj_desc = self._adjust_description(full=True) if chain else ""
         ext = ops.IMAGE_FORMATS[fmt]
@@ -2776,9 +2840,15 @@ class MainWindow(QMainWindow):
                 ops.stamp_image(str(out), ann, self._stamp_rows(st_ctx, st_keys, i, st_text), st_pos,
                                 f"{APP_NAME} · fotograma {i}")
                 res.outputs.append(str(ann))
-            details = {"fotograma": i, "tiempo": t,
+            details = {"fotograma": i, "tiempo": t, "pts": round(t + st_ctx["st"], 6), "pista": vs.get("index"),
                        "indice": "exacto (todos los fotogramas decodificados)" if exact_idx
                        else "provisional (tiempos de paquete; el análisis aún no había terminado)"}
+            if skip:
+                details["mismo_pts_que_anteriores"] = skip
+            if linear:
+                details["extraccion"] = "por número de orden desde el principio (flujo sin contenedor)"
+            if annotate:
+                details.update(datos_impresos=st_keys, posicion_datos=st_pos, nota_impresa=st_text or None)
             enh = getattr(res, "enhanced", None)
             if enh:
                 side2 = ops.unique_path(Path(enh + ".txt"))
@@ -2801,21 +2871,35 @@ class MainWindow(QMainWindow):
                     res.outputs.append(str(ann2))
             finish(self, case, SourceRef(src, sha), "Exportación de fotograma", res, details)
 
+        sig, linear = st_ctx["sig"], st_ctx["linear"]
+
         def job(progress=None, cancelled=None):
-            res = ops.export_frame(src, out, t, gap, vs.get("index"))
-            if chain:
-                enh = ops.unique_path(out.with_name(out.stem + "_mejorado" + out.suffix))
-                r2 = ops.export_frame(src, enh, t, gap, vs.get("index"), chain)
-                res.outputs.append(str(enh))
-                res.command = list(res.command) + [";"] + list(r2.command)
-                res.enhanced = str(enh)
-            # si la huella del original aún se estaba calculando, se calcula aquí (en segundo plano):
-            # la ficha y el registro nunca quedan con «SHA-256 origen: None»
             from .hashing import sha256
-            res.src_sha = sha0 or sha256(src)
+            ops.check_source(src, sig)
+            made = []
+            try:
+                res = ops.export_frame(src, out, t, gap, vs.get("index"), skip=skip, ordinal=i, linear=linear)
+                made += res.outputs
+                if chain:
+                    enh = ops.unique_path(out.with_name(out.stem + "_mejorado" + out.suffix))
+                    r2 = ops.export_frame(src, enh, t, gap, vs.get("index"), chain, skip=skip, ordinal=i,
+                                          linear=linear)
+                    made.append(str(enh))
+                    res.outputs.append(str(enh))
+                    res.command = list(res.command) + [";"] + list(r2.command)
+                    res.enhanced = str(enh)
+                # si la huella del original aún se estaba calculando, se calcula aquí (en segundo plano):
+                # la ficha y el registro nunca quedan con «SHA-256 origen: None»
+                res.src_sha = sha0 or sha256(src)
+                ops.check_source(src, sig)  # el original no ha cambiado mientras se extraía
+            except BaseException:
+                for f in made:
+                    Path(f).unlink(missing_ok=True)
+                raise
             return res
 
-        run_with_progress(self, f"Exportando fotograma {i}", job, on_done=done)
+        # siempre por procesador (píxeles exactos): se registra como pericial
+        run_with_progress(self, f"Exportando fotograma {i}", ops.in_mode(job, "pericial"), on_done=done)
 
     def export_photo_view(self, zone: bool = False):
         """Exporta la foto con los ajustes, el giro y (opcional) solo la zona ampliada."""
@@ -2919,14 +3003,25 @@ class MainWindow(QMainWindow):
 
     def export_sequence(self):
         """Exportar fotogramas como imágenes: el vídeo entero o el tramo marcado, cada imagen con su nº
-        de fotograma y su marca de tiempo en el nombre, más un índice CSV con tiempos y huellas."""
+        de fotograma y su marca de tiempo en el nombre, más un índice CSV con tiempos y huellas.
+        Todo se escribe en una carpeta oculta «.<nombre>.en_curso» que solo se renombra a su nombre final
+        si la exportación termina bien: si se cancela o falla, se borra entera y no queda nada a medias."""
         if not self._need_video():
             return
         from .dialogs.tools_dialogs import FramesExportDialog
+        if not self._source_ok("Exportar fotogramas"):
+            return
         idx = self.state.index
         r = self._range()
+        st_ctx = self._stamp_context(None, idx)  # instantánea única, antes del diálogo
         dlg = FramesExportDialog(len(idx), r, self, has_date=media.recording_start(self.state.info or {}) is not None)
         if not dlg.exec():
+            return
+        if self.state.index is not idx:
+            QMessageBox.information(self, "Exportar fotogramas",
+                                    "Mientras estaba abierto el diálogo terminó el análisis y el índice de "
+                                    "fotogramas ha cambiado. Para que las imágenes, sus números y sus datos "
+                                    "coincidan, vuelva a pulsar Exportar fotogramas. No se ha exportado nada.")
             return
         a, b = (r if (dlg.scope() == "tramo" and r) else (0, len(idx) - 1))
         n = b - a + 1
@@ -2943,59 +3038,80 @@ class MainWindow(QMainWindow):
         base = ask_dir(self, case.sub("fotogramas"), f"¿Dónde guardar los {n} fotogramas? (se creará una subcarpeta)")
         if base is None:
             return
-        out_dir = ops.unique_path(base / (f"{stem}_todos_f{a:06d}-f{b:06d}" if (a, b) == (0, len(idx) - 1)
-                                          else f"{stem}_f{a:06d}-f{b:06d}"))
-        out_dir.mkdir(parents=True, exist_ok=True)
-        src, sha0, snap_times = self.state.path, self.sha_of(self.state.path), list(idx.times[a:b + 1])
-        exact_idx = bool(getattr(idx, "exact", False))
-        t_a, t_b, gap = idx.times[a], idx.times[b], idx.seek_gap(a)
-        st_ctx = self._stamp_context(sha0)
+        whole = (a, b) == (0, len(idx) - 1)
+        out_name = f"{stem}_todos_f{a:06d}-f{b:06d}" if whole else f"{stem}_f{a:06d}-f{b:06d}"
+        src, sha0 = self.state.path, self.sha_of(self.state.path)
+        snap_times = st_ctx["times"][a:b + 1]
+        exact_idx = st_ctx["exact_idx"]
+        t_a, t_b, gap, skip = idx.times[a], idx.times[b], idx.seek_gap(a), idx.tie_skip(a)
+        vs_index, sig, linear = st_ctx["vs_index"], st_ctx["sig"], st_ctx["linear"]
         st_ext = ext if ext in (".png", ".jpg", ".tiff") else ".png"  # formatos que se pueden escribir con texto
 
         def job(progress=None, cancelled=None):
             import shutil as _sh
+            import uuid as _uuid
             from .hashing import sha256
+            ops.check_source(src, sig)
             st_ctx["sha"] = sha0 or sha256(src)
-            # «solo con datos»: los fotogramas limpios se sacan a una carpeta temporal y se quitan al final
-            clean_dir = out_dir / ".limpias_temporal" if out_mode == "datos" else out_dir
-            clean_dir.mkdir(exist_ok=True)
-            sub = (lambda v: progress((0.6 if out_mode != "limpias" else 0.9) * v)) if progress else None
-            res = ops.export_sequence(src, clean_dir, stem, ext, t_a, t_b, a, gap, sub, cancelled, count=n,
-                                      times=snap_times)
-            stamped = []
-            if out_mode != "limpias":
-                sd = out_dir if out_mode == "datos" else out_dir / "con_datos"
-                sd.mkdir(exist_ok=True)
-                for k, f in enumerate(res.outputs):
-                    if cancelled and cancelled():
-                        raise RuntimeError("Operación cancelada")
-                    o = sd / (Path(f).stem + ("" if out_mode == "datos" else "_datos") + st_ext)
-                    ops.stamp_image(f, o, self._stamp_rows(st_ctx, st_keys, a + k, st_text), st_pos,
-                                    f"{APP_NAME} · fotograma {a + k}")
-                    stamped.append(str(o))
-                    if progress and k % 20 == 0:
-                        progress(0.6 + 0.3 * k / max(1, len(res.outputs)))
-            csv_path = out_dir / f"{stem}_indice_fotogramas.csv"
-            if out_mode == "datos":
-                ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, stamped, None, None, st_ctx["st"])
-                _sh.rmtree(clean_dir, ignore_errors=True)
-                res.outputs = stamped + [str(csv_path)]
-            else:
-                ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, res.outputs, None, stamped,
-                                      st_ctx["st"])
-                res.outputs += stamped + [str(csv_path)]
+            work = Path(base) / f".{out_name}.en_curso_{_uuid.uuid4().hex[:8]}"
+            work.mkdir(parents=True)
+            try:
+                # «solo con datos»: los fotogramas limpios se sacan a una subcarpeta de trabajo y se quitan
+                clean_dir = work / "limpias_trabajo" if out_mode == "datos" else work
+                clean_dir.mkdir(exist_ok=True)
+                sub = (lambda v: progress((0.6 if out_mode != "limpias" else 0.9) * v)) if progress else None
+                res = ops.export_sequence(src, clean_dir, stem, ext, t_a, t_b, a, gap, sub, cancelled, count=n,
+                                          times=snap_times, stream_index=vs_index, skip=skip, linear=linear)
+                stamped = []
+                if out_mode != "limpias":
+                    sd = work if out_mode == "datos" else work / "con_datos"
+                    sd.mkdir(exist_ok=True)
+                    for k, f in enumerate(res.outputs):
+                        if cancelled and cancelled():
+                            raise RuntimeError("Operación cancelada")
+                        o = sd / (Path(f).stem + ("" if out_mode == "datos" else "_datos") + st_ext)
+                        ops.stamp_image(f, o, self._stamp_rows(st_ctx, st_keys, a + k, st_text), st_pos,
+                                        f"{APP_NAME} · fotograma {a + k}")
+                        stamped.append(str(o))
+                        if progress and k % 20 == 0:
+                            progress(0.6 + 0.3 * k / max(1, len(res.outputs)))
+                ops.check_source(src, sig)  # el origen no ha cambiado mientras se extraía
+                csv_path = work / f"{stem}_indice_fotogramas.csv"
+                if out_mode == "datos":
+                    ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, stamped, None, None,
+                                          st_ctx["st"])
+                    _sh.rmtree(clean_dir, ignore_errors=True)
+                    outs = stamped + [str(csv_path)]
+                else:
+                    ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, res.outputs, None, stamped,
+                                          st_ctx["st"])
+                    outs = res.outputs + stamped + [str(csv_path)]
+                # publicar: la carpeta de trabajo pasa a tener su nombre definitivo de una vez
+                final = ops.unique_path(Path(base) / out_name)
+                os.replace(work, final)
+            except BaseException:
+                _sh.rmtree(work, ignore_errors=True)
+                raise
+            res.outputs = [str(final / Path(o).relative_to(work)) for o in outs]
             res.src_sha = st_ctx["sha"]
             return res
 
         def done(res):
             from .state import SourceRef
-            finish(self, case, SourceRef(src, res.src_sha), "Exportación de fotogramas", res,
-                   {"desde": a, "hasta": b, "fotogramas": n, "alcance": "vídeo entero" if (a, b) == (0, len(idx) - 1)
-                    else "tramo", "imagenes": {"limpias": "limpias", "datos": "con los datos impresos",
-                                               "ambas": "limpias y con los datos impresos"}[out_mode],
-                    "datos_impresos": st_keys if out_mode != "limpias" else [],
-                    "posicion_datos": st_pos if out_mode != "limpias" else "",
-                    "indice": "exacto" if exact_idx else "provisional (análisis sin terminar)"})
+            details = {"desde": a, "hasta": b, "fotogramas": n, "alcance": "vídeo entero" if whole else "tramo",
+                       "pista": vs_index, "pts_primero": round(t_a + st_ctx["st"], 6),
+                       "imagenes": {"limpias": "limpias", "datos": "con los datos impresos",
+                                    "ambas": "limpias y con los datos impresos"}[out_mode],
+                       "datos_impresos": st_keys if out_mode != "limpias" else [],
+                       "posicion_datos": st_pos if out_mode != "limpias" else "",
+                       "indice": "exacto" if exact_idx else "provisional (análisis sin terminar)"}
+            if out_mode != "limpias":
+                details["nota_impresa"] = st_text or None
+            if skip:
+                details["mismo_pts_que_anteriores"] = skip
+            if linear:
+                details["extraccion"] = "por número de orden desde el principio (flujo sin contenedor)"
+            finish(self, case, SourceRef(src, res.src_sha), "Exportación de fotogramas", res, details)
 
         # siempre por procesador (píxeles exactos): se registra como pericial
         run_with_progress(self, f"Exportando {n} fotogramas", ops.in_mode(job, "pericial"), on_done=done)
@@ -4093,10 +4209,14 @@ class MainWindow(QMainWindow):
             e.ignore()
             return
         if self.case.pending:
+            lost = self.case.queue_failed
             QMessageBox.warning(self, APP_NAME, f"{len(self.case.pending)} anotación(es) del registro de custodia no se "
                                                 f"han podido guardar en la carpeta del caso ({self.case.error}).\n\n"
-                                                "No se pierden: quedan guardadas aparte y se añadirán al registro la "
-                                                "próxima vez que abra este caso.")
+                                                + ("Se han guardado aparte y se añadirán al registro la próxima vez "
+                                                   "que abra este caso." if not lost else
+                                                   f"ATENCIÓN: {lost} de ellas tampoco se pudieron guardar aparte "
+                                                   "(¿disco lleno?) y se perderán al cerrar. Libere espacio o "
+                                                   "exporte ahora el registro (Caso > Registro de custodia)."))
         if self.isFullScreen():
             self.toggle_fullscreen()
         self.settings.setValue("geometry", self.saveGeometry())

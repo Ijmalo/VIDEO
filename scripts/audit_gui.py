@@ -555,8 +555,9 @@ def run(W):
         outs = [o["archivo"] for o in e.get("salidas", [])]
         imgs = [o for o in outs if o.endswith(".png")]
         if not imgs: problem("no se exportaron imágenes con datos"); return
-        if any(".limpias_temporal" in o for o in outs): problem("quedan imágenes limpias temporales en el registro")
-        if Path(imgs[0]).parent.joinpath(".limpias_temporal").exists(): problem("no se borró la carpeta temporal")
+        if any("en_curso" in o or "limpias_trabajo" in o for o in outs): problem("quedan rutas de trabajo en el registro")
+        if any(p.name.startswith(".") for p in Path(imgs[0]).parent.parent.iterdir()): problem("no se borró la carpeta de trabajo")
+        if not all(Path(o).exists() for o in outs): problem("el registro apunta a archivos que no existen")
         csvs = [o for o in outs if o.endswith(".csv")]
         if not csvs or "pts_s" not in Path(csvs[0]).read_text(encoding="utf-8-sig").splitlines()[0]:
             problem("el índice CSV no tiene la columna PTS")

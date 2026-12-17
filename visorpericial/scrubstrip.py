@@ -14,6 +14,7 @@ import threading
 from collections import OrderedDict
 
 from . import tools
+from .operations import vsel as _vsel
 
 MAX_FRAMES = 3000          # ~30-60 MB como mucho por tira
 HEIGHT = 288               # alto de las miniaturas (px)
@@ -90,7 +91,7 @@ class Strip:
             cmd += ["-skip_frame", "nokey"]
         if start > 0:
             cmd += ["-ss", f"{start:.3f}"]
-        cmd += ["-i", self.path, "-map", "0:V:0", "-an", "-sn", "-dn",
+        cmd += ["-i", self.path, "-map", _vsel(self.path), "-an", "-sn", "-dn",
                 "-vf", f"fps={self.rate:.6f},scale=-2:'min({HEIGHT},ih)'",
                 "-c:v", "mjpeg", "-q:v", "6", "-threads", "2", "-f", "image2pipe", "pipe:1"]
         return cmd

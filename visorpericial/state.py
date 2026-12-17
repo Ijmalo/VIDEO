@@ -40,6 +40,7 @@ class MediaState(QObject):
         self.opened_at: str | None = None
         self.gps: dict | None = None  # ubicación (geo.locate)
         self.view_full: tuple[int, int] | None = None  # tamaño real si la vista es una copia reducida
+        self.file_sig: str | None = None  # firma del archivo al abrirlo (hashing.file_sig)
 
     @property
     def sha256(self) -> str | None:

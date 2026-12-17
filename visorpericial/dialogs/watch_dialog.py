@@ -48,9 +48,11 @@ class WatchDialog(QDialog):
         self.seen: dict[str, tuple] = {}   # ruta -> (tamaño, fecha) y cuántas veces seguidas sin cambiar
         self.stable: dict[str, int] = {}
         self.produced: set[str] = set()    # salidas propias: nunca se vuelven a procesar
-        self.done: set[str] = set()
+        # ruta -> (tamaño, fecha) de la versión ya procesada: si una cámara reutiliza el nombre con un vídeo
+        # distinto, la firma cambia y se procesa como archivo nuevo
+        self.done: dict[str, tuple] = {}
         self.busy = False
-        self.queue: list[str] = []
+        self.queue: list[tuple[str, object]] = []  # (archivo, caso en que se detectó)
         lay = QVBoxLayout(self)
         intro = QLabel("Mientras la vigilancia esté en marcha (aunque cierre esta ventana; se indica abajo en la "
                        "ventana principal), cada vídeo nuevo que se copie en la carpeta se procesa automáticamente. "
@@ -92,7 +94,14 @@ class WatchDialog(QDialog):
             self.folder = Path(d)
             self.folder_lbl.setText(d)
             # lo que ya está en la carpeta no se procesa: solo lo que llegue después
-            self.done = {str(p) for p in self.folder.iterdir() if p.is_file()}
+            self.done = {}
+            for p in self.folder.iterdir():
+                try:
+                    if p.is_file():
+                        st = p.stat()
+                        self.done[str(p)] = (st.st_size, st.st_mtime_ns)
+                except OSError:
+                    pass
 
     def set_active(self, on: bool):
         if on and not self.folder:
@@ -137,7 +146,7 @@ class WatchDialog(QDialog):
             return
         for p in self.folder.iterdir():
             k = str(p)
-            if (not p.is_file() or k in self.done or k in self.produced or p.suffix.lower() not in ops.VIDEO_EXTS
+            if (not p.is_file() or k in self.produced or p.suffix.lower() not in ops.VIDEO_EXTS
                     or p.name.startswith(".")):
                 continue
             try:
@@ -145,24 +154,27 @@ class WatchDialog(QDialog):
             except OSError:
                 continue
             sig = (st.st_size, st.st_mtime_ns)
+            if self.done.get(k) == sig or any(q == k for q, _c in self.queue):
+                continue  # esa misma versión ya se procesó o está en espera
             if self.seen.get(k) == sig and st.st_size > 0:
                 self.stable[k] = self.stable.get(k, 0) + 1
             else:
                 self.seen[k], self.stable[k] = sig, 0
             # terminado de copiar: mismo tamaño y fecha en dos comprobaciones seguidas (≈ 6 s) y se puede abrir
             if self.stable[k] >= 2 and _readable(p):
-                self.done.add(k)
-                self.queue.append(k)
-                self.log.addItem(f"Nuevo: {p.name}")
+                again = k in self.done
+                self.done[k] = sig
+                self.queue.append((k, self.case))  # el caso se fija al detectarlo
+                self.log.addItem(("Nueva versión (mismo nombre, contenido distinto): " if again else "Nuevo: ")
+                                 + p.name)
         self._next()
 
     def _next(self):
         # detenida: lo que quede en la cola espera a que se reanude (antes fallaba sin carpeta de salida)
         if self.busy or not self.queue or not self.active() or self.out_dir is None:
             return
-        src = self.queue.pop(0)
+        src, case = self.queue.pop(0)  # el registro va al caso en que se detectó el archivo
         self.busy = True
-        case = self.case  # el registro va al caso en que empezó el trabajo
         act = self.action.currentText()
         stem = Path(src).stem
         if act in (REMUX, REMUX_MKV):
@@ -192,7 +204,7 @@ class WatchDialog(QDialog):
 
         def fail(msg):
             self.log.addItem(f"✖ {Path(src).name}: {msg.splitlines()[-1] if msg else 'error'}")
-            self.done.discard(src)  # podrá volver a intentarse si se vuelve a copiar
+            self.done.pop(src, None)  # podrá volver a intentarse si se vuelve a copiar
             self.seen.pop(src, None)
             self.busy = False
             self._next()

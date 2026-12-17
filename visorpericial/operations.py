@@ -24,6 +24,30 @@ class Result:
     mode: str = ""  # modo de trabajo con que se hizo (si se eligió uno solo para esta función)
 
 
+
+_VSEL_CACHE: dict = {}
+
+
+def vsel(src: str, stream_index: int | None = None) -> str:
+    """Selector FFmpeg de la pista de vídeo principal («0:N»): la MISMA que eligen el visor, el análisis y
+    la exportación de un fotograma (la marcada como predeterminada o, si no hay, la primera). Antes varias
+    operaciones usaban «0:V:0» (la primera pista), que en grabaciones con varias cámaras puede ser otra."""
+    if stream_index is not None:
+        return f"0:{stream_index}"
+    try:
+        st = os.stat(src)
+        key = (os.path.abspath(src), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return "0:V:0"
+    if key not in _VSEL_CACHE:
+        from .media import main_video_stream, probe
+        try:
+            vs = main_video_stream(probe(src))
+        except Exception:
+            vs = None
+        _VSEL_CACHE[key] = f"0:{vs['index']}" if vs else "0:V:0"
+    return _VSEL_CACHE[key]
+
 def unique_path(path: Path) -> Path:
     if not path.exists():
         return path
@@ -430,7 +454,7 @@ def stabilize_detect(src: str, trf: Path, shakiness: int, pre: list[str], post: 
                      total: float | None, progress: Progress, cancelled: Cancelled) -> list[str]:
     vf = ([crop] if crop else []) + [f"vidstabdetect=shakiness={min(10, shakiness // 2)}:accuracy=15:"
                                      f"result={_ff_path(str(trf))}"]
-    return run_ffmpeg(hw_in() + pre + ["-i", src] + post + ["-map", "0:V:0", "-vf", ",".join(vf), "-f", "null", "-"],
+    return run_ffmpeg(hw_in() + pre + ["-i", src] + post + ["-map", vsel(src), "-vf", ",".join(vf), "-f", "null", "-"],
                       total, progress, cancelled)
 
 
@@ -515,7 +539,7 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
     else:
         a = p["a"] + (["-af", ",".join(af)] if af else [])
     rate = ["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode else ["-fps_mode", "passthrough"]
-    args = (hw_in() + pre + ["-i", src] + post + ["-map", "0:V:0", "-map", "0:a?", "-map_metadata", "0"]
+    args = (hw_in() + pre + ["-i", src] + post + ["-map", vsel(src), "-map", "0:a?", "-map_metadata", "0"]
             + (["-vf", ",".join(vf)] if vf else []) + p["v"] + a + rate + [str(out)])
     try:
         cmd = run_ffmpeg(args, total, progress, cancelled)
@@ -538,7 +562,7 @@ def make_gif(src: str, out: Path, start: float, end: float, fps: float = 10, wid
              view_filters: list[str] | None = None, progress: Progress = None, cancelled: Cancelled = None) -> Result:
     """GIF animado de un tramo con paleta optimizada (dos fases en un solo comando)."""
     chain = ",".join((view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
-    graph = f"[0:V:0]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+    graph = f"[{vsel(src)}]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
     cmd = run_ffmpeg(hw_in() + ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
                       "-loop", "0", str(out)], end - start, progress, cancelled)
     return Result([str(out)], cmd)
@@ -581,8 +605,17 @@ def _valid_image(path: Path) -> bool:
         return False
 
 
+def check_source(src: str, sig: str | None) -> None:
+    """Falla si el archivo de origen ya no es el que se abrió (sustituido o modificado en el disco)."""
+    from .hashing import file_sig
+    if sig and file_sig(src) != sig:
+        raise RuntimeError("El archivo de origen ha cambiado en el disco durante la operación (otro tamaño o fecha "
+                           "de modificación). Se ha descartado el resultado: vuelva a abrir el archivo.")
+
+
 def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | None = None,
-                 filters: list[str] | None = None) -> Result:
+                 filters: list[str] | None = None, skip: int = 0, ordinal: int | None = None,
+                 linear: bool = False) -> Result:
     """Extrae el fotograma con tiempo de presentación t (relativo al inicio). `gap` es el intervalo
     más corto con sus vecinos (FrameIndex.seek_gap): se busca un cuarto de ese intervalo antes de t,
     así nunca se toma el fotograma anterior. Sin `filters` es el fotograma original; con ellos,
@@ -590,12 +623,21 @@ def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | 
     Se escribe primero en un temporal y solo se publica si es una imagen válida: un archivo que
     ya existiera con ese nombre nunca pasa por el resultado."""
     ss = max(0.0, t - gap * 0.25)
-    vmap = ["-map", f"0:{stream_index}"] if stream_index is not None else ["-map", "0:V:0"]
+    vmap = ["-map", vsel(src, stream_index)]
     q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
-    vf = ["-vf", ",".join(filters)] if filters else []
+    # skip: fotogramas con el MISMO tiempo antes del pedido (FrameIndex.tie_skip): se descartan por orden
+    # linear: flujos sin contenedor (.264 / .265 de DVR) donde buscar por tiempo no es fiable: se decodifica
+    # desde el principio y se toma el fotograma por su número de orden
+    if linear and ordinal is not None:
+        chain = [f"select=eq(n\\,{ordinal})"] + list(filters or [])
+        seek = []
+    else:
+        chain = ([f"select=gte(n\\,{skip})"] if skip else []) + list(filters or [])
+        seek = ["-ss", fmt_t(ss)]
+    vf = ["-vf", ",".join(chain)] if chain else []
     tmp = out.with_name(f".tmp_{os.getpid()}_{id(out)}{out.suffix}")
     tmp.unlink(missing_ok=True)
-    args = ["-ss", fmt_t(ss), "-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + vf + q + [
+    args = seek + ["-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + vf + q + [
         "-update", "1", str(tmp)]
     try:
         cmd = run_ffmpeg(args)
@@ -612,35 +654,49 @@ def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | 
 def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: float, end_t: float,
                     first_frame: int, gap: float, progress: Progress = None,
                     cancelled: Cancelled = None, count: int | None = None,
-                    times: list[float] | None = None) -> Result:
+                    times: list[float] | None = None, stream_index: int | None = None, skip: int = 0,
+                    linear: bool = False) -> Result:
     """Exporta los fotogramas del tramo (incluidos los extremos). Los archivos se nombran con el
     número de fotograma del vídeo original. Con `count` (nº de fotogramas del tramo) se extraen
-    exactamente esos y se comprueba que han salido todos; `gap` como en export_frame."""
+    exactamente esos y se comprueba que han salido todos; `gap` como en export_frame.
+    FFmpeg escribe en una subcarpeta temporal propia con un nombre fijo (así un prefijo con «[ ]», «%» o
+    tildes no rompe nada) y solo se publican las imágenes si salieron todas; si falla o se cancela, la
+    subcarpeta se borra entera y no queda nada a medias."""
+    import shutil
+    import uuid
     ss = max(0.0, start_t - gap * 0.25)
     dur = end_t - ss + gap * 0.5
-    tmp_pattern = out_dir / f".tmp_{prefix}_%08d{ext}"
-    for f in out_dir.glob(f".tmp_{prefix}_*{ext}"):
-        f.unlink(missing_ok=True)
+    work = out_dir / f".en_curso_{uuid.uuid4().hex[:12]}"
+    work.mkdir(parents=True)
     q = ["-q:v", "1"] if ext in (".jpg", ".jpeg") else []
     limit = ["-frames:v", str(count)] if count else ["-t", fmt_t(dur)]
+    if linear and count:  # flujo sin contenedor: decodificar desde el principio y contar (ver export_frame)
+        seek, limit = [], ["-frames:v", str(count)]
+        sel = ["-vf", f"select=gte(n\\,{first_frame})"]
+    else:
+        seek = ["-ss", fmt_t(ss)]
+        sel = ["-vf", f"select=gte(n\\,{skip})"] if skip else []  # PTS repetidos: ver export_frame
     # siempre el procesador: con la gráfica no era más rápido (cada fotograma vuelve a la memoria para
     # codificar el PNG) y así los píxeles son idénticos en cualquier equipo
-    args = ["-ss", fmt_t(ss), "-i", src] + limit + ["-map", "0:V:0", "-fps_mode", "passthrough"] + q + [
-        str(tmp_pattern)]
-    cmd = run_ffmpeg(args, dur, progress, cancelled)
-    files = sorted(out_dir.glob(f".tmp_{prefix}_*{ext}"))
-    if count and len(files) != count:
-        for f in files:
-            f.unlink(missing_ok=True)
-        raise RuntimeError(f"Se esperaban {count} fotogramas y FFmpeg extrajo {len(files)}. No se ha guardado nada "
-                           "para no entregar imágenes que no correspondan al tramo.")
-    outs = []
-    for i, f in enumerate(files):
-        # con `times`, la marca de tiempo va también en el nombre (sin «:», que Windows no admite)
-        stamp = f"_t{time_tag(times[i])}" if times and i < len(times) else ""
-        dest = unique_path(out_dir / f"{prefix}_f{first_frame + i:06d}{stamp}{ext}")
-        os.replace(f, dest)
-        outs.append(str(dest))
+    args = (seek + ["-i", src] + limit + ["-map", vsel(src, stream_index), "-fps_mode", "passthrough"]
+            + sel + q + [str(work / f"f_%08d{ext}")])
+    try:
+        cmd = run_ffmpeg(args, dur, progress, cancelled)
+        files = sorted(p for p in work.iterdir() if p.name.startswith("f_") and p.suffix == ext)
+        if count and len(files) != count:
+            raise RuntimeError(f"Se esperaban {count} fotogramas y FFmpeg extrajo {len(files)}. No se ha guardado "
+                               "nada para no entregar imágenes que no correspondan al tramo.")
+        outs = []
+        for i, f in enumerate(files):
+            # con `times`, la marca de tiempo va también en el nombre (sin «:», que Windows no admite)
+            stamp = f"_t{time_tag(times[i])}" if times and i < len(times) else ""
+            dest = unique_path(out_dir / f"{prefix}_f{first_frame + i:06d}{stamp}{ext}")
+            os.replace(f, dest)
+            outs.append(str(dest))
+    except BaseException:
+        shutil.rmtree(work, ignore_errors=True)
+        raise
+    shutil.rmtree(work, ignore_errors=True)
     return Result(outs, cmd)
 
 
@@ -653,19 +709,31 @@ def time_tag(t: float) -> str:
 def write_frame_index(csv_path: Path, frames: list[int], times: list[float], files: list[str],
                       hashes: dict[str, str] | None = None, stamped: list[str] | None = None,
                       start: float = 0.0) -> None:
-    """Índice de la exportación: nº de fotograma, tiempo exacto, PTS (como ffprobe), archivo y su SHA-256."""
+    """Índice de la exportación: nº de fotograma, tiempo exacto, PTS (como ffprobe), archivo y su SHA-256.
+    Las rutas van RELATIVAS a la carpeta del CSV (p. ej. «con_datos/…»), así cada fila identifica sin
+    ambigüedad su imagen, y la copia con los datos impresos lleva también su propia huella."""
     import csv
+    import os as _os
     from .hashing import sha256
     from .media import human_time
+    base = Path(csv_path).parent
+
+    def rel(fn: str) -> str:
+        try:
+            return Path(_os.path.relpath(fn, base)).as_posix()
+        except ValueError:  # otra unidad en Windows
+            return str(fn)
+
     with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.writer(f, delimiter=";")
         w.writerow(["fotograma", "tiempo_s", "tiempo", "archivo", "sha256", "pts_s"]
-                   + (["copia_con_datos"] if stamped else []))
+                   + (["copia_con_datos", "sha256_copia_con_datos"] if stamped else []))
         for k, (n, t, fn) in enumerate(zip(frames, times, files)):
             h = (hashes or {}).get(fn) or sha256(fn)
-            row = [n, f"{t:.6f}", human_time(t), Path(fn).name, h, f"{t + start:.6f}"]
+            row = [n, f"{t:.6f}", human_time(t), rel(fn), h, f"{t + start:.6f}"]
             if stamped:
-                row.append(Path(stamped[k]).name if k < len(stamped) else "")
+                sf = stamped[k] if k < len(stamped) else ""
+                row += [rel(sf), ((hashes or {}).get(sf) or sha256(sf))] if sf else ["", ""]
             w.writerow(row)
 
 
@@ -1125,7 +1193,7 @@ SCENE_RE = __import__("re").compile(r"pts_time:\s*([0-9.]+)")
 def detect_scenes(src: str, threshold: float = 0.3, progress: Progress = None,
                   cancelled: Cancelled = None, duration: float | None = None) -> list[float]:
     """Tiempos (relativos al inicio) donde la imagen cambia bruscamente."""
-    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-i", src, "-map", "0:V:0", "-an",
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-i", src, "-map", vsel(src), "-an",
            "-vf", f"scale=w='min(480,iw)':h=-2,select='gt(scene,{threshold})',showinfo", "-fps_mode", "passthrough",
            "-f", "null", "-"]
     proc = tools.popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
@@ -1249,6 +1317,33 @@ STAMP_POSITIONS = [
 ]
 
 
+def _wrap_text(fm, text: str, width: float) -> list[str]:
+    """Parte `text` en líneas que quepan en `width` píxeles (por espacios y, si una palabra no cabe, por
+    caracteres). Nunca se pierde ningún carácter: los datos impresos no se abrevian con «…»."""
+    text = str(text)
+    if fm.horizontalAdvance(text) <= width:
+        return [text]
+    lines, cur = [], ""
+    for word in text.split(" "):
+        cand = (cur + " " + word) if cur else word
+        if fm.horizontalAdvance(cand) <= width:
+            cur = cand
+            continue
+        if cur:
+            lines.append(cur)
+            cur = ""
+        while fm.horizontalAdvance(word) > width and len(word) > 1:
+            k = len(word)
+            while k > 1 and fm.horizontalAdvance(word[:k]) > width:
+                k -= 1
+            lines.append(word[:k])
+            word = word[k:]
+        cur = word
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
+
 def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: str = "abajo",
                 title: str = "") -> Path:
     """Copia de la imagen con sus datos impresos (el original no se toca).
@@ -1281,9 +1376,28 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
     val_w = max([fmv.horizontalAdvance(b) for _, b in rows] or [0])
     cell_w = lab_w + val_w + fs * 1.6
     tit_h = (fmt.height() + fs * 0.5) if title else 0
+    if not band_mode:
+        # recuadro sobre la imagen: si con los valores partidos en líneas no cabe entero, se usa la banda
+        # exterior de abajo (nunca se recorta ni se sustituye ningún dato por «…»)
+        box_w = min(W - 2 * fs, cell_w + 2 * pad)
+        vw = max(fs * 4.0, box_w - 2 * pad - lab_w - fs * 0.5)
+        n_lines = sum(len(_wrap_text(fmv, b, vw)) for _, b in rows)
+        if box_w < lab_w + fs * 6 or pad * 2 + n_lines * line_h + tit_h > H - 2 * fs:
+            position, band_mode = "abajo", True
+            fs = max(11, min(34, round(min(W, H * 1.6) / 64)))
+            val_f.setPixelSize(fs)
+            lab_f.setPixelSize(max(9, round(fs * 0.72)))
+            tit_f.setPixelSize(max(10, round(fs * 0.85)))
+            fmv, fml, fmt = QFontMetricsF(val_f), QFontMetricsF(lab_f), QFontMetricsF(tit_f)
+            pad, line_h = fs * 0.9, fs * 1.55
+            lab_w = max([fml.horizontalAdvance(a) for a, _ in rows] or [0]) + fs
+            tit_h = (fmt.height() + fs * 0.5) if title else 0
     if band_mode:
-        # Los datos cortos van en columnas; los largos (archivo, huella) ocupan una fila entera debajo.
+        # Los datos cortos van en columnas; los largos (archivo, huella, fecha) ocupan una fila entera
+        # debajo y, si no caben, se parten en varias líneas.
         avail = W - 2 * pad
+        if lab_w > avail * 0.45:  # imagen muy estrecha: la etiqueta encima del valor no; se reduce
+            lab_w = avail * 0.45
         short_w = lab_w + max([fmv.horizontalAdvance(b) for _, b in rows if fmv.horizontalAdvance(b) < avail / 3]
                               or [0]) + fs * 2
         cols = max(1, min(3, int(avail // max(1.0, short_w))))
@@ -1293,23 +1407,27 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
         if not short:
             cols, col_w = 1, avail
         per_col = -(-len(short) // cols) if short else 0
-        box_h = pad * 2 + (per_col + len(wide)) * line_h + tit_h
-        res = QImage(W, int(H + box_h), QImage.Format_RGB32)
+        wide_vw = max(fs * 4.0, avail - lab_w - fs * 0.5)
+        wide_lines = [len(_wrap_text(fmv, b, wide_vw)) for _, b in wide]
+        box_h = pad * 2 + (per_col + sum(wide_lines)) * line_h + tit_h
+        res = QImage(W, int(H + box_h + 1), QImage.Format_RGB32)
         res.fill(QColor(0, 0, 0))
         p = QPainter(res)
         p.setRenderHint(QPainter.TextAntialiasing)
-        p.drawImage(0, 0 if position == "abajo" else int(box_h), img)
+        p.drawImage(0, 0 if position == "abajo" else int(box_h + 1), img)
         top = H if position == "abajo" else 0
         p.setPen(QPen(QColor(70, 70, 70), 1))
-        ly = H if position == "abajo" else int(box_h) - 1
+        ly = H if position == "abajo" else int(box_h)
         p.drawLine(0, ly, W, ly)
         x0, y = pad, top + pad
         cells = [(x0 + (k // per_col) * col_w, (k % per_col), col_w) for k in range(len(short))]
-        cells += [(x0, per_col + k, avail) for k in range(len(wide))]
+        r0 = per_col
+        for k in range(len(wide)):
+            cells.append((x0, r0, avail))
+            r0 += wide_lines[k]
         rows = short + wide
     else:
-        box_w = min(W - 2 * fs, cell_w + 2 * pad)
-        box_h = pad * 2 + len(rows) * line_h + tit_h
+        box_h = pad * 2 + n_lines * line_h + tit_h
         res = img.convertToFormat(QImage.Format_RGB32)
         p = QPainter(res)
         p.setRenderHint(QPainter.Antialiasing)
@@ -1321,23 +1439,29 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
         p.setBrush(QColor(0, 0, 0, 205))
         p.drawRoundedRect(QRectF(bx, by, box_w, box_h), fs * 0.35, fs * 0.35)
         x0, y = bx + pad, by + pad
-        cells = [(x0, k, box_w - 2 * pad) for k in range(len(rows))]
+        cells, r0 = [], 0
+        for _, b in rows:
+            cells.append((x0, r0, box_w - 2 * pad))
+            r0 += len(_wrap_text(fmv, b, vw))
     if title:
         p.setFont(tit_f)
         p.setPen(QColor(255, 255, 255))
-        p.drawText(QRectF(x0, y, W - 2 * x0 if band_mode else cells[0][2] if cells else W, fmt.height()),
-                   Qt.AlignLeft | Qt.AlignVCenter, title.upper())
+        tw = W - 2 * x0 if band_mode else cells[0][2] if cells else W
+        p.drawText(QRectF(x0, y, tw, fmt.height()), Qt.AlignLeft | Qt.AlignVCenter,
+                   fmt.elidedText(title.upper(), Qt.ElideRight, tw))
         y += tit_h
     for (lab, val), (x, r, w) in zip(rows, cells):
         yy = y + r * line_h
         p.setFont(lab_f)
         p.setPen(QColor(150, 156, 166))
-        p.drawText(QRectF(x, yy, lab_w, line_h), Qt.AlignLeft | Qt.AlignVCenter, lab)
+        p.drawText(QRectF(x, yy, lab_w, line_h), Qt.AlignLeft | Qt.AlignVCenter,
+                   fml.elidedText(lab, Qt.ElideRight, lab_w - fs * 0.3))
         p.setFont(val_f)
         p.setPen(QColor(255, 255, 255))
-        vw = max(10.0, w - lab_w - fs * 0.5)
-        p.drawText(QRectF(x + lab_w, yy, vw, line_h), Qt.AlignLeft | Qt.AlignVCenter,
-                   fmv.elidedText(val, Qt.ElideMiddle, vw))
+        vw2 = max(fs * 4.0, w - lab_w - fs * 0.5)
+        for k, line in enumerate(_wrap_text(fmv, val, vw2)):
+            p.drawText(QRectF(x + lab_w, yy + k * line_h, vw2 + fs, line_h), Qt.AlignLeft | Qt.AlignVCenter,
+                       line)
     p.end()
     if not res.save(str(out)):
         raise RuntimeError(f"No se pudo guardar {out}")
@@ -1569,10 +1693,10 @@ def detect_events(src: str, kind: str, start_time: float = 0.0, progress: Progre
         ev = _detect(src, ["-map", "0:a:0", "-af", "silencedetect=noise=-50dB:d=0.5", "-vn"], "silence_start",
                      "silence_end", progress, cancelled, duration)
     elif kind == "black":
-        ev = _detect(src, ["-map", "0:V:0", "-vf", "blackdetect=d=0.2:pix_th=0.10", "-an"], "black_start",
+        ev = _detect(src, ["-map", vsel(src), "-vf", "blackdetect=d=0.2:pix_th=0.10", "-an"], "black_start",
                      "black_end", progress, cancelled, duration)
     elif kind == "freeze":
-        ev = _detect(src, ["-map", "0:V:0", "-vf", "freezedetect=n=0.001:d=0.5", "-an"],
+        ev = _detect(src, ["-map", vsel(src), "-vf", "freezedetect=n=0.001:d=0.5", "-an"],
                      "lavfi.freezedetect.freeze_start", "lavfi.freezedetect.freeze_end", progress, cancelled,
                      duration)
     else:
@@ -1604,7 +1728,7 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
     except Exception:
         fmt = ""
     bsf_args = [] if any(k in fmt for k in ("mpegts", "h264", "hevc")) else ["-bsf:v", bsf]
-    vmap = f"0:{video_index}" if video_index is not None else "0:V:0"
+    vmap = vsel(src, video_index)
     # Pistas que acompañan al vídeo: las elegidas en el diálogo (o todo el audio si no se eligió)
     if streams is None:
         extra = ["-map", "1:a?"] + (["-map", "1:s?"] if out.suffix.lower() in (".mkv", ".mp4", ".mov", ".m4v")
@@ -1652,7 +1776,7 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
         cmds.append(run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-f", "mpegts",
                                 str(video)], None, None, cancelled))
         cmds.append(run_ffmpeg(["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src,
-                                "-map", "0:V:0", *extra, "-c", "copy", *sub_codec, "-map_metadata", "1",
+                                "-map", vmap, *extra, "-c", "copy", *sub_codec, "-map_metadata", "1",
                                 "-ignore_unknown", str(out)], None, None, cancelled))
     finally:
         for f_ in (head, tail, end, video, lst):
@@ -1744,7 +1868,7 @@ def export_image_view(src: str, out: Path, filters: list[str], rotate: int = 0,
         vf.append(f"crop=trunc(iw*{u1 - u0:.6f}/2)*2:trunc(ih*{v1 - v0:.6f}/2)*2:"
                   f"trunc(iw*{u0:.6f}):trunc(ih*{v0:.6f})")
     q = ["-q:v", "1"] if out.suffix.lower() in (".jpg", ".jpeg") else []
-    args = ["-i", src, "-map", "0:V:0", "-frames:v", "1"]
+    args = ["-i", src, "-map", vsel(src), "-frames:v", "1"]
     if vf:
         args += ["-vf", ",".join(vf)]
     if out.suffix.lower() in (".jpg", ".jpeg"):
