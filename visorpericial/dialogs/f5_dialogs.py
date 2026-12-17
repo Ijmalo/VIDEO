@@ -65,7 +65,14 @@ class ContactSheetDialog(QDialog):
         self.interval.currentIndexChanged.connect(self._estimate)
         self._estimate()
 
-    def samples(self) -> list[CS.Sample]:
+    def _current_stream(self):
+        from .. import media
+        return (media.main_video_stream(self.win.state.info or {}) or {}).get("index")
+
+    def samples(self, probe: bool = True, omitted: list | None = None) -> list[CS.Sample] | None:
+        """Muestras de la hoja. En modo lista solo entran los archivos visibles con el filtro (no el documento
+        activo si el filtro lo oculta); los que no se pueden usar se anotan en `omitted`. Con probe=False no se
+        lee ningún archivo (estimación rápida en la interfaz): devuelve None si haría falta leerlos."""
         win, kind, step = self.win, self.src.currentData(), float(self.interval.currentData())
         if kind in ("video", "tramo"):
             idx = win.state.index
@@ -75,24 +82,42 @@ class ContactSheetDialog(QDialog):
             else:
                 t0, t1 = 0.0, idx.times[-1] if len(idx) else 0.0
             name = Path(win.state.path).name
-            return [CS.Sample(win.state.path, t, name) for t in CS.sample_times(t0, t1, step)]
+            vs = self._current_stream()
+            return [CS.Sample(win.state.path, t, name, vs) for t in CS.sample_times(t0, t1, step)]
+        return self.list_samples([(e.path, e.name, e.missing, dict(e.meta or {})) for e in win.files.visible()],
+                                 step, probe, omitted)
+
+    @staticmethod
+    def list_samples(entries, step, probe=True, omitted=None):
+        from .. import media
         out = []
-        for e in win.files.visible():
-            if e.missing or not Path(e.path).is_file():
+        for path, name, missing, meta in entries:
+            if missing or not Path(path).is_file():
+                if omitted is not None:
+                    omitted.append({"archivo": path, "motivo": "no disponible"})
                 continue
-            from ..media import is_video
-            if is_video(e.path):
-                dur = float((e.meta or {}).get("duration") or 0)
-                if not dur:
-                    from .. import media
+            if media.is_video(path):
+                dur = float(meta.get("duration") or 0)
+                vs = None
+                if probe:
                     try:
-                        dur = float(media.probe(e.path).get("format", {}).get("duration") or 0)
-                    except Exception:
-                        dur = 0
+                        info = media.probe(path)
+                        vs = (media.main_video_stream(info) or {}).get("index")
+                        dur = dur or float(info.get("format", {}).get("duration") or 0)
+                    except Exception as e:  # noqa: BLE001
+                        if omitted is not None:
+                            omitted.append({"archivo": path, "motivo": f"no se pudo leer ({e})"})
+                        continue
+                elif not dur:
+                    return None
+                if dur <= 0:
+                    if omitted is not None:
+                        omitted.append({"archivo": path, "motivo": "duración desconocida"})
+                    continue
                 for t in CS.sample_times(0.0, max(0.0, dur - 0.05), step):
-                    out.append(CS.Sample(e.path, t, e.name))
+                    out.append(CS.Sample(path, t, name, vs))
             else:
-                out.append(CS.Sample(e.path, None, e.name))
+                out.append(CS.Sample(path, None, name))
         return out
 
     def _estimate(self):
@@ -100,44 +125,77 @@ class ContactSheetDialog(QDialog):
             self.est.setText("No hay vídeo ni lista de archivos.")
             self.ok.setEnabled(False)
             return
-        kind = self.src.currentData()
-        if kind == "lista" and len(self.win.files.visible()) > 50:
+        smp = self.samples(probe=False)  # nunca lee archivos en la interfaz
+        if smp is None:
             self.est.setText("Se calculará el número de muestras al crear la hoja.")
+            self.ok.setEnabled(True)
             return
-        n = len(self.samples())
-        self.est.setText(f"{n} muestra(s).")
+        n = len(smp)
+        self.est.setText(f"{n} muestra(s)" + (" (aproximado)." if self.src.currentData() == "lista" else "."))
         self.ok.setEnabled(n > 0)
 
     def go(self):
-        samples = self.samples()
-        if not samples:
+        kind = self.src.currentData()
+        est = self.samples(probe=False)
+        if est is not None and not est:
             return
-        if len(samples) > 1500:
+        if est is not None and len(est) > 1500:
             from PySide6.QtWidgets import QMessageBox
-            if QMessageBox.question(self, "Hoja de contactos", f"Saldrán {len(samples)} muestras. ¿Continuar?") \
+            if QMessageBox.question(self, "Hoja de contactos", f"Saldrán {len(est)} muestras. ¿Continuar?") \
                     != QMessageBox.Yes:
                 return
         fmt = self.fmt.currentText()
         ext = {"PNG": ".png", "JPEG": ".jpg", "PDF": ".pdf"}[fmt]
         win = self.win
-        stem = Path(win.state.path).stem if self.src.currentData() != "lista" and win.state.path else "lista"
+        stem = Path(win.state.path).stem if kind != "lista" and win.state.path else "lista"
         out = ask_file(self, win.case.sub("hojas") / f"{stem}_hoja_contactos{ext}", "Guardar hoja de contactos")
         if out is None:
             return
         step, cols = float(self.interval.currentData()), self.cols.value()
-        title = f"Hoja de contactos · {stem} · muestras cada {step:g} s · {len(samples)} muestras"
         note = "Muestras por tiempo: pueden omitir sucesos breves. Tiempos de muestreo (no ordinales verificados)."
-        case, src_ref = win.case, win.state.source()
+        case = win.case
+        origin = self.src.currentText()
+        if kind == "lista":
+            entries = [(e.path, e.name, e.missing, dict(e.meta or {})) for e in win.files.visible()]
+            src_ref = None
+            fixed = None
+        else:
+            src_ref, fixed, entries = win.state.source(), self.samples(), None
+        info = {}
 
         def job(progress=None, cancelled=None):
-            return CS.build(samples, out, cols, fmt, title=title, note=note, progress=progress, cancelled=cancelled)
+            omitted = []
+            smp = fixed if fixed is not None else ContactSheetDialog.list_samples(entries, step, True, omitted)
+            if not smp:
+                raise RuntimeError("No hay muestras para la hoja de contactos.")
+            info["n"], info["omitidos"] = len(smp), omitted
+            title = f"Hoja de contactos · {stem} · muestras cada {step:g} s · {len(smp)} muestras"
+            return CS.build(smp, out, cols, fmt, title=title, note=note, progress=progress, cancelled=cancelled)
 
         def done(res):
-            finish(win, case, src_ref, "Hoja de contactos", res,
-                   {"muestras": len(samples), "intervalo_s": step, "columnas": cols, "formato": fmt,
-                    "origen": self.src.currentText()})
+            det = {"muestras": info.get("n"), "intervalo_s": step, "columnas": cols, "formato": fmt,
+                   "origen": origin}
+            ents = [dict(x, sha256=win.sha_of(x["archivo"])) for x in getattr(res, "sources", [])]
+            if kind == "lista":
+                # las fuentes reales de la hoja (no el documento activo) y las que se omitieron
+                det["entradas"] = ents
+                det["omitidos"] = info.get("omitidos") or []
+                if det["omitidos"]:
+                    res.notes = ((res.notes + " ") if res.notes else "") + \
+                        f"{len(det['omitidos'])} archivo(s) omitido(s); ver el registro."
+                ref = _ListSource()
+            else:
+                det["pista"] = (ents[0] if ents else {}).get("pista")
+                ref = src_ref
+            finish(win, case, ref, "Hoja de contactos", res, det)
         self.accept()
         run_with_progress(win, "Hoja de contactos", job, on_done=done)
+
+
+class _ListSource:
+    """Origen de una hoja hecha con la lista: varias entradas (en los detalles), ninguna principal."""
+    path = None
+    sha256 = None
 
 
 class ChronologyDialog(QDialog):

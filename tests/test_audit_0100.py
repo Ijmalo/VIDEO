@@ -380,3 +380,47 @@ def test_11_sync_rejects_impossible_and_coverage_end(mcdlg, media_dir, tmp_path)
     assert not d.add_pair() and d.sync["n"] == 1 and "descartada" in d.sync_note
     d._render()
     assert "t relativo" in d.caps[0].text() and "PTS" in d.caps[0].text()
+
+
+# ---------------------------------------------------------------- 12 · hoja de contactos: pista y fuentes reales
+def test_12_contact_sheet_uses_selected_stream_and_reports_sources(media_dir, tmp_path, monkeypatch):
+    from visorpericial import tools
+    from visorpericial.dialogs.f5_dialogs import ContactSheetDialog
+    from visorpericial.services import contact_sheet as CS
+    seen = []
+    real = tools.run
+
+    def spy(cmd, *a, **k):
+        if "-map" in cmd:
+            seen.append(cmd[cmd.index("-map") + 1])
+        return real(cmd, *a, **k)
+    monkeypatch.setattr(tools, "run", spy)
+    v = str(media_dir / "cfr.mp4")
+    res = CS.build([CS.Sample(v, 0.5, "a", 0), CS.Sample(v, 1.0, "a", 0)], tmp_path / "h.png")
+    assert seen and all(m == "0:0" for m in seen)  # la pista elegida, no «0:v:0»
+    assert res.sources == [{"archivo": v, "muestras": 2, "sin_imagen": 0, "pista": 0}]
+    # modo lista: solo las entradas visibles; las inutilizables se anotan como omitidas
+    omitted = []
+    smp = ContactSheetDialog.list_samples([(v, "cfr.mp4", False, {}), (str(tmp_path / "no.mp4"), "no", False, {})],
+                                          1.0, True, omitted)
+    assert {s.src for s in smp} == {v} and omitted and omitted[0]["motivo"] == "no disponible"
+    assert ContactSheetDialog.list_samples([(v, "cfr.mp4", False, {})], 1.0, probe=False) is None  # sin leer
+
+
+def test_22_contact_sheet_pdf_is_built_page_by_page(media_dir, tmp_path, monkeypatch):
+    from PIL import Image as PILImage
+    from visorpericial.services import contact_sheet as CS
+    calls = []
+    orig = PILImage.Image.save
+
+    def save(self, fp, format=None, **kw):
+        if format == "PDF":
+            calls.append(kw.get("append", False))
+        return orig(self, fp, format, **kw)
+    monkeypatch.setattr(PILImage.Image, "save", save)
+    p = tmp_path / "f.png"
+    PILImage.new("RGB", (64, 300), "red").save(p)  # vertical: se reduce, no se recorta
+    res = CS.build([CS.Sample(str(p), None, "f")] * 40, tmp_path / "h.pdf", cols=3, fmt="PDF", thumb_w=200)
+    assert len(calls) > 1 and calls[0] is False and all(calls[1:])  # cada página se añade al archivo
+    assert (tmp_path / "h.pdf").read_bytes().count(b"/Type /Page\n") + \
+        (tmp_path / "h.pdf").read_bytes().count(b"/Type /Page ") >= 2 and res.outputs
