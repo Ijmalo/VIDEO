@@ -590,3 +590,87 @@ def test_18_case_state_resets_and_preserves_unreadable(tmp_path):
         assert (b / "clasificacion.json").read_text(encoding="utf-8") == txt
         assert (b / "historial.json").read_text(encoding="utf-8") == txt
     assert CaseState(tmp_path / "nuevo").problems == []  # que falte no es un problema
+
+
+# ---------------------------------------------------------------- 19 · exploraciones con generación
+def _panel(tmp_path):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from visorpericial.library.panel import FilesPanel
+    from visorpericial.services.scheduler import Scheduler
+    QApplication.instance() or QApplication([])
+    return FilesPanel(Scheduler(), QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+
+
+def _touch(p):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x")
+    return p
+
+
+def test_19_stale_scan_batches_are_discarded(tmp_path):
+    from visorpericial.library.media_list import scan
+    a = [_touch(tmp_path / "A" / f"a{k}.mp4") for k in range(3)]
+    b = [_touch(tmp_path / "B" / f"b{k}.mp4") for k in range(2)]
+    panel = _panel(tmp_path)
+    panel.start_scan(str(tmp_path / "A"), False, replace=True)
+    old_gen, old_tok = panel._list_gen, next(iter(panel._scans))
+    panel.start_scan(str(tmp_path / "B"), False, replace=True)  # el perito cambia de carpeta
+    panel._add_batch([old_gen, old_tok, [str(p) for p in a]])  # lote atrasado de A
+    panel._scan_done({"found": 3}, old_gen, old_tok)
+    panel._add_batch([panel._list_gen, next(iter(panel._scans)), [str(p) for p in b]])
+    assert sorted(e.name for e in panel.model.entries) == ["b0.mp4", "b1.mp4"]
+    # añadir otra carpeta no cancela la exploración en curso
+    n = len(panel._scans)
+    panel.start_scan(str(tmp_path / "A"), False, replace=False)
+    assert len(panel._scans) == n + 1
+    # la cancelación se atiende dentro de una carpeta, no solo entre carpetas
+    big = [_touch(tmp_path / "C" / f"c{k}.mp4") for k in range(50)]
+    calls = {"n": 0}
+
+    def cancelled():
+        calls["n"] += 1
+        return calls["n"] > 5
+    got = []
+    res = scan(str(big[0].parent), on_batch=got.extend, cancelled=cancelled, batch=1)
+    assert res.get("cancelled") and len(got) < 10
+
+
+# ---------------------------------------------------------------- 20 · abrir lista sin perder la actual
+def test_20_invalid_list_does_not_clear_current_and_selection_follows(tmp_path):
+    from visorpericial.library.media_list import MediaListModel
+    f = _touch(tmp_path / "v.mp4")
+    m = MediaListModel()
+    m.add_paths([str(f)])
+    bad = tmp_path / "mala.json"
+    bad.write_text(json.dumps({"schema": 1, "entradas": [{"ruta": str(f), "marcadores": "muchos"}]}),
+                   encoding="utf-8")
+    with pytest.raises(ValueError):
+        m.load(str(bad))
+    assert [e.path for e in m.entries] == [str(f)]  # la lista actual sigue intacta
+    d = tmp_path / "caso"
+    g = _touch(d / "x" / "g.mp4")
+    lst = d / "l.json"
+    lst.write_text(json.dumps({"schema": 1, "seleccion": "/ya/no/existe/g.mp4",
+                               "entradas": [{"ruta": "/ya/no/existe/g.mp4", "relativa": "x/g.mp4"}]}),
+                   encoding="utf-8")
+    sel, _f, _w = m.load(str(lst))
+    assert sel == os.path.normpath(str(g))  # la selección se reubica igual que su entrada
+
+
+# ---------------------------------------------------------------- 21 · navegación sin recorrer la lista
+def test_21_neighbor_and_counter_without_full_list(tmp_path, monkeypatch):
+    files = [_touch(tmp_path / f"CAM{k:03d}.mp4") for k in range(300)]
+    panel = _panel(tmp_path)
+    panel.add_paths([str(f) for f in files], manual=False)
+    monkeypatch.setattr(type(panel.proxy), "visible_entries", lambda self: (_ for _ in ()).throw(
+        AssertionError("no debe construir la lista de visibles")))
+    assert panel.neighbor(str(files[150]), 1).name == "CAM151.mp4"
+    assert panel.neighbor(str(files[150]), -1).name == "CAM149.mp4"
+    panel.current_id = panel.model.by_path(str(files[10])).id
+    panel._update_pos()
+    assert panel.pos_lbl.text().startswith("11 de 300")
+    # los lotes se intercalan en orden natural sin reordenar todo
+    panel.model.add_paths([str(_touch(tmp_path / "CAM150b.mp4"))])
+    names = [e.name for e in panel.model.entries]
+    assert names.index("CAM150b.mp4") == names.index("CAM150.mp4") + 1

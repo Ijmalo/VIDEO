@@ -41,6 +41,10 @@ class FilesPanel(QWidget):
         self.model.icon_provider = self._icon
         self.current_id: int | None = None
         self._scan_ticket = None
+        # Exploraciones en curso por testigo, con la GENERACIÓN de la lista: al sustituir la lista (otra carpeta)
+        # los lotes que aún lleguen de exploraciones anteriores se descartan; añadir carpetas no cancela las otras.
+        self._list_gen = 0
+        self._scans: dict[object, object] = {}
         self._bridge = _Bridge()
         self._bridge.batch.connect(self._add_batch)
         self._open_timer = QTimer(self)
@@ -227,8 +231,14 @@ class FilesPanel(QWidget):
 
     def start_scan(self, folder: str, recursive: bool, replace: bool, select: str | None = None):
         from ..services import scheduler as S
-        if self._scan_ticket is not None:
-            self._scan_ticket.cancel()
+        if replace:
+            self._cancel_scans()
+            self._list_gen += 1
+        else:
+            for tok, (fold, tk) in list(self._scans.items()):
+                if fold == folder:  # la misma carpeta otra vez: vale la exploración nueva
+                    tk.cancel()
+                    self._scans.pop(tok, None)
         if replace:
             self.model.clear()
             self.model.root = folder
@@ -237,24 +247,43 @@ class FilesPanel(QWidget):
         self.scan_lbl.setText(f"Leyendo {Path(folder).name}…")
         self.scan_lbl.show()
         bridge = self._bridge
+        gen, tok = self._list_gen, object()
 
         def job(progress=None, cancelled=None):
-            return scan(folder, recursive, on_batch=lambda b: bridge.batch.emit(list(b)), cancelled=cancelled)
+            return scan(folder, recursive, on_batch=lambda b: bridge.batch.emit([gen, tok, list(b)]),
+                        cancelled=cancelled)
         self._scan_ticket = self.sched.submit(job, priority=S.EXPLICIT, tag=("scan", folder), name="explorar carpeta",
-                                              on_done=self._scan_done)
+                                              on_done=lambda res: self._scan_done(res, gen, tok))
+        self._scans[tok] = (folder, self._scan_ticket)
         if select:
             # el archivo abierto aparece enseguida, aunque la carpeta tarde en leerse
             self.add_paths([select], manual=False, quiet=True)
             self.set_current_path(select)
 
-    def _add_batch(self, paths: list[str]):
+    def _cancel_scans(self):
+        for _fold, tk in self._scans.values():
+            tk.cancel()
+        self._scans.clear()
+        self._scan_ticket = None
+
+    def _add_batch(self, payload):
+        if isinstance(payload, list) and len(payload) == 3 and not isinstance(payload[0], str):
+            gen, tok, paths = payload
+            if gen != self._list_gen or tok not in self._scans:
+                return  # lote de una exploración cancelada o de una lista anterior
+        else:
+            paths = payload
         self.model.add_paths(paths)
         if self._pending_select:
             self.set_current_path(self._pending_select)
         self.listChanged.emit()
 
-    def _scan_done(self, res: dict):
-        self._scan_ticket = None
+    def _scan_done(self, res: dict, gen=None, tok=None):
+        if gen is not None and (gen != self._list_gen or tok not in self._scans):
+            return
+        self._scans.pop(tok, None)
+        if not self._scans:
+            self._scan_ticket = None
         n, errs, loops = res.get("found", 0), res.get("errors", []), res.get("skipped_loops", 0)
         msg = []
         if errs:
@@ -308,8 +337,8 @@ class FilesPanel(QWidget):
                 self, "Vaciar la lista", "¿Quitar todos los archivos de la lista? (No se borra nada del disco.)") \
                 != QMessageBox.Yes:
             return
-        if self._scan_ticket is not None:
-            self._scan_ticket.cancel()
+        self._cancel_scans()
+        self._list_gen += 1
         self.thumbs.clear()
         self.model.clear()
         self.current_id = None
@@ -440,23 +469,34 @@ class FilesPanel(QWidget):
     def visible(self) -> list[MediaEntry]:
         return self.proxy.visible_entries()
 
+    def _vis_row(self, e: MediaEntry | None) -> int:
+        """Fila de la entrada en el orden filtrado, sin recorrer la lista (-1 si el filtro la oculta)."""
+        if e is None:
+            return -1
+        r = self.model.row_of(e.id)
+        if r < 0:
+            return -1
+        pi = self.proxy.mapFromSource(self.model.index(r, 0))
+        return pi.row() if pi.isValid() else -1
+
+    def _vis_entry(self, j: int) -> MediaEntry:
+        return self.model.entries[self.proxy.mapToSource(self.proxy.index(j, 0)).row()]
+
     def neighbor(self, path: str | None, d: int) -> MediaEntry | None:
         """Siguiente/anterior en el orden filtrado. Salta los no disponibles (sin bucles)."""
-        vis = self.visible()
-        if not vis:
+        n = self.proxy.rowCount()
+        if not n:
             return None
-        cur = self.model.by_path(path)
-        if cur is None or cur not in vis:
+        start = self._vis_row(self.model.by_path(path))
+        if start < 0:
             # el visible no está en el filtro: se parte del primero/último según el sentido
-            start = -1 if d > 0 else len(vis)
-        else:
-            start = vis.index(cur)
+            start = -1 if d > 0 else n
         j = start
-        for _ in range(len(vis)):
+        for _ in range(n):
             j += d
-            if not (0 <= j < len(vis)):
+            if not (0 <= j < n):
                 return None
-            e = vis[j]
+            e = self._vis_entry(j)
             if not e.missing:
                 e.refresh_stat()
                 if not e.missing:
@@ -476,20 +516,20 @@ class FilesPanel(QWidget):
         return self.model.by_path(path) is not None
 
     def _update_pos(self):
-        vis = self.visible()
+        nv = self.proxy.rowCount()  # sin construir la lista de visibles
         n_all = len(self.model.entries)
         self.empty.setVisible(n_all == 0)
         self.stack.setVisible(n_all > 0)
         cur = self.model.by_id(self.current_id) if self.current_id else None
-        if cur is not None and cur in vis:
-            self.pos_lbl.setText(f"{vis.index(cur) + 1} de {len(vis)}" + (f" (de {n_all})" if len(vis) != n_all
-                                                                         else ""))
+        r = self._vis_row(cur)
+        if cur is not None and r >= 0:
+            self.pos_lbl.setText(f"{r + 1} de {nv}" + (f" (de {n_all})" if nv != n_all else ""))
             self.show_btn.hide()
         elif cur is not None:
-            self.pos_lbl.setText(f"Fuera del filtro · {len(vis)} de {n_all}")
+            self.pos_lbl.setText(f"Fuera del filtro · {nv} de {n_all}")
             self.show_btn.show()
         else:
-            self.pos_lbl.setText(f"{len(vis)} archivo(s)" + (f" de {n_all}" if len(vis) != n_all else "")
+            self.pos_lbl.setText(f"{nv} archivo(s)" + (f" de {n_all}" if nv != n_all else "")
                                  if n_all else "")
             self.show_btn.hide()
 

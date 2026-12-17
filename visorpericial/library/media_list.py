@@ -109,7 +109,7 @@ class MediaListModel(QAbstractTableModel):
             return e
         if role == self.SortRole:
             return [natural_key(e.name), natural_key(e.kind), e.meta.get("duration") or 0, e.meta.get("size") or 0,
-                    e.meta.get("mtime") or 0, e.status][c] if not self.manual_order else self.entries.index(e)
+                    e.meta.get("mtime") or 0, e.status][c] if not self.manual_order else index.row()
         if role == Qt.DisplayRole:
             if c == 0:
                 return ("★ " if e.favorite else "") + e.name + ("  ⚠ no disponible" if e.missing else "")
@@ -170,8 +170,12 @@ class MediaListModel(QAbstractTableModel):
             if not self.manual_order:
                 # inserción en su sitio por orden natural (la vista también ordena, pero así «siguiente»
                 # funciona igual aunque no haya vista)
-                allv = self.entries + new
-                allv.sort(key=lambda e: (natural_key(str(Path(e.path).parent)), natural_key(e.name)))
+                # las existentes ya están en orden natural: solo se ordenan las nuevas y se intercalan (lineal),
+                # en vez de reordenar toda la lista en cada lote de una carpeta grande
+                import heapq
+                key = lambda e: (natural_key(str(Path(e.path).parent)), natural_key(e.name))  # noqa: E731
+                new.sort(key=key)
+                allv = list(heapq.merge(self.entries, new, key=key))
                 self.beginResetModel()
                 self.entries = allv
                 self.endResetModel()
@@ -230,11 +234,19 @@ class MediaListModel(QAbstractTableModel):
         return self._by_path.get(os.path.abspath(path)) if path else None
 
     def row_of(self, eid: int) -> int:
+        """Fila de una entrada en O(1) (caché que se comprueba a sí misma y se rehace si la lista cambió)."""
         e = self._by_id.get(eid)
-        return self.entries.index(e) if e is not None else -1
+        if e is None:
+            return -1
+        rows = getattr(self, "_rows", None)
+        r = rows.get(eid) if rows is not None else None
+        if r is None or r >= len(self.entries) or self.entries[r] is not e:
+            self._rows = {x.id: i for i, x in enumerate(self.entries)}
+            r = self._rows.get(eid, -1)
+        return r
 
     def touch(self, e: MediaEntry):
-        r = self.entries.index(e) if e in self.entries else -1
+        r = self.row_of(e.id)
         if r >= 0:
             self.dataChanged.emit(self.index(r, 0), self.index(r, len(COLUMNS) - 1))
             self.changedEntries.emit()
@@ -298,36 +310,53 @@ class MediaListModel(QAbstractTableModel):
         if schema > SCHEMA:
             raise ValueError(f"La lista es de una versión más nueva del programa (esquema {schema})")
         base = Path(src).parent
-        warn, paths, extra = [], [], []
-        for it in data["entradas"]:
-            if not isinstance(it, dict):
-                continue
-            p = str(it.get("ruta") or "")
-            if (not p or not os.path.exists(p)) and it.get("relativa"):
-                cand = os.path.normpath(base / str(it["relativa"]))
-                if os.path.exists(cand):
-                    p = cand
-            if not p:
-                continue
-            paths.append(p)
-            extra.append(it)
+        # 1) Se valida y se resuelve TODO en una estructura aparte; la lista actual no se toca hasta el final,
+        #    así una lista dañada nunca deja la lista vacía o a medias.
+        try:
+            parsed, mapping = [], {}
+            for it in data["entradas"]:
+                if not isinstance(it, dict):
+                    continue
+                orig = str(it.get("ruta") or "")
+                p = orig
+                rel = it.get("relativa")
+                if (not p or not os.path.exists(p)) and isinstance(rel, str) and rel:
+                    cand = os.path.normpath(base / rel)
+                    if os.path.exists(cand):
+                        p = cand
+                if not p:
+                    continue
+                if orig:
+                    mapping[orig] = p
+                st = it.get("estado")
+                lp = it.get("ultima_posicion")
+                parsed.append((p, {"favorite": bool(it.get("favorito")),
+                                   "status": st if st in STATUSES else "sin_revisar",
+                                   "markers": int(it.get("marcadores") or 0),
+                                   "note": str(it.get("nota") or ""),
+                                   "last_pos": float(lp) if isinstance(lp, (int, float)) and not
+                                   isinstance(lp, bool) else None}))
+            filt = data.get("filtros") or {}
+            if not isinstance(filt, dict):
+                filt = {}
+            sel = data.get("seleccion")
+            sel = mapping.get(sel, sel) if isinstance(sel, str) else None  # la selección, con la misma reubicación
+            root = data.get("raiz") if isinstance(data.get("raiz"), str) else None
+        except (TypeError, ValueError, OverflowError) as e:
+            raise ValueError(f"La lista tiene entradas no válidas ({e}); no se ha cambiado la lista actual") from e
+        # 2) Solo ahora se sustituye la lista.
+        warn = []
         self.clear()
-        self.root = data.get("raiz")
-        entries = self.add_paths(paths, manual=bool(data.get("orden_manual")))
-        for e, it in zip(entries, extra):
-            e.favorite = bool(it.get("favorito"))
-            st = it.get("estado")
-            e.status = st if st in STATUSES else "sin_revisar"
-            e.markers = int(it.get("marcadores") or 0)
-            e.note = str(it.get("nota") or "")
-            lp = it.get("ultima_posicion")
-            e.last_pos = float(lp) if isinstance(lp, (int, float)) else None
+        self.root = root
+        entries = self.add_paths([p for p, _ in parsed], manual=bool(data.get("orden_manual")))
+        for e, (_p, v) in zip(entries, parsed):
+            e.favorite, e.status, e.markers, e.note, e.last_pos = (v["favorite"], v["status"], v["markers"],
+                                                                   v["note"], v["last_pos"])
             if e.missing:
                 warn.append(e.path)
         if entries:
             self.dataChanged.emit(self.index(0, 0), self.index(len(self.entries) - 1, len(COLUMNS) - 1))
-        sel = data.get("seleccion")
-        return (sel if isinstance(sel, str) else None), (data.get("filtros") or {}), warn
+        return sel, filt, warn
 
 
 class MediaFilterProxy(QSortFilterProxyModel):
@@ -435,6 +464,8 @@ def scan(folder: str, recursive: bool = False, on_batch: Callable[[list[str]], N
             continue
         subdirs = []
         for x in items:
+            if cancelled and cancelled():  # también dentro de una carpeta enorme
+                return {"found": found, "errors": errors, "skipped_loops": skipped, "paths": [], "cancelled": True}
             n = x.name
             if n.startswith(".") or n.startswith("~$"):
                 continue
@@ -453,7 +484,7 @@ def scan(folder: str, recursive: bool = False, on_batch: Callable[[list[str]], N
             except OSError as e:
                 errors.append(f"{x.path}: {e.strerror or e}")
         stack[0:0] = subdirs  # en profundidad, respetando el orden natural
-    if on_batch and buf:
+    if on_batch and buf and not (cancelled and cancelled()):
         on_batch(buf)
         buf = []
     return {"found": found, "errors": errors, "skipped_loops": skipped, "paths": buf}
