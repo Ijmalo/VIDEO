@@ -606,7 +606,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tb.addSeparator()
         self.info_btn = _tb("Ficha técnica", "info",
                             f"Formato, códec, frecuencia real, CFR/VFR, repetidos, EXIF y huella ({MOD}+I)",
-                            self.show_info, name="primary")
+                            name="primary", checkable=True)
+        # Conmutador: pulsar abre la ficha y volver a pulsar la cierra
+        self.info_btn.clicked.connect(lambda on: self.show_info() if on else self.hide_info())
         tb.addWidget(self.info_btn)
         tb.addSeparator()
 
@@ -1154,7 +1156,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         b.setObjectName("primary")
         b.setIcon(theme.icon("info", "#ffffff"))
         b.setProperty("iconName", "info")
-        b.clicked.connect(self.show_info)
+        b.clicked.connect(self.toggle_info)
         lay.addWidget(b)
         b2 = QPushButton("  Verificar integridad del original")
         b2.setIcon(theme.icon("shield-check"))
@@ -1359,7 +1361,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         sib.toggled.connect(lambda on: self.settings.setValue("files/siblings", "true" if on else "false"))
         self.recent_menu2 = m.addMenu("Abrir reciente")
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
-        m.addAction("Ficha técnica", self.show_info, "Ctrl+I")
+        m.addAction("Ficha técnica", self.toggle_info, "Ctrl+I")
         m.addAction("Verificar integridad del original", self.verify_hash)
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
@@ -3424,6 +3426,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         if self._info_dlg is None:
             self._info_dlg = InfoDialog(self.state, self.case, self)
+            self._info_dlg.shownChanged.connect(self._info_shown)
         self._info_dlg.case = self.case
         # la ficha ampliada necesita los metadatos y, en vídeo, el análisis: se piden ahora
         self.ensure_hash()
@@ -3436,6 +3439,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._info_dlg.refresh()
         self._info_dlg.show()
         self._info_dlg.raise_()
+
+    def hide_info(self):
+        if self._info_dlg is not None:
+            self._info_dlg.hide()
+
+    def toggle_info(self):
+        if self._info_dlg is not None and self._info_dlg.isVisible():
+            self.hide_info()
+        else:
+            self.show_info()
+
+    def _info_shown(self, on: bool):
+        if self.info_btn.isChecked() != on:
+            self.info_btn.setChecked(on)
 
     def _mag_changed(self, on: bool):
         for w in (self.mag_btn, self.mag_act):

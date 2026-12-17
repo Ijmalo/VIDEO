@@ -2059,8 +2059,10 @@ class MarksEditor(QDialog):
         shutil.rmtree(self.work, ignore_errors=True)  # temporales propios
         if getattr(self.host, "marks_editor", None) is self:
             self.host.marks_editor = None
-        super().closeEvent(e)
+        # No se llama a QDialog.closeEvent: este llama a reject(), que aquí vuelve a pedir close(); Qt corta
+        # esa vuelta y deja la ventana abierta (el botón «Cerrar» no cerraba). Se acepta el cierre aquí.
+        e.accept()
 
     def reject(self):
-        self.close()
+        self.close()  # Esc y «Cerrar» pasan por la misma comprobación de cambios
 

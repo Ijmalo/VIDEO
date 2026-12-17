@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableView, QTableWidget,
@@ -95,6 +95,16 @@ def _fill(t: QTableWidget, rows: list[tuple], help_col: int | None = None):
 
 
 class InfoDialog(QDialog):
+    shownChanged = Signal(bool)  # el botón «Ficha técnica» de la barra refleja si está abierta
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.shownChanged.emit(True)
+
+    def hideEvent(self, e):
+        super().hideEvent(e)
+        self.shownChanged.emit(False)
+
     def __init__(self, state, case, parent=None):
         super().__init__(parent)
         self.state = state
