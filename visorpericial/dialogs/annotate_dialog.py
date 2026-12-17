@@ -1510,8 +1510,13 @@ class MarksEditor(QDialog):
             return
         before = snapshot(self)
         self.doc.image = {}
+        turned = self.rot != self.sel.rotation % 360
+        self.rot = self.sel.rotation % 360  # también el giro de entrada, en la MISMA orden (se deshace de una vez)
         self.commit(before, "Restablecer ajustes")
         self.image_panel.refresh()
+        if turned:
+            self._relayer(force=True)
+            self.canvas.fit()
 
     def clear_marks(self):
         ms = [m for m in self.doc.marks if m.kind not in PRIVACY]

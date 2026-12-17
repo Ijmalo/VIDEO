@@ -674,3 +674,15 @@ def test_21_neighbor_and_counter_without_full_list(tmp_path, monkeypatch):
     panel.model.add_paths([str(_touch(tmp_path / "CAM150b.mp4"))])
     names = [e.name for e in panel.model.entries]
     assert names.index("CAM150b.mp4") == names.index("CAM150.mp4") + 1
+
+
+# ---------------------------------------------------------------- 23 · restablecer también el giro
+def test_23_reset_image_restores_input_rotation_in_one_step(editor):
+    ed = editor[0]
+    ed.rotate(90)
+    ed.doc.image = {"brillo": 10}
+    n = ed.undo.count()
+    ed.reset_image()
+    assert ed.rot == ed.sel.rotation % 360 and ed.doc.image == {} and ed.undo.count() == n + 1
+    ed.undo.undo()
+    assert ed.rot == 90 and ed.doc.image == {"brillo": 10}  # una sola orden deshace ambas cosas
