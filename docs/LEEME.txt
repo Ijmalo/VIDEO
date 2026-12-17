@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.9.2 (prototipo)
+VISOR PERICIAL 0.10.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,30 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.10.0
+----------------------
+- ABRIR PRIMERO: por defecto (modalidad Visualización) el archivo se ve al instante; la huella se calcula
+  en segundo plano y el análisis completo solo cuando se pide (Ver > Modalidad > Analizar archivo,
+  Ctrl/Cmd+Mayús+A). Al pasar deprisa de un archivo a otro no se analiza nada de lo descartado.
+- LISTA DE ARCHIVOS mixta (vídeos y fotos) con orden natural, filtros, favoritos y estado de revisión por
+  caso; pestaña de exploración que se reutiliza y «Fijar pestaña» (ahora Ctrl/Cmd+Alt+P).
+- AÑADIR MARCAS: botón del lápiz junto a la cámara (o Ctrl/Cmd+Mayús+E). Flechas rectas y curvas, líneas,
+  rectángulos, elipses, polígonos, textos, llamadas, sellos 1-2-3, regla, dibujo libre, resaltador,
+  pixelado, desenfoque y cubierta opaca. Capas, deshacer/rehacer y borrador automático. Perfiles de
+  exportación; «Compartir protegido» entrega solo la imagen aplanada y comprueba que lo tapado queda
+  tapado. Todo queda en la cadena de custodia (sin el texto de las marcas).
+- MARCADORES TEMPORALES (N), cronología con instante cero, hoja de contactos (Exportar), repetición de los
+  últimos segundos (R) y cámara lenta mientras se mantiene S.
+- MEDIR: varias mediciones guardadas por archivo, A±1 / B±1 y «Sensibilidad…». COMPARAR original y
+  ajustada (Ctrl/Cmd+Alt+C), HISTOGRAMA (Ctrl/Cmd+Alt+I), preajustes Matrícula / Semáforo / Zona oscura,
+  deshacer ajustes (Ctrl/Cmd+Alt+Z) y copiar solo los ajustes elegidos.
+- CASOS: gestor de casos (Ctrl/Cmd+Alt+K), color del caso activo, sesión guardada para continuar,
+  plantilla de los datos impresos y manifiesto de derivados con verificación de huellas.
+- VARIAS CÁMARAS: Ver > Comparar cámaras sincronizadas (Ctrl/Cmd+Alt+2), con desfase y deriva de los
+  relojes y «Sin imagen» donde una cámara no grabó.
+- Reproducir hacia atrás (Ctrl/Cmd+R), jog/shuttle, espacios de trabajo, densidad de la interfaz, buscar
+  cualquier comando (Ctrl/Cmd+Mayús+P) y centro de tareas (Ctrl/Cmd+Alt+T).
 
 Novedades de la 0.9.2 (correcciones de la auditoría de la 0.9.1)
 ---------------------------------------------------------------

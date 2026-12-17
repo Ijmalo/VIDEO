@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.9.2**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.10.0**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -23,6 +23,11 @@ de custodia.
 | Recodificación con perfiles (H.264, H.264 sin pérdida, H.265, FFV1, ProRes, todo-intra, MPEG-4 AVI), tramo, escala, desentrelazado y opción de aplicar los ajustes de imagen | FFmpeg, `-fps_mode passthrough` para no alterar la cadencia |
 | Exportar el fotograma actual (PNG/TIFF/JPG) o todos los del tramo, con su número en el nombre, ficha `.txt` y huella | FFmpeg (fotograma original, sin ajustes) |
 | Convertir fotos HEIC → JPG/PNG/TIFF conservando EXIF, por lotes | Pillow + pillow-heif |
+| **Añadir marcas** (fotograma o foto): flechas rectas y curvas, formas, textos, llamadas, sellos numerados, regla, dibujo libre, pixelado, desenfoque y cubierta opaca; capas, deshacer y borradores; perfiles de exportación y «Compartir protegido» que comprueba que lo tapado queda tapado | editor propio sobre la base exacta del fotograma |
+| Marcadores temporales (N) con categoría y comentario, cronología con instante cero, hoja de contactos, miniatura sobre la línea de tiempo, repetición instantánea (R), cámara lenta (S) | `marcadores.json` del caso |
+| Mediciones A/B guardadas con sensibilidad ±k fotogramas, comparador original/ajustada, histograma, preajustes y deshacer de ajustes | PTS reales del archivo |
+| Comparar dos cámaras sincronizadas (desfase y deriva con residuos, «Sin imagen» fuera de cobertura), reproducción hacia atrás, jog/shuttle, espacios de trabajo, buscar comando (Ctrl/Cmd+Mayús+P) | |
+| Gestor de casos con sesión, plantilla de datos impresos, manifiesto de derivados y su verificador | |
 | Caso y cadena de custodia: cada operación anota fecha, usuario, equipo, archivos, SHA-256 de entrada y salida, comando exacto y versiones; exportable a CSV/PDF; verificación de integridad del original | `registro_custodia.jsonl` |
 
 ## Descargar
