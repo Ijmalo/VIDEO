@@ -59,7 +59,7 @@ KEYS = {"V": "select", "A": "arrow", "C": "curve_arrow", "T": "text", "M": "mask
 PALETTE = ["#FFCC00", "#FF3B30", "#34C759", "#0A84FF", "#FFFFFF", "#000000", "#FF9500", "#AF52DE"]
 STYLE_KEYS_NO_TEXT = ("color", "width_rel", "opacity", "halo", "halo_color", "dash", "head", "fill", "font_rel",
                       "bold", "align", "bg", "border", "shape", "block_rel", "radius_rel", "mask_shape",
-                      "corner_rel")
+                      "corner_rel", "shadow")
 SENSITIVE_TOOLS = PRIVACY | {"crop"}  # tras usarlas no se recuerda la herramienta al volver a entrar
 
 
@@ -630,6 +630,8 @@ class PropsPanel(QScrollArea):
         for k, t in (("", "Sin halo"), ("#000000", "Halo oscuro"), ("#FFFFFF", "Halo claro")):
             self.halo.addItem(t, k)
         self.halo.activated.connect(self._halo)
+        self.shadow = QCheckBox("Sombra")
+        self.shadow.toggled.connect(lambda b: self._set_style("shadow", b))
         self.fill = ColorRow(allow_none=True)
         self.fill.picked.connect(lambda c: self._set_style("fill", c or None))
         self.font = QSpinBox()
@@ -674,7 +676,8 @@ class PropsPanel(QScrollArea):
                               ("color", "Color:", self.color), ("width", "Grosor:", self.width_),
                               ("opacity", "Opacidad:", self.opacity), ("dash", "Trazo:", self.dash),
                               ("head", "Punta:", self.head), ("reverse", "", self.reverse),
-                              ("halo", "Contorno:", self.halo), ("fill", "Relleno:", self.fill),
+                              ("halo", "Contorno:", self.halo), ("shadow", "", self.shadow),
+                              ("fill", "Relleno:", self.fill),
                               ("font", "Tamaño de letra:", self.font), ("bold", "", self.bold),
                               ("align", "Alineación:", self.align), ("bg", "Fondo:", self.bg),
                               ("border", "", self.border), ("shape", "Forma:", self.shape),
@@ -714,7 +717,7 @@ class PropsPanel(QScrollArea):
                 keys |= {"width"}
             if kind in LINEAR or kind in ("rect", "rrect", "ellipse", "triangle", "rhombus", "star", "impact",
                                           "polygon", "freehand"):
-                keys |= {"dash", "halo"}
+                keys |= {"dash", "halo", "shadow"}
             if kind in ("arrow", "line", "curve_arrow", "curve"):
                 keys |= {"head"} | ({"reverse"} if m is not None else set())
             if kind in ("rect", "rrect", "ellipse", "triangle", "rhombus", "star", "impact", "polygon"):
@@ -742,6 +745,7 @@ class PropsPanel(QScrollArea):
             self.dash.setCurrentIndex(max(0, self.dash.findData(st.get("dash", "solid"))))
             self.head.setCurrentIndex(max(0, self.head.findData(st.get("head", "end"))))
             self.halo.setCurrentIndex(max(0, self.halo.findData(st.get("halo_color", "#000000") if st.get("halo") else "")))
+            self.shadow.setChecked(bool(st.get("shadow")))
             self.fill.set_value(st.get("fill"))
             self.font.setValue(int(round(float(st.get("font_rel", 0.035)) * 1000)))
             self.bold.setChecked(bool(st.get("bold", True)))
@@ -792,6 +796,8 @@ class LayersPanel(QWidget):
         row = QHBoxLayout()
         for icon, tip, slot in (("arrow-up", "Subir (delante)", lambda: ed.reorder(1)),
                                 ("arrow-down", "Bajar (detrás)", lambda: ed.reorder(-1)),
+                                ("chevron-first", "Al frente", lambda: ed.reorder(10**6)),
+                                ("chevron-last", "Al fondo", lambda: ed.reorder(-10**6)),
                                 ("copy", "Duplicar (Ctrl+D)", ed.duplicate_selected),
                                 ("trash-2", "Borrar (Supr)", ed.delete_selected)):
             b = QToolButton()
@@ -960,6 +966,9 @@ class ExportDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        if any(m.kind == "mask" and m.visible for m in ed.doc.marks):
+            # con cubiertas, se prioriza la salida protegida (se puede cambiar)
+            self.profile.setCurrentIndex(self.profile.findData("protegido"))
         self.profile.currentIndexChanged.connect(self._profile)
         for w in (self.content, self.area, self.fmt, self.stamp_pos):
             w.currentIndexChanged.connect(self._update)
@@ -1123,8 +1132,9 @@ class MarksEditor(QDialog):
             bar.addWidget(b)
         dup = QAction(self)
         dup.setShortcut(QKeySequence("Ctrl+D"))
+        dup.setShortcutContext(Qt.WidgetShortcut)  # al escribir un texto mandan los atajos del campo
         dup.triggered.connect(self.duplicate_selected)
-        self.addAction(dup)
+        self._dup_act = dup
         exp = QAction(self)
         exp.setShortcut(QKeySequence("Ctrl+E"))
         exp.triggered.connect(self.export_copy)
@@ -1146,6 +1156,7 @@ class MarksEditor(QDialog):
 
         split = QSplitter(Qt.Horizontal)
         self.canvas = Canvas(self)
+        self.canvas.addAction(self._dup_act)
         self.canvas.zoomChanged.connect(self._update_status)
         split.addWidget(self.canvas)
         self.tabs = QTabWidget()
@@ -1430,11 +1441,12 @@ class MarksEditor(QDialog):
             return
         ms = self.doc.marks
         i = ms.index(m)
-        j = i + delta
+        same = [k for k, x in enumerate(ms) if (x.kind in PRIVACY) == (m.kind in PRIVACY)]
         # el orden se respeta dentro de cada grupo (ocultación / marcas)
-        while 0 <= j < len(ms) and (ms[j].kind in PRIVACY) != (m.kind in PRIVACY):
-            j += delta
-        if not 0 <= j < len(ms):
+        pos = same.index(i) + delta
+        pos = max(0, min(len(same) - 1, pos))
+        j = same[pos]
+        if j == i:
             return
         before = snapshot(self)
         ms.insert(j, ms.pop(i))
@@ -1762,7 +1774,8 @@ class MarksEditor(QDialog):
             "ajustes_editor": doc["image"] or "ninguno", "marcas": counts,
             "ocultaciones": sum(v for k, v in counts.items() if k in PRIVACY),
             "version_render": doc.get("render_version"), "comprobaciones": pub.checks,
-            "datos_impresos": bool(o["stamp"]), "estado": "Entrega completada",
+            "datos_impresos": bool(o["stamp"]),
+            "estado": "Entrega completada" if self.case.writable else "Registro pendiente",
         }
         if self.sel.kind == "video":
             details.update(fotograma=self.sel.ordinal, tiempo=self.sel.t, pts=self.sel.pts, pista=self.sel.stream_index,
@@ -1790,12 +1803,15 @@ class MarksEditor(QDialog):
             side.write_text("\n".join(lines) + "\n", encoding="utf-8")
             res.outputs.append(str(side))
         finish(self, self.case, SourceRef(self.sel.src, self.cap.sha), "Imagen con marcas", res, details)
+        pending = not self.case.writable
         self._last_export = pub.path
         self._dirty_saved = True
         self.undo.setClean()
         self.back_btn.setVisible(True)
         self._update_status()
-        self.status.setText(f"Exportado: {Path(pub.path).name}. Puede seguir editando o volver al visor.")
+        self.status.setText(f"Exportado: {Path(pub.path).name}. " + (
+            "⚠ Registro pendiente: el caso no admite escritura; se guardará al poder." if pending else
+            "Entrega completada. Puede seguir editando o volver al visor."))
         self.exported.emit(pub.path)
 
     # ---------------------------------------------------------- borradores

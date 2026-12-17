@@ -192,7 +192,9 @@ def marks_steps(S, W, label, prepare, expect_size):
         ed = W.marks_editor
         out = ed._last_export if ed else None
         if not out or not Path(out).is_file(): problem("no se exportó la copia con marcas"); return
-        if not Path(out).name.endswith("_ajustada_marcas.png"): problem(f"nombre inesperado: {Path(out).name}")
+        # con una cubierta, el perfil propuesto es «Compartir protegido»: solo la imagen, comprobada
+        if not Path(out).name.endswith("_protegida.png"): problem(f"nombre inesperado: {Path(out).name}")
+        if Path(out + ".txt").exists(): problem("la copia protegida lleva ficha .txt con rutas")
         im = Image.open(out)
         if im.size != expect_size: problem(f"tamaño de la copia {im.size}, se esperaba {expect_size}")
         mp = ed.export_map("completa")
@@ -206,6 +208,7 @@ def marks_steps(S, W, label, prepare, expect_size):
         if not d.get("filtros_visor"): problem("el registro no recoge las correcciones del visor")
         if d.get("marcas") != {"curve_arrow": 1, "mask": 1, "text": 1}: problem(f"marcas registradas: {d.get('marcas')}")
         if "Vehículo" in str(e): problem("el registro copia el texto de las marcas")
+        if not any("cubierta" in c for c in d.get("comprobaciones", [])): problem("no se comprobó la cubierta")
         if sha256(MK["path"]) != MK["sha"]: problem("el original cambió")
         sib = [p for p in Path(out).parent.iterdir() if p.name.endswith("_original.png")]
         if sib: problem(f"quedaron fotogramas limpios no pedidos: {sib}")

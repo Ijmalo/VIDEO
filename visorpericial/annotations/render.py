@@ -218,6 +218,18 @@ def _poly_path(pts, closed: bool) -> QPainterPath:
 
 
 def _draw_stroked(p: QPainter, path: QPainterPath, m: Mark, w: float, fill: QColor | None = None):
+    if m.style.get("shadow"):
+        sh = QColor(0, 0, 0, 110)
+        off = max(1.5, w * 0.8)
+        p.save()
+        p.translate(off, off)
+        sp = QPen(sh, w + (max(2.0, w * 0.9) if m.style.get("halo") else 0))
+        sp.setCapStyle(Qt.RoundCap)
+        sp.setJoinStyle(Qt.RoundJoin)
+        p.setPen(sp)
+        p.setBrush(QBrush(sh) if fill is not None else Qt.NoBrush)
+        p.drawPath(path)
+        p.restore()
     if m.style.get("halo"):
         hp = QPen(QColor(m.style.get("halo_color", "#000000")), w + max(2.0, w * 0.9))
         hp.setCapStyle(Qt.RoundCap)
@@ -232,7 +244,7 @@ def _draw_stroked(p: QPainter, path: QPainterPath, m: Mark, w: float, fill: QCol
 
 def _draw_heads(p: QPainter, pts, m: Mark, w: float):
     head = m.style.get("head", "end")
-    size = max(6.0, w * 4.5)
+    size = max(8.0, w * 4.5)
     col = QColor(m.style.get("color", "#FFCC00"))
     ends = []
     if head in ("end", "both"):
@@ -329,7 +341,7 @@ def paint_mark(p: QPainter, m: Mark, mp: G.Mapping):
     if k in ("arrow", "line", "curve_arrow", "curve") and len(m.pts) >= 2:
         pts = curve_points(m, mp)
         head = m.style.get("head", "end") if k in ("arrow", "curve_arrow") or m.style.get("head") != "none" else "none"
-        size = max(6.0, w * 4.5)
+        size = max(8.0, w * 4.5)
         line = list(pts)
         if head in ("end", "both"):
             line = _trim_end(line, size * 0.75)

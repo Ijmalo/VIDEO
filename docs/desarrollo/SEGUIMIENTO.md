@@ -129,7 +129,37 @@ recorte, flecha curva a ±1 px de la referencia, cubierta comprobada en la copia
 intacto) y el editor en `tests/test_v04.py` [código]; auditoría de interfaz con el flujo completo en
 fotograma y foto (dibujar con el ratón, deshacer/rehacer, cancelar el guardado, exportar, registro,
 volver al visor): 0 problemas [simulada]. 149 pytest correctas.
-## F4 · Editor completo y exportación verificable ○
+## F4 · Editor completo y exportación verificable ✓
+
+- ✓ Herramientas: seleccionar, flecha y línea (punta inicial/final/doble/ninguna, continuo/discontinuo/
+  puntos/raya-punto, Mayús a 45°, halo claro u oscuro, sombra), flecha curva y curva sin punta (invertir
+  sentido sin cambiar el trazado), rectángulo normal y redondeado, elipse/círculo, triángulo, rombo,
+  estrella, impacto, polígono (clic por vértice, doble clic o Intro cierra, Esc cancela), dibujo libre y
+  resaltador (suavizado y simplificado al soltar, sin oscurecer cruces), texto multilínea y llamada con
+  puntero, sellos numerados (1, 2… / A, B… / E1…; cambiar uno no renumera), pixelado, desenfoque y
+  cubierta opaca (rectángulo o elipse), regla en píxeles del ráster de referencia y zona de exportación.
+- ✓ Panel plegable Propiedades / Capas / Imagen: colores frecuentes, selector libre y HEX; estilos
+  recordados por herramienta (nunca textos); capas con grupos «Ocultación» y «Marcas», visibilidad,
+  bloqueo, duplicar (Ctrl+D), borrar, subir/bajar, al frente/al fondo; correcciones del editor (brillo,
+  contraste, gamma, saturación, nitidez, giro) que nunca afectan a las marcas.
+- ✓ Historial: cada arrastre o cambio de control es un paso; «Restablecer ajustes», «Quitar marcas» y
+  «Restaurar todo» diferenciados, confirmados y reversibles.
+- ✓ Perfiles: Copia rápida, Evidencia limpia (avisa que omite marcas y que lo tapado quedará visible),
+  Informe técnico (datos impresos en banda o recuadro), Presentación (JPG), Compartir protegido y
+  Personalizado; PNG, TIFF o JPG con calidad; vista previa con el mismo motor y tamaño final.
+- ✓ Compartir protegido (propuesto por defecto si hay cubiertas): exige una cubierta opaca visible,
+  entrega solo la imagen aplanada (sin ficha .txt, sin EXIF, en «compartir»), y reabre la copia para
+  comprobar que cada cubierta tapa el 100 % de su zona aunque haya marcas encima; si falla, no entrega.
+- ✓ Registro con fotograma, PTS, pista, índice, ajustes del visor y del editor, giro, zona, tipos y
+  número de marcas (nunca su texto), versión de composición, comprobaciones y estado
+  («Entrega completada» o «Registro pendiente» si el caso no admite escritura; la cola existente lo
+  guarda en cuanto se pueda).
+- ⚠ Pendiente para más adelante: ocultación con forma de polígono, perfiles «Comparativa» y «Secuencia»
+  (son de lotes, no del editor de una imagen) y asistente de lotes con marcas.
+
+Pruebas: `tests/test_f4.py` (A09 capas/deshacer/borrador, A11/A12 protegido y avisos, A13 banda de datos,
+zona y JPG, todas las formas) [código]; auditoría con el perfil protegido por defecto: 0 problemas
+[simulada]. 153 pytest correctas.
 ## F5 · Búsqueda visual y navegación temporal ○
 ## F6 · Análisis, medición y expedientes ○
 ## F7 · Multicámara, ergonomía y validación ○
