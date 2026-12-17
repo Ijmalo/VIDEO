@@ -5,6 +5,8 @@ import json
 import re
 import subprocess
 import sys
+import threading
+import time
 from functools import lru_cache
 
 from .paths import IS_WIN, find_exiftool, find_tool
@@ -30,9 +32,76 @@ def ffprobe() -> str:
     return p
 
 
+# ---------------------------------------------------------------- procesos ligados a un trabajo
+# Cada trabajo en segundo plano (jobs.Job) registra aquí, para su hilo, la función que dice si se ha
+# cancelado y la lista de procesos que ha lanzado. Así, al cambiar de archivo, cancelar un trabajo
+# detiene de verdad sus FFmpeg/ffprobe/exiftool en vez de dejarlos terminar inútilmente.
+_LOCAL = threading.local()
+
+
+class Cancelled(RuntimeError):
+    pass
+
+
+def bind_job(cancelled, procs: list) -> None:
+    _LOCAL.cancelled = cancelled
+    _LOCAL.procs = procs
+
+
+def unbind_job() -> None:
+    _LOCAL.cancelled = None
+    _LOCAL.procs = None
+
+
+def _track(proc: subprocess.Popen) -> None:
+    procs = getattr(_LOCAL, "procs", None)
+    if procs is not None:
+        procs.append(proc)
+        # si el trabajo ya estaba cancelado cuando se lanzó el proceso, se detiene enseguida
+        c = getattr(_LOCAL, "cancelled", None)
+        if c is not None and c():
+            kill(proc)
+
+
+def kill(proc: subprocess.Popen) -> None:
+    try:
+        if proc.poll() is None:
+            proc.kill()
+    except Exception:
+        pass
+
+
 def run(cmd: list[str], timeout: float | None = None, check: bool = True) -> subprocess.CompletedProcess:
-    res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
-                         timeout=timeout, creationflags=NO_WINDOW)
+    """Ejecuta y espera. Si el trabajo que lo llama se cancela, el proceso se detiene enseguida."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                            creationflags=NO_WINDOW)
+    _track(proc)
+    cancelled = getattr(_LOCAL, "cancelled", None)
+    t_end = time.monotonic() + timeout if timeout else None
+    try:
+        if cancelled is None:
+            out, err = proc.communicate(timeout=timeout)
+        else:
+            # se lee en un hilo para poder mirar la cancelación sin bloquear las tuberías
+            box: dict = {}
+            th = threading.Thread(target=lambda: box.update(r=proc.communicate()), daemon=True)
+            th.start()
+            while th.is_alive():
+                th.join(0.05)
+                if cancelled():
+                    kill(proc)
+                    th.join(5)
+                    raise Cancelled("Operación cancelada")
+                if t_end and time.monotonic() > t_end:
+                    kill(proc)
+                    th.join(5)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+            out, err = box.get("r", (b"", b""))
+    except subprocess.TimeoutExpired:
+        kill(proc)
+        proc.communicate()
+        raise
+    res = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
     if check and res.returncode != 0:
         err = res.stderr.decode("utf-8", "replace").strip().splitlines()
         raise RuntimeError("\n".join(err[-15:]) or f"Error ejecutando {cmd[0]}")
@@ -41,7 +110,10 @@ def run(cmd: list[str], timeout: float | None = None, check: bool = True) -> sub
 
 def popen(cmd: list[str], **kw) -> subprocess.Popen:
     kw.setdefault("stdin", subprocess.DEVNULL)
-    return subprocess.Popen(cmd, creationflags=NO_WINDOW, **kw)
+    kw.setdefault("creationflags", NO_WINDOW)
+    proc = subprocess.Popen(cmd, **kw)
+    _track(proc)
+    return proc
 
 
 @lru_cache(maxsize=None)

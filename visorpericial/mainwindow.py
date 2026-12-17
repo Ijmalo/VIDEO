@@ -169,6 +169,17 @@ class MainWindow(QMainWindow):
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"
+        # Modalidad de trabajo (qué tareas se lanzan al abrir) y perfil de rendimiento (cuántas a la vez).
+        # Son independientes de «Procesamiento» rápido/pericial, que decide la aceleración por hardware.
+        from .services import cache as idx_cache, perf, scheduler as sched_mod
+        _start = str(self.settings.value("workspace/start", "vista"))
+        if _start == "ultima":
+            _start = str(self.settings.value("workspace/last", "vista"))
+        self.modality = "analisis" if _start == "analisis" else "vista"
+        self.perf_key = str(self.settings.value("perf/profile", "auto") or "auto")
+        idx_cache.ENABLED = str(self.settings.value("cache/persist", "true")).lower() not in ("false", "0")
+        self.sched = sched_mod.Scheduler(limit=lambda: perf.resolve(self.perf_key).secondary_jobs, parent=self)
+        self._gen = 0  # generación del documento visible: los resultados de una anterior se descartan
         self.state = MediaState()
         self.tmp = Path(tempfile.mkdtemp(prefix="visorpericial_"))
         self.in_f: int | None = None
@@ -296,7 +307,8 @@ class MainWindow(QMainWindow):
         # Los codificadores por hardware se buscan al arrancar, en segundo plano, para que los
         # perfiles por hardware salgan los primeros (y por defecto) al exportar.
         jobs.start(lambda progress=None, cancelled=None: ops.register_hw_presets())
-        self.strips = StripCache()
+        from .services import perf as _perf
+        self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)
         self._scrub_idle.setSingleShot(True)
         self._scrub_idle.setInterval(120)
@@ -1050,7 +1062,49 @@ class MainWindow(QMainWindow):
         c.addSeparator()
         self.watch_act = c.addAction("Carpeta vigilada (procesar automáticamente)…", self.watch_folder)
         v = mb.addMenu("&Ver")
-        mm = v.addMenu("Modo de trabajo")
+        # Modalidad de trabajo: qué se calcula al abrir cada archivo (independiente de «Procesamiento»)
+        mo = v.addMenu("Modalidad")
+        g2 = QActionGroup(self)
+        self.modality_acts = {}
+        for key, text in (("vista", "Visualización: abrir y recorrer deprisa (análisis bajo demanda)"),
+                          ("analisis", "Análisis: huella, índice exacto y cadencia de cada archivo")):
+            a = mo.addAction(text, lambda k=key: self.set_modality(k))
+            a.setCheckable(True)
+            a.setChecked(self.modality == key)
+            g2.addAction(a)
+            self.modality_acts[key] = a
+        mo.addSeparator()
+        self.analyze_act = mo.addAction("Analizar archivo", lambda: self.set_modality("analisis"), "Ctrl+Shift+A")
+        mo.addAction("Volver al visor", lambda: self.set_modality("vista"))
+        mo.addSeparator()
+        so = mo.addMenu("Al abrir el programa")
+        g3 = QActionGroup(self)
+        start = str(self.settings.value("workspace/start", "vista"))
+        for key, text in (("vista", "Empezar en Visualización (recomendado)"), ("analisis", "Empezar en Análisis"),
+                          ("ultima", "Volver a la última usada")):
+            a = so.addAction(text, lambda k=key: self.settings.setValue("workspace/start", k))
+            a.setCheckable(True)
+            a.setChecked(start == key)
+            g3.addAction(a)
+        pm = v.addMenu("Rendimiento")
+        g4 = QActionGroup(self)
+        from .services import perf as _perf
+        for key in _perf.ORDER:
+            prof = _perf.resolve(key)
+            text = _perf.LABELS[key] + (f" (ahora: {_perf.auto_profile().label})" if key == "auto" else "")
+            a = pm.addAction(text, lambda k=key: self.set_perf_profile(k))
+            a.setCheckable(True)
+            a.setChecked(self.perf_key == key)
+            a.setToolTip(prof.description)
+            g4.addAction(a)
+        pm.addSeparator()
+        self.cache_act = pm.addAction("Guardar índices y análisis para volver a abrir más rápido",
+                                      self._toggle_cache_persist)
+        self.cache_act.setCheckable(True)
+        from .services import cache as _cache
+        self.cache_act.setChecked(_cache.ENABLED)
+        pm.addAction("Tamaño de la caché y vaciarla…", self.manage_cache)
+        mm = v.addMenu("Procesamiento")
         grp = QActionGroup(self)
         self.mode_acts = {}
         for key, text in (("rapido", "Rápido: tarjeta gráfica en todo lo posible (por defecto)"),
@@ -1177,6 +1231,18 @@ class MainWindow(QMainWindow):
         self.mode_lbl = QLabel("")
         self.mode_lbl.setCursor(Qt.PointingHandCursor)
         self.mode_lbl.mousePressEvent = lambda _e: self._mode_menu()
+        # estado del archivo visible: verificación del índice y si la vista está ajustada
+        self.idx_chip = QLabel("")
+        self.idx_chip.setObjectName("chip")
+        self.adj_chip = QLabel("")
+        self.adj_chip.setObjectName("chip")
+        self.modality_lbl = QLabel("")
+        self.modality_lbl.setCursor(Qt.PointingHandCursor)
+        self.modality_lbl.mousePressEvent = lambda _e: self.set_modality(
+            "vista" if self.modality == "analisis" else "analisis")
+        sb.addPermanentWidget(self.idx_chip)
+        sb.addPermanentWidget(self.adj_chip)
+        sb.addPermanentWidget(self.modality_lbl)
         sb.addPermanentWidget(self.mode_lbl)
         self.watch_lbl = QLabel("")
         self.watch_lbl.setCursor(Qt.PointingHandCursor)
@@ -1189,6 +1255,8 @@ class MainWindow(QMainWindow):
         sb.addPermanentWidget(self.zoom_lbl)
         self._update_case_lbl()
         self._update_mode_lbl()
+        self._update_modality_lbl()
+        self._update_status_chips()
 
     # ================================================================== tema y capas
     def set_theme(self, name: str):
@@ -1506,6 +1574,7 @@ class MainWindow(QMainWindow):
         self._jobs = []
         self.state.reset()
         self.state.path = str(Path(path).resolve())
+        self._new_generation()
         self.state.is_image = media.is_image(path)
         self.state.opened_at = datetime.now().astimezone().isoformat(timespec="seconds")
         self.state.file_sig = file_sig(self.state.path)
@@ -1577,17 +1646,16 @@ class MainWindow(QMainWindow):
         self._set_enabled(True)
         self.state.changed.emit()
 
+        self._update_status_chips()
         if saved:
             self._restore_doc(saved, ui)
             return
-        self.hash_bar.setValue(0)
-        self.hash_bar.show()
-        self._jobs.append(jobs.start(file_hashes, self.state.path,
-                                     on_done=lambda h, p=self.state.path, c=self.case: self._hash_done(h, p, c),
-                                     on_progress=lambda v: self.hash_bar.setValue(int(v * 100)),
-                                     on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
-        self._jobs.append(jobs.start(self._probe_job, self.state.path, on_done=self._probe_done,
-                                     on_fail=lambda m: QMessageBox.warning(self, "Abrir", m)))
+        # Solo lo imprescindible para ver y navegar: la ficha básica (ffprobe). La huella, el índice de
+        # paquetes, los metadatos ampliados, la tira de miniaturas y el análisis esperan a que el usuario
+        # se quede en el archivo (y se cancelan si pasa al siguiente). Ver _after_probe.
+        self._schedule_hash()
+        self._submit_doc(self._probe_job, self.state.path, priority=self._S.VIEW, name="ficha básica",
+                         on_done=self._probe_done, on_fail=lambda m: QMessageBox.warning(self, "Abrir", m))
 
     def _view_limits(self) -> tuple[int, int]:
         """Tamaño máximo de la vista de fotos. Sin tarjeta gráfica (máquina virtual, escritorio remoto)
@@ -1654,15 +1722,10 @@ class MainWindow(QMainWindow):
         if st.hashes:
             self.hash_lbl.setText(st.hashes["sha256"])
         else:
-            self.hash_bar.setValue(0)
-            self.hash_bar.show()
-            self._jobs.append(jobs.start(file_hashes, st.path,
-                                         on_done=lambda h, p=st.path, c=self.case: self._hash_done(h, p, c),
-                                         on_progress=lambda v: self.hash_bar.setValue(int(v * 100)),
-                                         on_fail=lambda m: self.hash_lbl.setText("Error: " + m)))
-        if st.info is None and not st.exif:
-            self._jobs.append(jobs.start(self._probe_job, st.path, on_done=self._probe_done,
-                                         on_fail=lambda m: QMessageBox.warning(self, "Abrir", m)))
+            self._schedule_hash()
+        if st.info is None and not st.exif_basic and not st.exif:
+            self._submit_doc(self._probe_job, st.path, priority=self._S.VIEW, name="ficha básica",
+                             on_done=self._probe_done, on_fail=lambda m: QMessageBox.warning(self, "Abrir", m))
         else:
             self._update_file_meta()
             self._show_gps()
@@ -1670,8 +1733,7 @@ class MainWindow(QMainWindow):
             self.timeline.set_keyframes([idx.times[k] for k in idx.keyframes if k < len(idx.times)])
             if st.analysis:
                 self._show_analysis(st.analysis)
-            elif not st.is_image and st.info and media.main_video_stream(st.info) and not st.analysis_error:
-                self._start_analysis(st.path)
+            self._after_probe(restoring=True)
         self.in_f, self.out_f = ui.get("in_f"), ui.get("out_f")
         self.segments = list(ui.get("segments") or [])
         self._refresh_segments()
@@ -1691,70 +1753,220 @@ class MainWindow(QMainWindow):
         self.state.changed.emit()
         if st.is_image:
             QTimer.singleShot(200, self._photo_bar_update)
-        else:
-            self._start_strip()
+
+    # ================================================================== trabajos del documento (F1)
+    @property
+    def _S(self):
+        from .services import scheduler
+        return scheduler
+
+    def _doc_tag(self):
+        return ("doc", self.state.path, self._gen)
+
+    def _new_generation(self):
+        """Nuevo documento visible: se cancelan los trabajos pendientes o en marcha de los anteriores
+        (sondeos, índices, huellas, análisis, miniaturas) y se detienen sus procesos."""
+        self._gen += 1
+        keep = self._doc_tag()
+        self.sched.cancel(lambda t: isinstance(t.tag, tuple) and t.tag and t.tag[0] == "doc" and t.tag != keep)
+        self._hash_ticket = self._ana_ticket = None
+        self.ana_bar.hide()
+        self.hash_bar.hide()
+
+    def _submit_doc(self, fn, *args, priority, name, on_done=None, on_fail=None, on_progress=None,
+                    delay_ms: int = 0):
+        """Trabajo ligado al documento visible: si al terminar ya se ve otro, el resultado se descarta."""
+        tag = self._doc_tag()
+
+        def ok(res, tag=tag):
+            if tag == self._doc_tag() and on_done:
+                on_done(res)
+
+        def ko(msg, tag=tag):
+            if tag == self._doc_tag() and on_fail:
+                on_fail(msg)
+        return self.sched.submit(fn, *args, priority=priority, tag=tag, name=name, on_done=ok, on_fail=ko,
+                                 on_progress=(lambda v, tag=tag: tag == self._doc_tag() and on_progress(v))
+                                 if on_progress else None, delay_ms=delay_ms)
+
+    def _dwell_ms(self, kind: str) -> int:
+        """Cuánto esperar sobre un archivo antes de lanzar cada trabajo secundario (navegar deprisa no
+        lanza nada). En la modalidad Análisis se lanza casi enseguida."""
+        if self.modality == "analisis":
+            return {"hash": 350, "index": 0, "meta": 350, "strip": 350, "analysis": 350}[kind]
+        return {"hash": 2000, "index": 350, "meta": 600, "strip": 1000, "analysis": 0}[kind]
+
+    def _schedule_hash(self, now: bool = False):
+        st = self.state
+        if not st.path or st.hashes:
+            return
+        t = getattr(self, "_hash_ticket", None)
+        if t is not None and not t.cancelled and not t.finished:
+            if not now or t.running:
+                return
+            t.cancel()  # estaba esperando: se lanza ya, con prioridad de petición expresa
+        self.hash_lbl.setText("calculando…" if now or self.modality == "analisis" else
+                              "pendiente: se calcula al quedarse en el archivo")
+        path, case = st.path, self.case
+
+        def started_progress(v):
+            self.hash_bar.show()
+            self.hash_bar.setValue(int(v * 100))
+        self._hash_ticket = self._submit_doc(
+            file_hashes, path, priority=self._S.EXPLICIT if now else self._S.BACKGROUND, name="huella",
+            delay_ms=0 if now else self._dwell_ms("hash"),
+            on_done=lambda h, p=path, c=case: self._hash_done(h, p, c),
+            on_progress=started_progress, on_fail=lambda m: self.hash_lbl.setText("Error: " + m))
+
+    def ensure_hash(self):
+        """Una operación va a necesitar la huella: si aún no está, se calcula ya."""
+        self._schedule_hash(now=True)
 
     @staticmethod
     def _probe_job(path, progress=None, cancelled=None):
+        """Ficha básica: ffprobe y, en fotos, la orientación y datos EXIF que lee Pillow (rápido)."""
         try:
             info = media.probe(path)
         except Exception as e:  # noqa: BLE001
             info = {"error": str(e)}
-        idx = media.FrameIndex()
-        if not media.is_image(path) and info and "error" not in info:
-            try:
-                idx = media.packet_index(path, info)
-            except Exception:
-                pass
-        exif = tools.exiftool_json(path)
         image = media.is_image(path) or media.probe_says_image(info)
-        basic = ops.pillow_exif(path) if image and not exif else None
+        basic = ops.pillow_exif(path) if image else None
+        return path, info, basic
+
+    @staticmethod
+    def _meta_job(path, info, image, progress=None, cancelled=None):
+        """Metadatos ampliados (exiftool) y ubicación: no hacen falta para ver el archivo."""
+        exif = tools.exiftool_json(path)
         try:
-            gps = geo.locate(path, info if info and "error" not in info else None, image)
+            gps = geo.locate(path, info, image)
         except Exception:
             gps = None
-        return path, info, idx, exif, basic, gps
+        return path, exif, gps
+
+    @staticmethod
+    def _index_job(path, info, progress=None, cancelled=None):
+        """Índice de paquetes (rápido, provisional) y, si ya se analizó antes este mismo archivo, el
+        análisis guardado en la caché (se reconoce por tamaño, fecha y muestras del contenido)."""
+        from .services import cache
+        fp = cache.sample_fingerprint(path)
+        an = cache.load("analisis", path, fp)
+        if an:
+            a = cache.analysis_from_dict(an)
+            return path, a.to_index(), a
+        d = cache.load("paquetes", path, fp)
+        if d:
+            return path, cache.index_from_dict(d), None
+        idx = media.packet_index(path, info)
+        if fp and cache.sample_fingerprint(path) == fp and len(idx):
+            cache.save("paquetes", path, fp, cache.index_to_dict(idx))
+        return path, idx, None
+
+    @staticmethod
+    def _analysis_job(path, info, progress=None, cancelled=None):
+        from .services import cache
+        fp = cache.sample_fingerprint(path)
+        a = media.analyze_frames(path, info, progress=progress, cancelled=cancelled)
+        if not a.cancelled and fp and cache.sample_fingerprint(path) == fp:
+            cache.save("analisis", path, fp, cache.analysis_to_dict(a))
+        return a
 
     def _probe_done(self, res):
-        path, info, idx, exif, basic, gps = res
+        path, info, basic = res
         if path != self.state.path:
             return
         self.state.info = info if info and "error" not in info else None
-        self.state.exif = exif
         self.state.exif_basic = basic
-        self.state.gps = gps
-        self._show_gps()
         if not self.state.is_image and media.probe_says_image(self.state.info):
             # Sin extensión conocida, pero FFmpeg dice que es una imagen: pasar a modo foto.
             self.state.is_image = True
-            idx = media.FrameIndex()
+            self.state.index = media.FrameIndex()
             self._apply_mode()
         if self.state.is_image:
             QTimer.singleShot(200, self._photo_bar_update)
-        if not self.state.analysis:
-            self.state.index = idx
-        self.timeline.set_keyframes([idx.times[k] for k in idx.keyframes if k < len(idx.times)])
         self._update_file_meta()
         self.state.changed.emit()
         if info and "error" in info and not self.state.is_image:
             QMessageBox.warning(self, "Abrir", "FFmpeg no reconoce este archivo:\n" + info["error"])
             return
-        if not self.state.is_image and self.state.info and media.main_video_stream(self.state.info) \
-                and self.state.analysis is None:
-            self._start_analysis(path)
-        self._start_strip()
+        self._after_probe()
 
-    def _start_analysis(self, path: str):
+    def _after_probe(self, restoring: bool = False):
+        """Trabajos secundarios del documento, cada uno tras su espera (ver _dwell_ms)."""
+        st = self.state
+        if not st.path:
+            return
+        video = not st.is_image and st.info and media.main_video_stream(st.info)
+        if st.exif is None and st.gps is None:
+            self._submit_doc(self._meta_job, st.path, st.info, st.is_image, priority=self._S.OPPORTUNISTIC,
+                             name="metadatos", delay_ms=self._dwell_ms("meta"), on_done=self._meta_done)
+        if not video:
+            self._update_status_chips()
+            return
+        if not len(st.index) and not st.analysis:
+            self._submit_doc(self._index_job, st.path, st.info, priority=self._S.BACKGROUND, name="índice",
+                             delay_ms=self._dwell_ms("index"), on_done=self._index_done)
+        elif self.modality == "analisis" and st.analysis is None and not st.analysis_error:
+            self._start_analysis(st.path)
+        self._start_strip(delay_ms=self._dwell_ms("strip"))
+        self._update_status_chips()
+
+    def _meta_done(self, res):
+        path, exif, gps = res
+        if path != self.state.path:
+            return
+        self.state.exif = exif
+        self.state.gps = gps
+        self._show_gps()
+        self.state.changed.emit()
+
+    def _index_done(self, res):
+        path, idx, an = res
+        if path != self.state.path:
+            return
+        if an is not None and self.state.analysis is None:
+            # análisis ya hecho antes con este mismo contenido: se recupera de la caché
+            self.state.index = media.FrameIndex()
+            self._analysis_done(an, path, self.case, from_cache=True)
+        elif not self.state.analysis:
+            self.state.index = idx
+            self.timeline.set_keyframes([idx.times[k] for k in idx.keyframes if k < len(idx.times)])
+            if self.modality == "analisis" and not self.state.analysis_error:
+                self._start_analysis(path)
+        self._update_status_chips()
+        self.state.changed.emit()
+
+    def request_analysis(self, quiet: bool = False):
+        """«Analizar archivo»: lanza (si falta) el análisis completo del archivo visible, con prioridad
+        de petición expresa. No cambia nada de lo que se está viendo."""
+        st = self.state
+        if not st.path or st.is_image or not st.info or not media.main_video_stream(st.info):
+            return
+        self.ensure_hash()
+        if st.analysis is None and not st.analysis_error:
+            self._start_analysis(st.path, explicit=True)
+        elif not quiet and st.analysis is not None:
+            toast(self, "Análisis", "Este archivo ya está analizado.")
+
+    def _start_analysis(self, path: str, explicit: bool = False):
         if not path:
             return
+        t = getattr(self, "_ana_ticket", None)
+        if t is not None and not t.cancelled and not t.finished:
+            if not explicit or t.running:
+                return
+            t.cancel()
         self.ana_bar.setValue(0)
         self.ana_bar.show()
         self.verdict_lbl.setText("Analizando la cadencia de fotogramas…")
         self.state.analysis_running = True
-        self._jobs.append(jobs.start(media.analyze_frames, path, self.state.info,
-                                     on_done=lambda a, p=path, c=self.case: self._analysis_done(a, p, c),
-                                     on_fail=lambda m, p=path: self._analysis_failed(m, p),
-                                     on_progress=self._analysis_progress))
+        self._ana_ticket = self._submit_doc(
+            self._analysis_job, path, self.state.info,
+            priority=self._S.EXPLICIT if explicit else self._S.BACKGROUND, name="análisis",
+            delay_ms=0 if explicit else self._dwell_ms("analysis"),
+            on_done=lambda a, p=path, c=self.case: self._analysis_done(a, p, c),
+            on_fail=lambda m, p=path: self._analysis_failed(m, p),
+            on_progress=self._analysis_progress)
+        self._update_status_chips()
 
     def _show_analysis(self, a):
         if a.count and not a.partial:
@@ -1801,7 +2013,7 @@ class MainWindow(QMainWindow):
         self.ana_bar.setValue(int(v * 100))
         self.state.analysisProgress.emit(v)
 
-    def _analysis_done(self, a, path: str | None = None, case=None):
+    def _analysis_done(self, a, path: str | None = None, case=None, from_cache: bool = False):
         if path is not None and path != self.state.path:
             return  # era de otra pestaña: se repetirá al volver a ella
         self.ana_bar.hide()
@@ -1815,12 +2027,18 @@ class MainWindow(QMainWindow):
         if hasattr(self, "meas_rows"):
             self._update_measure()
         self.state.changed.emit()
+        self._update_status_chips()
         st = a.stats()
+        det = {k: st.get(k) for k in ("frames", "nominal_fps", "real_fps", "fps_from_median", "cfr",
+                                      "exact_duplicates", "near_duplicates", "gaps")}
+        if from_cache and self.modality != "analisis":
+            return  # revisitar un archivo ya analizado no añade asientos al registro
+        if from_cache:
+            det["origen"] = ("resultado guardado de un análisis anterior de este mismo archivo (mismo tamaño, "
+                             "fecha y muestras del contenido)")
         # el registro va al caso que estaba activo al lanzar el análisis (no al que haya ahora)
         (case or self.case).log("Análisis de fotogramas", entrada=self.state.path, entrada_sha256=self.state.sha256,
-                      detalles={k: st.get(k) for k in ("frames", "nominal_fps", "real_fps", "fps_from_median", "cfr",
-                                                       "exact_duplicates", "near_duplicates", "gaps")},
-                      modo="pericial")  # el análisis lo hace siempre el procesador
+                                detalles=det, modo="pericial")  # el análisis lo hace siempre el procesador
         if level != "ok":
             toast(self, "Atención a la cadencia de fotogramas", text, level="warn" if level == "aviso" else "alert",
                   timeout_ms=12000)
@@ -2090,7 +2308,7 @@ class MainWindow(QMainWindow):
             return None
         return strip.image_near(t)
 
-    def _start_strip(self):
+    def _start_strip(self, delay_ms: int = 0):
         st = self.state
         if st.is_image or not st.path or not st.info or not media.main_video_stream(st.info):
             return
@@ -2105,7 +2323,7 @@ class MainWindow(QMainWindow):
             self.strips.put(strip)
         if strip.done or strip.failed:
             return
-        self._jobs.append(jobs.start(strip.build))
+        self._submit_doc(strip.build, priority=self._S.OPPORTUNISTIC, name="miniaturas", delay_ms=delay_ms)
 
     def _target_time(self) -> float | None:
         """Posición pedida más reciente (aunque mpv aún no haya llegado) o la actual."""
@@ -2399,6 +2617,10 @@ class MainWindow(QMainWindow):
         self._adj_timer.start()
 
     def _apply_filters_now(self):
+        self._update_status_chips()
+        self._apply_filters_now2()
+
+    def _apply_filters_now2(self):
         """Todos los ajustes (brillo, contraste, gamma, saturación, nitidez, niveles, curva, grises y
         ecualizar histograma) van en un sombreador de la tarjeta gráfica cuyo código no cambia al
         mover un control (los valores van en una textura): mpv reutiliza el programa compilado. Las
@@ -2598,9 +2820,23 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, APP_NAME, "Esta función es para vídeo. Para fotos use «Fotos».")
             return False
         if not len(self.state.index):
-            QMessageBox.information(self, APP_NAME, "Espere a que termine de leerse el archivo.")
+            self.ensure_index()
+            QMessageBox.information(self, APP_NAME, "Se está leyendo el índice de fotogramas del archivo. "
+                                                    "Vuelva a intentarlo en un momento.")
             return False
+        self.ensure_hash()  # la operación lo registrará con la huella del original
         return True
+
+    def ensure_index(self):
+        """Pide ya el índice de fotogramas (sin esperar a que el usuario se quede en el archivo)."""
+        st = self.state
+        if st.is_image or not st.info or len(st.index) or st.analysis:
+            return
+        if any(t.name == "índice" for t in self.sched.pending(self._doc_tag()) if t.running):
+            return
+        self.sched.cancel(lambda t: t.tag == self._doc_tag() and t.name == "índice")
+        self._submit_doc(self._index_job, st.path, st.info, priority=self._S.EXPLICIT, name="índice",
+                         on_done=self._index_done)
 
     def _need_range(self, what: str) -> tuple[int, int] | None:
         r = self._range()
@@ -2616,6 +2852,14 @@ class MainWindow(QMainWindow):
         if self._info_dlg is None:
             self._info_dlg = InfoDialog(self.state, self.case, self)
         self._info_dlg.case = self.case
+        # la ficha ampliada necesita los metadatos y, en vídeo, el análisis: se piden ahora
+        self.ensure_hash()
+        if self.state.exif is None and self.state.gps is None:
+            self.sched.cancel(lambda t: t.tag == self._doc_tag() and t.name == "metadatos" and not t.running)
+            self._submit_doc(self._meta_job, self.state.path, self.state.info, self.state.is_image,
+                             priority=self._S.EXPLICIT, name="metadatos",
+                             on_done=lambda r: (self._meta_done(r), self._info_dlg and self._info_dlg.refresh()))
+        self.request_analysis(quiet=True)
         self._info_dlg.refresh()
         self._info_dlg.show()
         self._info_dlg.raise_()
@@ -3473,8 +3717,123 @@ class MainWindow(QMainWindow):
         "<br><br>Cada anotación del registro de custodia indica el modo en que se hizo. En Procesar vídeo y en "
         "Recodificar varios, «Usar modo pericial aquí» lo aplica solo a esa función.")
 
+    # ================================================================== modalidad y rendimiento (F1)
+    def set_modality(self, m: str):
+        """Visualización ⇄ Análisis sin recargar nada: se conservan archivo, posición, pausa, velocidad,
+        zoom, ajustes, tramos y mediciones. Al pasar a Análisis se lanza lo que falte del archivo visible."""
+        if m not in ("vista", "analisis"):
+            return
+        changed = m != self.modality
+        self.modality = m
+        self.settings.setValue("workspace/last", m)
+        for k, a in getattr(self, "modality_acts", {}).items():
+            a.setChecked(k == m)
+        self._update_modality_lbl()
+        if m == "analisis":
+            st = self.state
+            if st.path:
+                self.ensure_hash()
+                if not st.is_image:
+                    if len(st.index) or st.analysis:
+                        self.request_analysis(quiet=True)
+                    else:
+                        self.ensure_index()
+            if self.dock.isHidden():
+                self.dock.show()
+                self.panel_act.setChecked(True)
+        if changed:
+            toast(self, "Modalidad", "Análisis: se calcula la huella, el índice exacto y la cadencia del archivo."
+                  if m == "analisis" else "Visualización: los archivos se abren sin analizarlos. Use «Analizar "
+                                          "archivo» (Ctrl+Mayús+A) cuando lo necesite.")
+        self._update_status_chips()
+
+    def _update_modality_lbl(self):
+        if not hasattr(self, "modality_lbl"):
+            return
+        a = self.modality == "analisis"
+        self.modality_lbl.setText("🔬 Análisis" if a else "👁 Visualización")
+        self.modality_lbl.setToolTip(("Modalidad Análisis: cada archivo se verifica al abrirlo." if a else
+                                      "Modalidad Visualización: abrir y recorrer deprisa; el análisis completo "
+                                      "se hace al pedirlo.") + "\nClic para cambiar")
+
+    def set_perf_profile(self, key: str):
+        from .services import perf
+        self.perf_key = key
+        self.settings.setValue("perf/profile", key)
+        self.strips.budget = perf.resolve(key).cache_bytes
+        self.strips.trim(keep=self.state.path)
+        self.sched._pump()
+        toast(self, "Rendimiento", f"{perf.LABELS[key]}: {perf.resolve(key).description}")
+
+    def _toggle_cache_persist(self, on: bool):
+        from .services import cache
+        cache.ENABLED = bool(on)
+        self.settings.setValue("cache/persist", "true" if on else "false")
+
+    def manage_cache(self):
+        from .services import cache
+        n = cache.size_bytes()
+        box = QMessageBox(self)
+        box.setWindowTitle("Caché")
+        box.setText(f"Índices y análisis guardados: {human_size(n)}.\nMiniaturas en memoria: "
+                    f"{human_size(self.strips.total_bytes())}.")
+        box.setInformativeText("La caché solo evita repetir trabajo al volver a abrir un archivo. Nunca sustituye a la "
+                               "huella SHA-256, que se calcula siempre sobre el archivo.")
+        clear = box.addButton("Vaciar", QMessageBox.DestructiveRole)
+        box.addButton("Cerrar", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is clear:
+            k = cache.clear()
+            self.strips.clear(keep=self.state.path)
+            toast(self, "Caché", f"Vaciada ({k} archivos de índice).")
+
+    def _update_status_chips(self):
+        """Estado del archivo visible en palabras: verificación del índice y ajustes de la vista."""
+        if not hasattr(self, "idx_chip"):
+            return
+        st = self.state
+        if not st.path or st.is_image:
+            self.idx_chip.setVisible(bool(st.path))
+            self.idx_chip.setText("Foto" if st.path else "")
+            self.idx_chip.setToolTip("")
+        else:
+            a = st.analysis
+            tip = ""
+            if a is not None and not a.cancelled:
+                stt = a.stats()
+                if a.decode_errors or a.partial:
+                    txt, tip = "⚠ Incompleto", "FFmpeg encontró errores al leer el archivo: puede faltar parte."
+                elif a.raw_stream:
+                    txt, tip = "⏱ Tiempo reconstruido", "Flujo sin contenedor: los tiempos los calcula FFmpeg."
+                elif stt.get("ties"):
+                    txt, tip = "⚠ PTS ambiguo", "Hay fotogramas con el mismo tiempo de presentación."
+                else:
+                    txt, tip = "✓ Verificado", "Índice exacto: todos los fotogramas decodificados."
+            elif st.analysis_running:
+                txt, tip = "… Verificando", "Analizando todos los fotogramas."
+            elif len(st.index):
+                txt, tip = "Índice provisional", ("Números de fotograma según los paquetes del archivo. "
+                                                  "«Analizar archivo» (Ctrl+Mayús+A) los verifica.")
+            else:
+                txt, tip = "Vista previa", "Aún no se ha leído el índice de fotogramas."
+            self.idx_chip.setText(txt)
+            self.idx_chip.setToolTip(tip)
+            self.idx_chip.setVisible(True)
+        adj = bool(st.path) and self._view_adjusted()
+        self.adj_chip.setText("Ajustada" if adj else ("Sin ajustes" if st.path else ""))
+        self.adj_chip.setToolTip("La vista tiene ajustes de imagen (solo en pantalla)." if adj else "")
+        self.adj_chip.setVisible(bool(st.path))
+
+    def _view_adjusted(self) -> bool:
+        try:
+            return bool(any(self.view_eq()) or self.sharpen.value() or self.lv_black.value()
+                        or self.lv_white.value() != 100 or self.curve.currentIndex() or self.histeq.isChecked()
+                        or self.gray.isChecked() or self.deint.isChecked() or int(self.rot.currentData() or 0) % 360)
+        except Exception:
+            return False
+
     def show_mode_help(self):
-        QMessageBox.information(self, "Modo de trabajo", self.MODE_HELP)
+        QMessageBox.information(self, "Procesamiento", self.MODE_HELP)
 
     def set_work_mode(self, mode: str):
         ops.MODE = mode
@@ -3482,13 +3841,14 @@ class MainWindow(QMainWindow):
         for k, a in getattr(self, "mode_acts", {}).items():
             a.setChecked(k == mode)
         self._update_mode_lbl()
-        toast(self, "Modo de trabajo", ops.MODE_NAMES[mode])
+        toast(self, "Procesamiento", ops.MODE_NAMES[mode])
 
     def _update_mode_lbl(self):
         fast = ops.MODE == "rapido"
-        self.mode_lbl.setText("⚡ Modo rápido" if fast else "⚖ Modo pericial")
-        self.mode_lbl.setToolTip(("Modo rápido: tarjeta gráfica en todo lo posible." if fast else
-                                  "Modo pericial: procesador donde la exactitud lo exige.") + "\nClic para cambiar")
+        self.mode_lbl.setText("⚡ Rápido" if fast else "⚖ Pericial")
+        self.mode_lbl.setToolTip(("Procesamiento rápido: tarjeta gráfica en todo lo posible." if fast else
+                                  "Procesamiento pericial: procesador donde la exactitud lo exige.")
+                                 + "\nClic para cambiar")
 
     def _mode_menu(self):
         from PySide6.QtWidgets import QMenu
@@ -3953,6 +4313,7 @@ class MainWindow(QMainWindow):
         if not len(self.state.index) or self.state.is_image:
             return
         self.meas[key] = self.current_frame()
+        self.request_analysis(quiet=True)  # la medición se valida con el índice exacto (se conserva el punto)
         self.tabs.setCurrentIndex(3)
         self._update_measure()
 

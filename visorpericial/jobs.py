@@ -20,22 +20,33 @@ class Job(QThread):
         self._args = args
         self._kwargs = kwargs
         self._cancel = False
+        self._procs: list = []  # procesos externos lanzados por este trabajo (se detienen al cancelar)
         _RUNNING.add(self)
         self.finished.connect(lambda: _RUNNING.discard(self))
 
     def cancel(self):
         self._cancel = True
+        from . import tools
+        for p in list(self._procs):
+            tools.kill(p)
 
     def is_cancelled(self) -> bool:
         return self._cancel
 
     def run(self):
+        from . import tools
+        tools.bind_job(self.is_cancelled, self._procs)
         try:
             res = self._fn(*self._args, progress=self.progress.emit, cancelled=self.is_cancelled, **self._kwargs)
             self.done.emit(res)
         except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
-            self.failed.emit(str(e))
+            if self._cancel:  # cancelado a propósito: no es un error que mostrar
+                self.failed.emit("Operación cancelada")
+            else:
+                traceback.print_exc()
+                self.failed.emit(str(e))
+        finally:
+            tools.unbind_job()
 
 
 def start(fn, *args, on_done=None, on_fail=None, on_progress=None, **kwargs) -> Job:

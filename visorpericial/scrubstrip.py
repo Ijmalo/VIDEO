@@ -43,9 +43,14 @@ class Strip:
         self._images: OrderedDict[int, object] = OrderedDict()
 
     # ------------------------------------------------------------------ consulta
+    max_bytes = 0  # tope de esta tira (lo fija la caché según el perfil de rendimiento); 0 = sin tope
+    _jpeg_bytes = 0
+
     @property
     def bytes(self) -> int:
-        return sum(len(j) for j in self.jpegs)
+        """Coste en memoria: las miniaturas comprimidas y las ya decodificadas (≈ ancho × alto × 4)."""
+        dec = sum(img.sizeInBytes() for img in self._images.values()) if self._images else 0
+        return self._jpeg_bytes + dec
 
     def covered_until(self) -> float:
         with self.lock:
@@ -78,7 +83,7 @@ class Strip:
             if img.isNull():
                 return None
             self._images[i] = img
-            while len(self._images) > 48:
+            while len(self._images) > 24:
                 self._images.popitem(last=False)
         else:
             self._images.move_to_end(i)
@@ -111,6 +116,7 @@ class Strip:
             nice = shutil.which("nice")
             pre = [nice, "-n", "10"] if nice else []
             proc = subprocess.Popen(pre + self.command(start), stdin=subprocess.DEVNULL, **kw)
+        tools._track(proc)  # se detiene al cancelar el trabajo (cambio de archivo)
         buf = b""
         n = 0
         try:
@@ -137,6 +143,12 @@ class Strip:
                     with self.lock:
                         self.times.append(t)
                         self.jpegs.append(jpg)
+                        self._jpeg_bytes += len(jpg)
+                    if self.max_bytes and self._jpeg_bytes > self.max_bytes:
+                        # tope de memoria del perfil: la tira se queda hasta aquí (después, mpv busca
+                        # el fotograma al soltar, como siempre)
+                        self.done = True
+                        return self
                     if progress and self.duration and n % 25 == 0:
                         progress(min(1.0, t / self.duration))
             proc.wait()
@@ -151,10 +163,12 @@ class Strip:
 
 
 class StripCache:
-    """Guarda las tiras de las últimas pestañas usadas (memoria acotada)."""
+    """Tiras de las últimas pestañas usadas, con un tope conjunto en bytes (LRU por coste): al pasar del
+    tope se quitan las usadas hace más tiempo, nunca la del archivo visible."""
 
-    def __init__(self, keep: int = KEEP):
+    def __init__(self, keep: int = KEEP, budget: int = 96 * 1024 * 1024):
         self.keep = keep
+        self.budget = budget
         self._d: OrderedDict[str, Strip] = OrderedDict()
 
     def get(self, path: str) -> Strip | None:
@@ -164,10 +178,27 @@ class StripCache:
         return s
 
     def put(self, strip: Strip):
+        strip.max_bytes = int(self.budget * 0.8)
         self._d[strip.path] = strip
         self._d.move_to_end(strip.path)
+        self.trim(keep=strip.path)
+
+    def trim(self, keep: str | None = None):
         while len(self._d) > self.keep:
             self._d.popitem(last=False)
+        for path in list(self._d):
+            if self.total_bytes() <= self.budget:
+                break
+            if path != keep:
+                self._d.pop(path, None)
+        s = self._d.get(keep) if keep else None
+        if s is not None:
+            s.max_bytes = int(self.budget * 0.8)
+
+    def clear(self, keep: str | None = None):
+        for path in list(self._d):
+            if path != keep:
+                self._d.pop(path, None)
 
     def drop(self, path: str):
         self._d.pop(path, None)

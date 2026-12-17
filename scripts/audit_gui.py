@@ -136,6 +136,52 @@ def run(W):
     steps = []
     def S(name, fn, wait=True, timeout=120):
         steps.append((name, fn, wait, timeout))
+    # ---------------- F1: modalidad Visualización (por defecto): recorrer sin analizar
+    F1 = {}
+    def vista_walk():
+        if W.modality != "vista": problem(f"la modalidad inicial no es Visualización ({W.modality})")
+        F1["log0"] = len(W.case.entries())
+        names = [str(A / "v1.mp4"), str(A / "v3.mp4"), str(FOT / "IMG_0001.jpg"), str(A / "v2.mkv")]
+        for k, f in enumerate(names * 3):
+            W.open_file(f, new_tab=False)
+            QApplication.instance().processEvents()
+        F1["last"] = names[-1]
+    S("visualización: pasar 12 archivos seguidos", vista_walk, wait=False)
+    def vista_check():
+        from visorpericial import jobs as _j
+        names = [t for t, how in W.sched.history]
+        if names.count("huella") or names.count("análisis"):
+            problem(f"al pasar deprisa se lanzaron huellas/análisis: {names}")
+        if Path(W.state.path).name != "v2.mkv": problem("no quedó abierto el último archivo")
+        if W.doc_tabs.count() != 1: problem(f"pestañas: {W.doc_tabs.count()} (se esperaba 1)")
+        if W.state.analysis is not None: problem("se analizó sin pedirlo")
+        if "Vista previa" not in W.idx_chip.text() and "provisional" not in W.idx_chip.text():
+            problem(f"indicador de estado inesperado: {W.idx_chip.text()}")
+    S("visualización: nada pesado al navegar", vista_check, wait=False)
+    S("visualización: quedarse en el archivo", lambda: None, timeout=30)
+    def vista_dwell():
+        st = W.state
+        if not st.hashes: problem("tras quedarse en el archivo no se calculó la huella")
+        if not len(st.index): problem("tras quedarse en el archivo no hay índice de fotogramas")
+        if st.analysis is not None: problem("se analizó sin pedirlo (Visualización)")
+        if "provisional" not in W.idx_chip.text(): problem(f"indicador: {W.idx_chip.text()} (se esperaba provisional)")
+        F1["t"] = W._target_time()
+        W.view.set_zoom(2.0) if hasattr(W.view, "set_zoom") else None
+        W.analyze_act.trigger()  # «Analizar archivo» (Ctrl+Mayús+A)
+    S("analizar archivo bajo demanda", vista_dwell, timeout=60)
+    def vista_analyzed():
+        st = W.state
+        if W.modality != "analisis": problem("«Analizar archivo» no pasó a Análisis")
+        if st.analysis is None: problem("«Analizar archivo» no analizó")
+        if "Verificado" not in W.idx_chip.text() and "PTS" not in W.idx_chip.text():
+            problem(f"indicador tras analizar: {W.idx_chip.text()}")
+        if Path(st.path).name != "v2.mkv": problem("al analizar cambió el archivo")
+        W.set_modality("vista")
+        if Path(W.state.path).name != "v2.mkv" or W.state.analysis is None:
+            problem("«Volver al visor» perdió el archivo o el análisis")
+        W.set_modality("analisis")  # el resto de la auditoría trabaja en Análisis
+        W.close_doc()
+    S("volver al visor conserva todo", vista_analyzed, wait=False)
     # ---------------- vídeo
     S("abrir vídeo MP4 con GPS", lambda: W.open_file(str(A / "v1.mp4")))
     S("esperar análisis", lambda: None, timeout=60)
@@ -457,7 +503,7 @@ def run(W):
     S("custodia: comprobar caso y fotograma registrados", case_chk, wait=False)
     # ---------------- modo rápido / modo pericial
     def mode1():
-        if W.mode_lbl.text() != "⚡ Modo rápido": problem(f"indicador de modo: {W.mode_lbl.text()}")
+        if W.mode_lbl.text() != "⚡ Rápido": problem(f"indicador de modo: {W.mode_lbl.text()}")
         e = [x for x in W.case.entries() if x.get("accion") == "Análisis de fotogramas"][-1]
         if not str(e.get("modo", "")).startswith("pericial"): problem(f"análisis registrado con modo {e.get('modo')}")
     S("modo: el análisis va siempre por procesador", mode1, wait=False)
@@ -473,7 +519,7 @@ def run(W):
     def mode3():
         e = W.case.entries()[-1]
         if not str(e.get("modo", "")).startswith("pericial"): problem(f"recodificación registrada con modo {e.get('modo')}")
-        if W.mode_lbl.text() != "⚖ Modo pericial": problem("indicador de modo pericial")
+        if W.mode_lbl.text() != "⚖ Pericial": problem("indicador de modo pericial")
         W.set_work_mode("rapido")
         def pre(d):
             if d.modebar.mode != "rapido": problem("Procesar vídeo no vuelve al modo rápido")
@@ -486,7 +532,7 @@ def run(W):
         e = W.case.entries()[-1]
         if not str(e.get("modo", "")).startswith("pericial"):
             problem(f"la recodificación con modo pericial solo aquí se registró como {e.get('modo')}")
-        if W.mode_lbl.text() != "⚡ Modo rápido": problem("el modo global cambió al usar el pericial solo aquí")
+        if W.mode_lbl.text() != "⚡ Rápido": problem("el modo global cambió al usar el pericial solo aquí")
     S("comprobar modo de la recodificación", mode4, wait=False)
     # ---------------- gestos del trackpad
     def pad1():
@@ -582,7 +628,8 @@ def run(W):
             problem("EXCEPCIÓN " + traceback.format_exc()[-800:])
         def waitdone():
             from visorpericial import jobs as _j
-            busy = bool(W.tasks.tasks) or any(j.isRunning() for j in list(_j._RUNNING)) or W._seek_busy
+            busy = (bool(W.tasks.tasks) or any(j.isRunning() for j in list(_j._RUNNING)) or W._seek_busy
+                    or bool(W.sched.pending()))
             if busy and time.time() - t0 < timeout:
                 QTimer.singleShot(200, waitdone); return
             if busy: problem(f"no terminó en {timeout}s")
