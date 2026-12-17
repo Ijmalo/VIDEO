@@ -1,0 +1,70 @@
+{
+ "sistema": {
+  "so": "Linux 6.18.44-fc-v2771",
+  "maquina": "x86_64",
+  "cpus": 4,
+  "python": "3.13.18"
+ },
+ "arranque_ms": 913,
+ "primera_imagen_ms": {
+  "video": {
+   "frio": {
+    "n": 8,
+    "mediana": 392.4,
+    "p95": 646.3,
+    "max": 646.3
+   },
+   "caliente": {
+    "n": 8,
+    "mediana": 429.7,
+    "p95": 632.4,
+    "max": 632.4
+   }
+  },
+  "foto": {
+   "frio": {
+    "n": 11,
+    "mediana": 280.4,
+    "p95": 2232.9,
+    "max": 2232.9
+   },
+   "caliente": {
+    "n": 8,
+    "mediana": 338.5,
+    "p95": 612.3,
+    "max": 612.3
+   }
+  }
+ },
+ "recorrido_100_archivos": {
+  "cambio_ms": {
+   "n": 300,
+   "mediana": 234.5,
+   "p95": 640.9,
+   "max": 655.4
+  },
+  "rss_mib_tras_cada_vuelta": [
+   502.7,
+   506.6,
+   514.3
+  ],
+  "trabajos_y_procesos": {
+   "job:_probe_job": 300,
+   "job:analyze_frames": 297,
+   "job:build": 297,
+   "job:file_hashes": 300,
+   "proc:exiftool": 600,
+   "proc:ffmpeg": 297,
+   "proc:ffprobe": 700,
+   "proc:nice": 297,
+   "proc:ps": 3
+  },
+  "pestanas": 1,
+  "hilos": 2
+ },
+ "reposo": {
+  "cpu_pct_capacidad_total": 13.05,
+  "rss_mib": 514.5,
+  "hilos": 2
+ }
+}
