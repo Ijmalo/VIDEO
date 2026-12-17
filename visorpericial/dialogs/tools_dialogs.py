@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 from .. import media, operations as ops
 from .save import ask_dir, ask_file
 from ..hashing import sha256
-from .ops_dialogs import finish, run_with_progress
+from .ops_dialogs import SanitizeCheck, finish, run_with_progress
 
 VIDEO_FILES = ("Vídeos (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.flv *.webm *.3gp *.m4v "
                "*.dav *.264 *.h264 *.265 *.hevc *.mxf);;Todos (*)")
@@ -64,6 +64,7 @@ class _Base(QDialog):
         bb.button(QDialogButtonBox.Ok).setObjectName("primary")
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
 
 
@@ -80,8 +81,10 @@ def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: di
 
     def write(r):
         shas, outs = r
+        from .ops_dialogs import sanitize_details
         case.log(action, entrada=" | ".join(inputs), entrada_sha256=" | ".join(shas), salidas=outs,
-                 comando=res.command, detalles=details, modo=modo or getattr(res, "mode", "") or None)
+                 comando=res.command, detalles=sanitize_details(res, details),
+                 modo=modo or getattr(res, "mode", "") or None)
     jobs.start(work, on_done=write)
 
 
@@ -440,6 +443,7 @@ class ExportFrameDialog(QDialog):
         bb.button(QDialogButtonBox.Ok).setObjectName("primary")
         bb.accepted.connect(lambda: (self.stamp_opts.save(), self.accept()))
         bb.rejected.connect(self.reject)
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
         self.setMinimumWidth(420)
         lay.setAlignment(Qt.AlignTop)
@@ -494,6 +498,7 @@ class FramesExportDialog(QDialog):
         bb.button(QDialogButtonBox.Ok).setObjectName("primary")
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
         self.setMinimumWidth(480)
 

@@ -22,6 +22,7 @@ class Result:
     command: list[str] | str
     notes: str = ""
     mode: str = ""  # modo de trabajo con que se hizo (si se eligió uno solo para esta función)
+    sanitized: bool = False  # se quitaron los metadatos de las copias (opción «Limpiar metadatos»)
 
 
 
@@ -1944,3 +1945,71 @@ def strip_metadata(src: str, out: Path, only_gps: bool = False) -> Result:
     if not Path(out).is_file():
         raise RuntimeError("ExifTool no creó la copia")
     return Result([str(out)], full)
+
+
+# --------------------------------------------------------------------------- 0.11: limpiar metadatos
+# Opción común a todas las exportaciones y a todo lo que se hace en lote: la copia sale sin EXIF, GPS,
+# XMP, IPTC, fechas, datos de la cámara ni comentarios. El original nunca se toca. Se conservan solo el
+# perfil de color y la orientación de las fotos (no identifican a nadie y sin ellos la imagen se vería
+# con otros colores o girada).
+SANITIZE = False
+AUDIO_EXTS = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".ac3", ".mka"}
+_SANITIZE_SKIP = {".csv", ".pdf", ".srt", ".ass", ".vtt", ".txt", ".json", ".html", ".sha256", ".md5"}
+
+
+def _sanitize_image(path: Path) -> list[str]:
+    cmd = tools.find_exiftool()
+    if not cmd:
+        raise RuntimeError("Hace falta ExifTool para limpiar los metadatos de las imágenes")
+    full = cmd + ["-all=", "-tagsfromfile", "@", "-icc_profile", "-orientation", "-overwrite_original",
+                  "-charset", "filename=utf8", str(path)]
+    tools.run(full, timeout=300)
+    return full
+
+
+def _sanitize_av(path: Path) -> list[str]:
+    tmp = path.with_name(f".{path.stem}.limpio{path.suffix}")
+    args = ["-i", str(path), "-map", "0", "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1",
+            "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
+            "-ignore_unknown", str(tmp)]
+    try:
+        full = run_ffmpeg(args, None, None)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return full
+
+
+def sanitize_output(path: str) -> list[list[str]]:
+    """Quita los metadatos de una copia ya creada (o de las imágenes y vídeos de una carpeta creada).
+    Devuelve los comandos usados, para el registro de custodia."""
+    from . import media
+    p = Path(path)
+    if p.is_dir():
+        cmds = []
+        for f in sorted(p.rglob("*")):
+            if f.is_file():
+                cmds += sanitize_output(str(f))
+        return cmds
+    ext = p.suffix.lower()
+    if not p.is_file() or ext in _SANITIZE_SKIP:
+        return []
+    if ext in media.IMAGE_EXTS or ext == ".gif":
+        return [_sanitize_image(p)]
+    if ext in media.VIDEO_EXTS or ext in AUDIO_EXTS:
+        return [_sanitize_av(p)]
+    return []
+
+
+def sanitize_result(res: "Result") -> "Result":
+    """Aplica `sanitize_output` a todas las salidas de una operación y lo anota en el resultado."""
+    cmds = []
+    for o in res.outputs:
+        cmds += sanitize_output(o)
+    res.sanitized = True
+    if cmds:
+        extra = " && ".join(" ".join(c) for c in cmds[:3]) + (f" && … ({len(cmds) - 3} más)" if len(cmds) > 3 else "")
+        res.command = (res.command if isinstance(res.command, str) else " ".join(res.command or [])) + " && " + extra
+    note = "Metadatos eliminados de la copia (EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios)."
+    res.notes = (res.notes + "\n" if res.notes else "") + note
+    return res

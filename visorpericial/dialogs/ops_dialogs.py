@@ -20,8 +20,12 @@ from ..media import human_time
 def _hashing(fn):
     """Envuelve la operación para que la huella SHA-256 de los archivos creados se calcule también en
     segundo plano (con vídeos de varios GB, calcularla al terminar congelaba la ventana)."""
+    sanitize = ops.SANITIZE  # la opción que estaba marcada al lanzar la operación
+
     def wrapped(*a, **k):
         res = fn(*a, **k)
+        if isinstance(res, ops.Result) and sanitize and not res.sanitized:
+            ops.sanitize_result(res)  # antes de la huella: la registrada es la de la copia ya limpia
         if isinstance(res, ops.Result):
             res.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(res.outputs)}
         return res
@@ -59,6 +63,54 @@ def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
     return job
 
 
+def sanitize_details(res, details: dict | None) -> dict | None:
+    """Detalles del registro de custodia, con la constancia de que se limpiaron los metadatos."""
+    if not getattr(res, "sanitized", False):
+        return details
+    return {**(details or {}), "metadatos": "eliminados de la copia (opción «Limpiar metadatos»)"}
+
+
+class SanitizeCheck(QCheckBox):
+    """Casilla «Limpiar metadatos», la misma en todas las ventanas de exportación y en lote: marcarla aquí
+    la marca en todas (es una sola preferencia, que se recuerda)."""
+    _all: list = []
+
+    def __init__(self, parent=None):
+        super().__init__("Limpiar metadatos: quitar EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios de la copia",
+                         parent)
+        self.setToolTip("El original no se toca. El registro de custodia anota que la copia se limpió y la huella "
+                        "de la copia ya limpia. Se conservan el perfil de color y la orientación de las fotos.")
+        self.setChecked(ops.SANITIZE)
+        self.toggled.connect(set_sanitize)
+        SanitizeCheck._all.append(self)
+
+
+def set_sanitize(on: bool):
+    """Cambia la preferencia «Limpiar metadatos» y la refleja en las casillas y el menú abiertos."""
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    on = bool(on)
+    ops.SANITIZE = on
+    for w in QApplication.topLevelWidgets():
+        st = getattr(w, "settings", None)
+        if isinstance(st, QSettings):
+            st.setValue("export/sanitize", "true" if on else "false")
+        act = getattr(w, "sanitize_act", None)
+        if act is not None and act.isChecked() != on:
+            act.setChecked(on)
+    alive = []
+    for c in SanitizeCheck._all:
+        try:
+            if c.isChecked() != on:
+                c.blockSignals(True)
+                c.setChecked(on)
+                c.blockSignals(False)
+            alive.append(c)
+        except RuntimeError:  # casilla de una ventana ya cerrada
+            pass
+    SanitizeCheck._all = alive
+
+
 def finish(parent, case, state, action: str, res: ops.Result, details: dict | None = None):
     from ..ui.feedback import folder_of, toast
     known = getattr(res, "hashes", None) or {}
@@ -72,7 +124,7 @@ def finish(parent, case, state, action: str, res: ops.Result, details: dict | No
         win = parent.window() if parent else None
         sha = win.sha_of(state.path) if win is not None and hasattr(win, "sha_of") else None
     case.log(action, entrada=state.path, entrada_sha256=sha, salidas=outs, comando=res.command,
-             detalles=details, modo=getattr(res, "mode", "") or None)
+             detalles=sanitize_details(res, details), modo=getattr(res, "mode", "") or None)
     names = ", ".join(Path(o["archivo"]).name for o in outs[:3]) + (f" y {len(outs) - 3} más" if len(outs) > 3 else "")
     text = names + (f"\n{res.notes}" if res.notes else "")
     toast(parent, f"{action}: terminado", text, level="warn" if res.notes else "ok",
@@ -155,6 +207,7 @@ class CutDialog(QDialog):
         bb.button(QDialogButtonBox.Ok).setText("Recortar")
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
 
     def go(self):
@@ -261,6 +314,7 @@ class RemuxDialog(QDialog):
         bb.button(QDialogButtonBox.Ok).setText("Convertir")
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
 
     def go(self):
@@ -327,9 +381,9 @@ class PhotoDialog(QDialog):
         qw = QWidget()
         qw.setLayout(qrow)
         form.addRow("Calidad (JPG, WebP, JPEG XL; 100 = sin pérdida en WebP y JPEG XL):", qw)
-        self.exif = QCheckBox("Conservar metadatos EXIF (fecha, GPS, cámara)")
-        self.exif.setChecked(True)
-        form.addRow(self.exif)
+        # Antes: «Conservar metadatos EXIF». Ahora la misma casilla que en todas las exportaciones.
+        self.sanitize = SanitizeCheck()
+        form.addRow(self.sanitize)
         note = QLabel("JPG vuelve a comprimir la imagen. Para no perder calidad, use PNG o TIFF.")
         note.setStyleSheet("color:#999")
         form.addRow(note)
@@ -359,7 +413,7 @@ class PhotoDialog(QDialog):
         if not files:
             return
         ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
-        q, keep = self.quality.value(), self.exif.isChecked()
+        q, keep = self.quality.value(), not self.sanitize.isChecked()
         out_dir = ask_dir(self, self.case.sub("fotos"), "¿Dónde guardar las fotos convertidas?")
         if out_dir is None:
             return
@@ -375,6 +429,8 @@ class PhotoDialog(QDialog):
                 try:
                     out = ops.unique_path(out_dir / (Path(f).stem + ext))
                     res = ops.convert_photo(f, out, q, keep)
+                    if not keep:
+                        ops.sanitize_result(res)
                     done.append((f, sha256(f), res, ops.outputs_with_hash(res.outputs)))
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{Path(f).name}: {e}")
@@ -387,7 +443,7 @@ class PhotoDialog(QDialog):
             for f, h, res, outs in done:
                 case.log("Conversión de fotografía", entrada=f, entrada_sha256=h,
                          salidas=outs, comando=res.command,
-                         detalles={"formato": ext, "calidad": q, "exif": keep})
+                         detalles=sanitize_details(res, {"formato": ext, "calidad": q, "exif": keep}))
             from ..ui.feedback import toast
             msg = f"{len(done)} foto(s) en {out_dir.name}"
             if errors:

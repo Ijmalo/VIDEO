@@ -1025,6 +1025,8 @@ class ExportDialog(QDialog):
         self.ok = bb.addButton("Elegir destino y exportar…", QDialogButtonBox.AcceptRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
+        from .ops_dialogs import SanitizeCheck
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
         if any(m.kind == "mask" and m.visible for m in ed.doc.marks):
             # con cubiertas, se prioriza la salida protegida (se puede cambiar)

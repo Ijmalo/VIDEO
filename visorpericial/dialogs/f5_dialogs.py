@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDialog, QDialogBut
 from ..library.markers import chronology, fmt_signed
 from ..media import human_time
 from ..services import contact_sheet as CS
-from .ops_dialogs import finish, run_with_progress
+from .ops_dialogs import SanitizeCheck, finish, run_with_progress
 from .save import ask_file
 
 
@@ -60,6 +60,7 @@ class ContactSheetDialog(QDialog):
         self.ok = bb.addButton("Crear…", QDialogButtonBox.AcceptRole)
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
+        lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
         self.src.currentIndexChanged.connect(self._estimate)
         self.interval.currentIndexChanged.connect(self._estimate)

@@ -24,7 +24,7 @@ from .f7_mixin import DENSITIES, WORKSPACES, F7Mixin
 from .dialogs.save import ask_dir, ask_file
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
-                                  run_with_progress)
+                                  run_with_progress, sanitize_details)
 from .dialogs.tools_dialogs import BatchEncodeDialog, BatchRemuxDialog, ExportFrameDialog, JoinDialog, RotateDialog
 from .glossary import GLOSSARY, explain, frame_type_tip, frame_types_html
 from .hashing import file_hashes, file_sig
@@ -183,6 +183,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         theme.set_density(str(self.settings.value("ui/density", "normal")))
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"
+        ops.SANITIZE = str(self.settings.value("export/sanitize", "false")).lower() in ("true", "1")
         # Modalidad de trabajo (qué tareas se lanzan al abrir) y perfil de rendimiento (cuántas a la vez).
         # Son independientes de «Procesamiento» rápido/pericial, que decide la aceleración por hardware.
         from .services import cache as idx_cache, perf, scheduler as sched_mod
@@ -612,7 +613,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tb.addWidget(self.info_btn)
         tb.addSeparator()
 
+        # «Limpiar metadatos»: una sola preferencia, en todos los menús de exportación y en sus ventanas
+        from .dialogs.ops_dialogs import set_sanitize
+        self.sanitize_act = QAction("Limpiar metadatos de las copias (EXIF, GPS, XMP, fechas, cámara…)", self,
+                                    checkable=True)
+        self.sanitize_act.setChecked(ops.SANITIZE)
+        self.sanitize_act.setToolTip("Todo lo que se exporte o se haga en lote sale sin metadatos. El original no "
+                                     "se toca y el registro de custodia lo anota.")
+        self.sanitize_act.toggled.connect(set_sanitize)
+
         m_exp = QMenu(self)
+        m_exp.setToolTipsVisible(True)
+        m_exp.addAction(self.sanitize_act)
+        m_exp.addSeparator()
         self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
         self.a_frame.setShortcut("Ctrl+E")
         self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
@@ -633,6 +646,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._exp_act = tb.addWidget(self.exp_btn)
 
         m_ed = QMenu(self)
+        m_ed.addAction(self.sanitize_act)
+        m_ed.addSeparator()
         self.a_cut = m_ed.addAction(theme.icon("scissors"), "Recortar tramo sin pérdida…", self.cut)
         self.a_cut.setShortcut("Ctrl+K")
         self.a_remux = m_ed.addAction(theme.icon("repeat-2"), "Cambiar formato sin recodificar…", self.remux)
@@ -646,6 +661,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._video_tb = [self._exp_act, tb.addWidget(self.edit_btn)]
 
         m_ph = QMenu(self)
+        m_ph.addAction(self.sanitize_act)
+        m_ph.addSeparator()
         a = m_ph.addAction(theme.icon("image"), "Tal como se ve (ajustes y giro)…", self.export_photo_view)
         a.setShortcut("Ctrl+E")
         a.setShortcutContext(Qt.WidgetShortcut)
@@ -668,6 +685,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._photo_tb = [tb.addWidget(self.photo_btn)]
 
         m_batch = QMenu(self)
+        m_batch.addAction(self.sanitize_act)
+        m_batch.addSeparator()
         m_batch.addAction(theme.icon("camera"), "Convertir fotos en lote (JPG, PNG, TIFF, WebP, JPEG XL)…", self.photos)
         m_batch.addAction(theme.icon("repeat-2"), "Cambiar el contenedor de varios vídeos (sin recodificar)…",
                           self.batch_remux)
@@ -3990,6 +4009,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         t_a, t_b, gap, skip = idx.times[a], idx.times[b], idx.seek_gap(a), idx.tie_skip(a)
         vs_index, sig, linear = st_ctx["vs_index"], st_ctx["sig"], st_ctx["linear"]
         st_ext = ext if ext in (".png", ".jpg", ".tiff") else ".png"  # formatos que se pueden escribir con texto
+        sanitize = ops.SANITIZE
 
         def job(progress=None, cancelled=None):
             import shutil as _sh
@@ -4020,6 +4040,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                         if progress and k % 20 == 0:
                             progress(0.6 + 0.3 * k / max(1, len(res.outputs)))
                 ops.check_source(src, sig)  # el origen no ha cambiado mientras se extraía
+                if sanitize:
+                    # antes del índice CSV: las huellas que recoge son las de las imágenes ya limpias
+                    clean = ops.sanitize_result(ops.Result(list(res.outputs) + stamped, ""))
+                    res.sanitized, res.notes = True, ((res.notes + "\n") if res.notes else "") + clean.notes
                 csv_path = work / f"{stem}_indice_fotogramas.csv"
                 if out_mode == "datos":
                     ops.write_frame_index(csv_path, list(range(a, b + 1)), snap_times, stamped, None, None,
@@ -4188,7 +4212,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         def done(res):
             case.log("Vídeo a partir de imágenes", entrada=None, entrada_sha256=None,
                      salidas=[{"archivo": p, "sha256": (res.hashes or {}).get(p)} for p in res.outputs],
-                     comando=res.command, detalles={"imagenes": res.inputs_sha, "fps": fps, "perfil": preset})
+                     comando=res.command, detalles=sanitize_details(res, {"imagenes": res.inputs_sha, "fps": fps,
+                                                                           "perfil": preset}))
             toast(self, "Vídeo creado", Path(out).name, folder=str(out.parent))
 
         run_with_progress(self, "Imágenes a vídeo", job, on_done=done)

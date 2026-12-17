@@ -12,7 +12,7 @@ from .. import media, operations as ops
 from .save import ask_file
 from ..glossary import explain
 from ..media import human_time
-from .ops_dialogs import finish, run_with_progress
+from .ops_dialogs import SanitizeCheck, finish, run_with_progress
 
 
 def _form_page() -> tuple[QWidget, QFormLayout]:
@@ -179,7 +179,7 @@ class ProcessDialog(QDialog):
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
         row = QHBoxLayout()
-        row.addStretch(1)
+        row.addWidget(SanitizeCheck(), 1)  # «Limpiar metadatos», común a todas las exportaciones
         row.addWidget(bb)
         lay.addLayout(row)
 
