@@ -38,6 +38,8 @@ DEFAULT_STYLE: dict = {
     "dash": "solid", "head": "end", "fill": None, "font_rel": 0.035, "bold": True, "align": "left",
     "bg": None, "border": False, "shape": "circle", "block_rel": 0.02, "radius_rel": 0.012,
     "mask_shape": "rect", "corner_rel": 0.15, "shadow": False,
+    "line": None,      # línea de la caja de texto o llamada (None = sin línea)
+    "outline": None,   # línea alrededor de una ocultación (None = ninguna, lo normal)
 }
 TOOL_STYLE: dict[str, dict] = {
     "highlighter": {"color": "#FFEB3B", "width_rel": 0.02, "opacity": 0.4, "halo": False},

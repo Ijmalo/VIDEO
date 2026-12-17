@@ -60,7 +60,7 @@ KEYS = {"V": "select", "A": "arrow", "C": "curve_arrow", "T": "text", "M": "mask
 PALETTE = ["#FFCC00", "#FF3B30", "#34C759", "#0A84FF", "#FFFFFF", "#000000", "#FF9500", "#AF52DE"]
 STYLE_KEYS_NO_TEXT = ("color", "width_rel", "opacity", "halo", "halo_color", "dash", "head", "fill", "font_rel",
                       "bold", "align", "bg", "border", "shape", "block_rel", "radius_rel", "mask_shape",
-                      "corner_rel", "shadow")
+                      "corner_rel", "shadow", "line", "outline")
 SENSITIVE_TOOLS = PRIVACY | {"crop"}  # tras usarlas no se recuerda la herramienta al volver a entrar
 
 
@@ -163,7 +163,7 @@ class Canvas(QWidget):
         self._paint_overlay(p)
 
     def _paint_overlay(self, p: QPainter):
-        """Ayudas que NUNCA se imprimen: contorno de ocultaciones, zona exportada, tiradores, polígono."""
+        """Ayudas que NUNCA se imprimen: zona exportada, tiradores de la marca seleccionada, polígono."""
         p.setRenderHint(QPainter.Antialiasing, True)
         mp = self.mp
         lw, lh = self.layer.width(), self.layer.height()
@@ -183,17 +183,8 @@ class Canvas(QWidget):
             p.setPen(pen)
             p.setBrush(Qt.NoBrush)
             p.drawRect(zr)
-        for m in self.ed.doc.marks:
-            if m.kind in PRIVACY and len(m.pts) >= 2:
-                x0, y0, x1, y1 = mp.box_out(m.pts[0], m.pts[1])
-                r = QRectF(self.to_widget(x0, y0), self.to_widget(x1, y1))
-                pen = QPen(QColor("#FF453A") if m.visible else QColor(160, 160, 160), 1.2, Qt.DashLine)
-                p.setPen(pen)
-                p.setBrush(Qt.NoBrush)
-                if m.style.get("mask_shape") == "ellipse":
-                    p.drawEllipse(r)
-                else:
-                    p.drawRect(r)
+        # Las ocultaciones se ven tal como saldrán, sin ningún borde de ayuda: solo la marca seleccionada
+        # lleva su recuadro fino y sus tiradores.
         sel = self.ed.selected()
         if sel is not None:
             br = R.mark_bounds(sel, mp)
@@ -531,27 +522,36 @@ class Canvas(QWidget):
 
 # ====================================================================== panel de propiedades
 class ColorRow(QWidget):
+    """Muestras de color, «Transparente» (cuadros) y código hexadecimal. La muestra elegida se resalta.
+    Emite el color «#RRGGBB» o «transparent»."""
     picked = Signal(str)
+    _SWATCH = "QToolButton {{ background: {bg}; border: {bw}px solid {bc}; border-radius: 3px; }}"
+    _CHECKER = ("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffffff, stop:0.49 #ffffff, stop:0.5 #9a9a9a, "
+                "stop:1 #9a9a9a)")
 
     def __init__(self, parent=None, allow_none: bool = False):
         super().__init__(parent)
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(3)
+        self._swatches: dict[str, QToolButton] = {}
+        self.clear_btn = QToolButton()
+        self.clear_btn.setFixedSize(18, 18)
+        self.clear_btn.setToolTip("Transparente")
+        self.clear_btn.setAccessibleName("Transparente")
+        self.clear_btn.clicked.connect(lambda: self._set(R.TRANSPARENT))
+        lay.addWidget(self.clear_btn)
+        self._swatches[R.TRANSPARENT] = self.clear_btn
+        self.clear_btn.setVisible(allow_none)
         for c in PALETTE:
             b = QToolButton()
             b.setFixedSize(18, 18)
-            b.setStyleSheet(f"QToolButton {{ background: {c}; border: 1px solid #888; border-radius: 3px; }}")
             b.setToolTip(c)
+            b.setAccessibleName(c)
             b.clicked.connect(lambda _=False, c=c: self._set(c))
             lay.addWidget(b)
-        if allow_none:
-            b = QToolButton()
-            b.setText("∅")
-            b.setFixedSize(18, 18)
-            b.setToolTip("Sin color")
-            b.clicked.connect(lambda: self._set(""))
-            lay.addWidget(b)
+            self._swatches[c] = b
+        self._paint_swatches(None)
         self.hex = QLineEdit()
         self.hex.setMaxLength(7)
         self.hex.setFixedWidth(70)
@@ -565,14 +565,28 @@ class ColorRow(QWidget):
         lay.addWidget(more)
         lay.addStretch(1)
 
+    def set_allow_none(self, on: bool):
+        self.clear_btn.setVisible(on)
+
+    def _paint_swatches(self, cur: str | None):
+        cur = (cur or "").upper() if cur and not R.is_clear(cur) else (R.TRANSPARENT if R.is_clear(cur) else None)
+        for c, b in self._swatches.items():
+            on = (c.upper() if c != R.TRANSPARENT else c) == cur
+            b.setStyleSheet(self._SWATCH.format(bg=self._CHECKER if c == R.TRANSPARENT else c,
+                                                bw=2 if on else 1, bc="#0A84FF" if on else "#888"))
+
     def _set(self, c: str):
-        self.hex.setText(c)
+        self.set_value(c)
         self.picked.emit(c)
 
     def _hex_done(self):
         t = self.hex.text().strip()
-        if t == "" or QColor(t).isValid():
-            self.picked.emit(QColor(t).name().upper() if t else "")
+        if t.lower() == R.TRANSPARENT or t == "":
+            if self.clear_btn.isVisible():
+                self._set(R.TRANSPARENT)
+            return
+        if QColor(t).isValid():
+            self._set(QColor(t).name().upper())
 
     def _dialog(self):
         from PySide6.QtWidgets import QColorDialog
@@ -582,8 +596,10 @@ class ColorRow(QWidget):
 
     def set_value(self, c: str | None):
         self.hex.blockSignals(True)
-        self.hex.setText(c or "")
+        self.hex.setText("" if not c or R.is_clear(c) else c)
+        self.hex.setPlaceholderText("Transparente" if R.is_clear(c) or not c else "#RRGGBB")
         self.hex.blockSignals(False)
+        self._paint_swatches(c)
 
 
 class PropsPanel(QScrollArea):
@@ -607,8 +623,8 @@ class PropsPanel(QScrollArea):
         self.text = QPlainTextEdit()
         self.text.setFixedHeight(64)
         self.text.textChanged.connect(lambda: self._set_attr("text", self.text.toPlainText(), merge="text"))
-        self.color = ColorRow()
-        self.color.picked.connect(lambda c: c and self._set_style("color", c))
+        self.color = ColorRow(allow_none=True)
+        self.color.picked.connect(self._line_picked)
         self.width_ = QSpinBox()
         self.width_.setRange(1, 60)
         self.width_.setSuffix(" ‰")
@@ -634,7 +650,7 @@ class PropsPanel(QScrollArea):
         self.shadow = QCheckBox("Sombra")
         self.shadow.toggled.connect(lambda b: self._set_style("shadow", b))
         self.fill = ColorRow(allow_none=True)
-        self.fill.picked.connect(lambda c: self._set_style("fill", c or None))
+        self.fill.picked.connect(self._fill_picked)
         self.font = QSpinBox()
         self.font.setRange(8, 200)
         self.font.setSuffix(" ‰")
@@ -646,9 +662,11 @@ class PropsPanel(QScrollArea):
             self.align.addItem(t, k)
         self.align.activated.connect(lambda _i: self._set_style("align", self.align.currentData()))
         self.bg = ColorRow(allow_none=True)
-        self.bg.picked.connect(lambda c: self._set_style("bg", c or None))
-        self.border = QCheckBox("Borde")
+        self.bg.picked.connect(lambda c: self._set_style("bg", None if R.is_clear(c) else c))
+        self.border = QCheckBox("Borde")  # documentos antiguos; la línea de la caja va en «Línea»
         self.border.toggled.connect(lambda b: self._set_style("border", b))
+        self.text_color = ColorRow(allow_none=True)
+        self.text_color.picked.connect(lambda c: self._set_style("color", c))
         self.shape = QComboBox()
         for k, t in (("circle", "Círculo"), ("square", "Cuadrado"), ("rhombus", "Rombo"), ("tag", "Etiqueta")):
             self.shape.addItem(t, k)
@@ -674,19 +692,45 @@ class PropsPanel(QScrollArea):
         self.info.setObjectName("muted")
         self.rows: dict[str, QWidget] = {}
         for key, label, w in (("name", "Nombre:", self.name), ("text", "Texto:", self.text),
-                              ("color", "Color:", self.color), ("width", "Grosor:", self.width_),
+                              ("text_color", "Color del texto:", self.text_color),
+                              ("color", "Línea:", self.color), ("width", "Grosor:", self.width_),
                               ("opacity", "Opacidad:", self.opacity), ("dash", "Trazo:", self.dash),
                               ("head", "Punta:", self.head), ("reverse", "", self.reverse),
                               ("halo", "Contorno:", self.halo), ("shadow", "", self.shadow),
                               ("fill", "Relleno:", self.fill),
                               ("font", "Tamaño de letra:", self.font), ("bold", "", self.bold),
-                              ("align", "Alineación:", self.align), ("bg", "Fondo:", self.bg),
+                              ("align", "Alineación:", self.align), ("bg", "Relleno:", self.bg),
                               ("border", "", self.border), ("shape", "Forma:", self.shape),
                               ("stamp_kind", "Serie:", self.stamp_kind), ("block", "Tamaño del bloque:", self.block),
                               ("radius", "Radio:", self.radius), ("mshape", "Forma:", self.mshape)):
             self.form.addRow(label, w)
             self.rows[key] = w
         self.form.addRow(self.info)
+
+    def _label(self, key: str, text: str):
+        lbl = self.form.labelForField(self.rows[key])
+        if lbl is not None:
+            lbl.setText(text)
+
+    def _current_kind(self) -> str:
+        m = self.ed.selected()
+        return m.kind if m is not None else self.ed.tool
+
+    def _line_picked(self, c: str):
+        kind = self._current_kind()
+        if kind in PRIVACY:
+            self._set_style("outline", None if R.is_clear(c) else c)
+        elif kind in ("text", "callout"):
+            self._set_style("line", c)
+        else:
+            self._set_style("color", c)
+
+    def _fill_picked(self, c: str):
+        kind = self._current_kind()
+        if kind == "mask" and R.is_clear(c):
+            return
+        # en la regla, «sin relleno» es el fondo negro de la medida: la transparencia se guarda explícita
+        self._set_style("fill", c if kind == "ruler" or not R.is_clear(c) else None)
 
     def _show(self, keys: set[str]):
         for k, w in self.rows.items():
@@ -710,7 +754,9 @@ class PropsPanel(QScrollArea):
                 return
             self.title.setText((f"{m.label()}" + (" · bloqueada" if m.locked else "")) if m is not None
                                else f"Herramienta: {KINDS.get(kind, kind)} (estilo para las siguientes)")
-            keys = {"color", "opacity"}
+            # Línea y relleno en todas las herramientas; los dos pueden ser transparentes. En el resaltador
+            # el trazo es el propio relleno; en pixelado y desenfoque, el relleno es la propia ocultación.
+            keys = {"color", "fill", "opacity"}
             if m is not None:
                 keys.add("name")
             if kind in LINEAR or kind in ("rect", "rrect", "ellipse", "triangle", "rhombus", "star", "impact",
@@ -724,12 +770,15 @@ class PropsPanel(QScrollArea):
             if kind in ("rect", "rrect", "ellipse", "triangle", "rhombus", "star", "impact", "polygon"):
                 keys.add("fill")
             if kind in ("text", "callout"):
-                keys |= {"font", "bold", "align", "bg", "border", "halo"} | ({"text"} if m is not None else set())
+                keys -= {"fill"}
+                keys |= {"font", "bold", "align", "bg", "text_color", "halo"} | ({"text"} if m is not None else set())
             if kind == "stamp":
                 keys |= {"font", "shape", "fill", "stamp_kind"} | ({"text"} if m is not None else set())
+            if kind == "highlighter":
+                keys -= {"fill"}
             if kind in PRIVACY:
-                keys -= {"opacity", "color"}
-                keys.add("mshape")
+                keys -= {"opacity", "fill"}
+                keys |= {"mshape", "width"}
                 if kind == "pixelate":
                     keys.add("block")
                 elif kind == "blur":
@@ -737,10 +786,20 @@ class PropsPanel(QScrollArea):
                 else:
                     keys.add("fill")
             self._show(keys)
+            self._label("color", "Color:" if kind == "highlighter" else "Línea:")
+            self._label("fill", {"arrow": "Relleno (punta):", "curve_arrow": "Relleno (punta):",
+                                 "line": "Relleno (punta):", "curve": "Relleno (punta):",
+                                 "ruler": "Relleno (medida):", "mask": "Relleno:"}.get(kind, "Relleno:"))
+            # Una cubierta opaca transparente dejaría ver lo que tapa: ahí el relleno nunca es transparente.
+            self.fill.set_allow_none(kind != "mask")
             self.name.setText(m.name if m is not None else "")
             if m is not None and self.text.toPlainText() != m.text:
                 self.text.setPlainText(m.text)
-            self.color.set_value(st.get("color"))
+            self.color.set_value(st.get("outline") if kind in PRIVACY else
+                                 (st.get("line") if st.get("line") is not None else
+                                  (st.get("color") if st.get("border") else R.TRANSPARENT))
+                                 if kind in ("text", "callout") else st.get("color"))
+            self.text_color.set_value(st.get("color"))
             self.width_.setValue(int(round(float(st.get("width_rel", 0.004)) * 1000)) or 1)
             self.opacity.setValue(int(round(float(st.get("opacity", 1)) * 100)))
             self.dash.setCurrentIndex(max(0, self.dash.findData(st.get("dash", "solid"))))

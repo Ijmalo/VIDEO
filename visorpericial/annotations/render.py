@@ -146,8 +146,16 @@ def compose(base: Image.Image, doc_image: dict | None, marks: list[Mark], mp: G.
 _DASH = {"solid": Qt.SolidLine, "dash": Qt.DashLine, "dot": Qt.DotLine, "dashdot": Qt.DashDotLine}
 
 
+TRANSPARENT = "transparent"  # color de línea o de relleno transparente (QColor lo entiende con alfa 0)
+
+
+def is_clear(c) -> bool:
+    """Color transparente: no se dibuja nada con él."""
+    return isinstance(c, str) and c.lower() == TRANSPARENT
+
+
 def _pen(m: Mark, w: float, color: str | None = None) -> QPen:
-    pen = QPen(QColor(color or m.style.get("color", "#FFCC00")), w)
+    pen = QPen(QColor(color or m.style.get("color") or "#FFCC00"), w)
     pen.setStyle(_DASH.get(m.style.get("dash", "solid"), Qt.SolidLine))
     pen.setCapStyle(Qt.RoundCap if pen.style() == Qt.SolidLine else Qt.FlatCap)
     pen.setJoinStyle(Qt.RoundJoin)
@@ -218,6 +226,11 @@ def _poly_path(pts, closed: bool) -> QPainterPath:
 
 
 def _draw_stroked(p: QPainter, path: QPainterPath, m: Mark, w: float, fill: QColor | None = None):
+    line_clear = is_clear(m.style.get("color"))
+    if fill is not None and fill.alpha() == 0:
+        fill = None
+    if line_clear and fill is None:
+        return  # línea y relleno transparentes: no hay nada que dibujar
     if m.style.get("shadow"):
         sh = QColor(0, 0, 0, 110)
         off = max(1.5, w * 0.8)
@@ -226,18 +239,18 @@ def _draw_stroked(p: QPainter, path: QPainterPath, m: Mark, w: float, fill: QCol
         sp = QPen(sh, w + (max(2.0, w * 0.9) if m.style.get("halo") else 0))
         sp.setCapStyle(Qt.RoundCap)
         sp.setJoinStyle(Qt.RoundJoin)
-        p.setPen(sp)
+        p.setPen(Qt.NoPen if line_clear else sp)
         p.setBrush(QBrush(sh) if fill is not None else Qt.NoBrush)
         p.drawPath(path)
         p.restore()
-    if m.style.get("halo"):
+    if m.style.get("halo") and not line_clear:
         hp = QPen(QColor(m.style.get("halo_color", "#000000")), w + max(2.0, w * 0.9))
         hp.setCapStyle(Qt.RoundCap)
         hp.setJoinStyle(Qt.RoundJoin)
         p.setPen(hp)
         p.setBrush(Qt.NoBrush)
         p.drawPath(path)
-    p.setPen(_pen(m, w))
+    p.setPen(Qt.NoPen if line_clear else _pen(m, w))
     p.setBrush(QBrush(fill) if fill is not None else Qt.NoBrush)
     p.drawPath(path)
 
@@ -245,7 +258,10 @@ def _draw_stroked(p: QPainter, path: QPainterPath, m: Mark, w: float, fill: QCol
 def _draw_heads(p: QPainter, pts, m: Mark, w: float):
     head = m.style.get("head", "end")
     size = max(8.0, w * 4.5)
-    col = QColor(m.style.get("color", "#FFCC00"))
+    # la punta se rellena con el color de relleno si lo hay; si no, con el de la línea
+    col = QColor(m.style.get("fill") or m.style.get("color") or "#FFCC00")
+    if col.alpha() == 0:
+        return
     ends = []
     if head in ("end", "both"):
         ends.append((pts[-1], _dir_point(pts, True, size * 0.9)))
@@ -253,7 +269,7 @@ def _draw_heads(p: QPainter, pts, m: Mark, w: float):
         ends.append((pts[0], _dir_point(pts, False, size * 0.9)))
     for tip, frm in ends:
         poly = _head(tip, frm, size)
-        if m.style.get("halo"):
+        if m.style.get("halo") and not is_clear(m.style.get("color")):
             hp = QPen(QColor(m.style.get("halo_color", "#000000")), max(2.0, w * 0.9))
             hp.setJoinStyle(Qt.RoundJoin)
             p.setPen(hp)
@@ -284,22 +300,34 @@ def text_rect(m: Mark, mp: G.Mapping) -> QRectF:
     return QRectF(x, y, w + 2 * pad, h + 2 * pad)
 
 
+def border_color(m: Mark) -> QColor | None:
+    """Línea de la caja de texto o llamada: «line» (color o transparente). Los documentos anteriores usaban
+    «border» = sí/no con el color del texto."""
+    c = m.style.get("line")
+    if c is None and m.style.get("border"):
+        c = m.style.get("color") or "#FFFFFF"
+    if not c or is_clear(c):
+        return None
+    return QColor(c)
+
+
 def _draw_text_box(p: QPainter, m: Mark, mp: G.Mapping, rect: QRectF):
     f = text_font(m, mp)
     pad = f.pixelSize() * 0.3
-    if m.style.get("bg"):
+    if m.style.get("bg") and not is_clear(m.style["bg"]):
         p.setPen(Qt.NoPen)
         bg = QColor(m.style["bg"])
         bg.setAlphaF(0.85)
         p.setBrush(QBrush(bg))
         p.drawRoundedRect(rect, pad, pad)
-    if m.style.get("border"):
-        p.setPen(QPen(QColor(m.style.get("color", "#FFFFFF")), max(1.0, f.pixelSize() * 0.08)))
+    border = border_color(m)
+    if border is not None:
+        p.setPen(QPen(border, max(1.0, f.pixelSize() * 0.08)))
         p.setBrush(Qt.NoBrush)
         p.drawRoundedRect(rect, pad, pad)
     al = {"left": Qt.AlignLeft, "center": Qt.AlignHCenter, "right": Qt.AlignRight}.get(m.style.get("align"), Qt.AlignLeft)
     inner = rect.adjusted(pad, pad, -pad, -pad)
-    if m.style.get("halo"):
+    if m.style.get("halo") and not is_clear(m.style.get("color")):
         path = QPainterPath()
         fm = QFontMetricsF(f)
         for i, line in enumerate((m.text or "").split("\n")):
@@ -328,7 +356,27 @@ def ruler_length_px(m: Mark, mp: G.Mapping) -> float:
     return math.hypot((u1 - u0) * mp.base_w, (v1 - v0) * mp.base_h)
 
 
+def _paint_privacy_outline(p: QPainter, m: Mark, mp: G.Mapping):
+    """Línea opcional alrededor de una ocultación (por defecto, ninguna)."""
+    c = m.style.get("outline")
+    if not c or is_clear(c) or len(m.pts) < 2:
+        return
+    x0, y0, x1, y1 = mp.box_out(m.pts[0], m.pts[1])
+    p.save()
+    p.setRenderHint(QPainter.Antialiasing, True)
+    p.setPen(_pen(m, stroke_width(m, mp), c))
+    p.setBrush(Qt.NoBrush)
+    r = QRectF(x0, y0, x1 - x0, y1 - y0)
+    if m.style.get("mask_shape") == "ellipse":
+        p.drawEllipse(r)
+    else:
+        p.drawRect(r)
+    p.restore()
+
+
 def paint_mark(p: QPainter, m: Mark, mp: G.Mapping):
+    if m.visible and m.kind in PRIVACY:
+        _paint_privacy_outline(p, m, mp)
     if not m.visible or m.kind in PRIVACY or not m.pts:
         return
     p.save()
@@ -360,7 +408,8 @@ def paint_mark(p: QPainter, m: Mark, mp: G.Mapping):
             tick = [(c[0] - math.cos(ang) * t, c[1] - math.sin(ang) * t), (c[0] + math.cos(ang) * t, c[1] + math.sin(ang) * t)]
             _draw_stroked(p, _poly_path(tick, False), m, w)
         lbl = Mark("text", [m.pts[0]], text=f"{ruler_length_px(m, mp):.1f} px",
-                   style={"color": m.style.get("color"), "bg": "#000000", "font_rel": 0.022, "halo": False})
+                   style={"color": "#FFFFFF" if is_clear(m.style.get("color")) else m.style.get("color"),
+                          "bg": m.style.get("fill") or "#000000", "font_rel": 0.022, "halo": False})
         r = text_rect(lbl, mp)
         r.moveCenter(QPointF((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 - r.height() * 0.8))
         _draw_text_box(p, lbl, mp, r)
@@ -390,7 +439,7 @@ def paint_mark(p: QPainter, m: Mark, mp: G.Mapping):
             p.setBrush(QBrush(pen.color()))
             p.drawPath(shape)
         else:
-            _draw_stroked(p, _poly_path(pts, k == "polygon"), m, w, fill if k == "polygon" else None)
+            _draw_stroked(p, _poly_path(pts, k == "polygon"), m, w, fill)
     elif k == "text":
         _draw_text_box(p, m, mp, text_rect(m, mp))
     elif k == "callout" and len(m.pts) >= 2:
@@ -402,10 +451,12 @@ def paint_mark(p: QPainter, m: Mark, mp: G.Mapping):
         ang = math.atan2(tip.y() - c.y(), tip.x() - c.x()) + math.pi / 2
         b1 = QPointF(c.x() + math.cos(ang) * base_w, c.y() + math.sin(ang) * base_w)
         b2 = QPointF(c.x() - math.cos(ang) * base_w, c.y() - math.sin(ang) * base_w)
-        col = QColor(m.style.get("bg") or m.style.get("color", "#000000"))
-        col.setAlphaF(0.85)
-        p.setPen(QPen(QColor(m.style.get("color", "#FFFFFF")), max(1.0, w * 0.5)) if m.style.get("border") else Qt.NoPen)
-        p.setBrush(QBrush(col))
+        col = QColor(m.style.get("bg") or m.style.get("color") or "#000000")
+        if col.alpha():
+            col.setAlphaF(0.85)
+        border = border_color(m)
+        p.setPen(QPen(border, max(1.0, w * 0.5)) if border is not None else Qt.NoPen)
+        p.setBrush(QBrush(col) if col.alpha() else Qt.NoBrush)
         p.drawPolygon(QPolygonF([b1, tip, b2]))
         _draw_text_box(p, m, mp, r)
     elif k == "stamp":
@@ -421,13 +472,15 @@ def paint_mark(p: QPainter, m: Mark, mp: G.Mapping):
         else:
             path.addEllipse(c, r, r)
         bg = QColor(m.style.get("fill") or "#000000")
-        p.setPen(QPen(QColor(m.style.get("color", "#FFCC00")), max(1.5, r * 0.12)))
-        p.setBrush(QBrush(bg))
+        line_clear = is_clear(m.style.get("color"))
+        p.setPen(Qt.NoPen if line_clear else QPen(QColor(m.style.get("color") or "#FFCC00"), max(1.5, r * 0.12)))
+        p.setBrush(QBrush(bg) if bg.alpha() else Qt.NoBrush)
         p.drawPath(path)
         f = text_font(m, mp)
         f.setPixelSize(max(6, int(r * (0.95 if len(m.text or "") <= 2 else 0.7))))
         p.setFont(f)
-        p.setPen(QColor(m.style.get("color", "#FFCC00")))
+        # con la línea transparente, el número se escribe en blanco para que siga leyéndose
+        p.setPen(QColor("#FFFFFF") if line_clear else QColor(m.style.get("color") or "#FFCC00"))
         p.drawText(path.boundingRect(), int(Qt.AlignCenter), m.text or "")
     p.restore()
 
