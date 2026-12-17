@@ -430,7 +430,10 @@ def test_22_contact_sheet_pdf_is_built_page_by_page(media_dir, tmp_path, monkeyp
 def test_13_marks_request_identity_and_expiry(monkeypatch):
     from types import MethodType, SimpleNamespace
     from PySide6.QtWidgets import QApplication, QMessageBox
-    from visorpericial.mainwindow import MainWindow
+    try:
+        from visorpericial.mainwindow import MainWindow
+    except OSError:
+        pytest.skip("libmpv no disponible")
     QApplication.instance() or QApplication([])
     calls = []
 
