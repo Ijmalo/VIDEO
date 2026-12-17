@@ -785,7 +785,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         from .library.case_state import CaseState
         self.case_state = CaseState(self.case.root)
         self.files.model.classify_hook = lambda e: self.case_state.apply(e)
-        self.files.model.classified.connect(lambda e: self.case_state.store(e))
+        self.files.model.classified.connect(self._store_classification)
+        self._case_state_problems()
         self.timeline.thumb_fn = self._timeline_thumb
         self._reload_measures()
         self._build_histogram_dock()
@@ -810,12 +811,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.markers_panel.set_store(self.marker_store)
         from .library.case_state import CaseState
         self.case_state = CaseState(self.case.root)
-        for e in self.files.model.entries:  # la clasificación es de cada caso
-            e.favorite, e.status = False, "sin_revisar"
+        for e in self.files.model.entries:  # la clasificación es de cada caso (apply parte de cero, nota incluida)
             self.case_state.apply(e)
             self.files.model.touch(e)
+        self._case_state_problems()
         self._reload_measures()
         self._markers_changed()
+
+    def _store_classification(self, e):
+        if not self.case_state.store(e) and self.case_state.last_error:
+            toast(self, "Clasificación", self.case_state.last_error, level="warn", timeout_ms=0)
+
+    def _case_state_problems(self):
+        for p in self.case_state.problems:
+            QTimer.singleShot(0, lambda m=p: toast(self, "Datos del caso", m, level="warn", timeout_ms=0))
 
     def _markers_changed(self):
         if not hasattr(self, "marker_store"):
@@ -934,8 +943,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def set_privacy_mode(self, on: bool):
         """Modo privacidad: no guarda historial ni recientes y oculta rutas en la barra de título."""
         self.settings.setValue("privacy/on", "true" if on else "false")
-        if on and getattr(self, "case_state", None) is not None:
-            self.case_state.clear_history()
+        if on and getattr(self, "case_state", None) is not None and not self.case_state.clear_history():
+            toast(self, "Modo privacidad", "El historial del caso no se borró: "
+                  + (self.case_state.hist_problem or self.case_state.last_error or "error desconocido"), level="warn")
         self.statusBar().showMessage("Modo privacidad " + ("activado: no se guarda historial ni recientes"
                                                            if on else "desactivado"), 4000)
 
@@ -4448,7 +4458,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             pass
         self._last_left = (e.last_pos, e.meta.get("duration"))
         if getattr(self, "case_state", None) is not None:
-            self.case_state.visit(e.path, e.last_pos, self.privacy_mode())
+            if not self.case_state.visit(e.path, e.last_pos, self.privacy_mode()) and self.case_state.last_error:
+                self.statusBar().showMessage(self.case_state.last_error, 8000)
 
     def _nav_start_time(self, e):
         """Dónde empezar el archivo al que se pasa, según la preferencia (y nunca en fotos)."""

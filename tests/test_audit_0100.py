@@ -561,3 +561,32 @@ def test_09_manifest_root_history_and_self_exclusion(tmp_path):
     empty = CaseFolder(tmp_path / "vacio")
     r = manifest.verify(Path(manifest.build(empty, tmp_path / "vacio" / "m.json") and tmp_path / "vacio" / "m.json"))
     assert r["total"] == 0 and "ningún derivado" in r["avisos"][0]
+
+
+# ---------------------------------------------------------------- 18 · estado del caso sin herencias ni pisadas
+def test_18_case_state_resets_and_preserves_unreadable(tmp_path):
+    from visorpericial.library.case_state import CaseState
+    from visorpericial.library.media_list import MediaEntry
+    a, b = tmp_path / "a", tmp_path / "b"
+    e = MediaEntry(str(tmp_path / "v.mp4"))
+    e.favorite, e.status, e.note = True, "relevante", "nota del caso A"
+    CaseState(a).store(e)
+    CaseState(b).apply(e)  # otro caso sin clasificación: no hereda la nota
+    assert (e.favorite, e.status, e.note) == (False, "sin_revisar", "")
+    e.note = "x"
+    b.mkdir()
+    c = {"files": {os.path.abspath(e.path): {"favorite": False, "status": "revisado", "note": ""}}, "schema": 1}
+    (b / "clasificacion.json").write_text(json.dumps(c), encoding="utf-8")
+    CaseState(b).apply(e)
+    assert e.note == "" and e.status == "revisado"  # una nota vacía guardada no deja la anterior
+    for txt in ("{dañado", json.dumps({"schema": 99, "files": {}})):
+        (b / "clasificacion.json").write_text(txt, encoding="utf-8")
+        (b / "historial.json").write_text(txt, encoding="utf-8")
+        cs = CaseState(b)
+        assert len(cs.problems) == 2 and ("posterior" in cs.problems[0]) == (txt != "{dañado")
+        e.favorite = True
+        assert not cs.store(e) and cs.last_error
+        assert not cs.visit(e.path, 1.0, private=False) and not cs.clear_history()
+        assert (b / "clasificacion.json").read_text(encoding="utf-8") == txt
+        assert (b / "historial.json").read_text(encoding="utf-8") == txt
+    assert CaseState(tmp_path / "nuevo").problems == []  # que falte no es un problema
