@@ -43,10 +43,17 @@ class Selection:
             return f"{Path(self.src).name} · fotograma {self.ordinal}"
         return Path(self.src).name
 
-    def key(self) -> str:
-        """Clave del borrador: archivo + fotograma concreto."""
+    def key(self, legacy: bool = False) -> str:
+        """Clave del borrador: caso + archivo + pista + fotograma concreto. El mismo archivo en dos casos tiene
+        borradores distintos. `legacy`: clave de las versiones anteriores (sin el caso), solo para recuperar."""
         import hashlib
         base = f"{Path(self.src).resolve()}|{self.ordinal if self.kind == 'video' else ''}|{self.stream_index}"
+        if not legacy:
+            try:
+                root = str(Path(self.case_root).resolve())
+            except (OSError, TypeError):
+                root = str(self.case_root)
+            base = f"caso={root}|" + base
         return hashlib.sha1(base.encode("utf-8")).hexdigest()[:20]
 
     def frame_dict(self) -> dict | None:

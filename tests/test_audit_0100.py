@@ -466,3 +466,36 @@ def test_13_marks_request_identity_and_expiry(monkeypatch):
     assert w._annot_valid()
     w._gen = 2
     assert not w._annot_valid()
+
+
+# ---------------------------------------------------------------- 15 · borradores por caso y nunca pisados
+def test_15_draft_key_per_case_and_incompatible_kept(editor, monkeypatch):
+    import dataclasses
+    from PySide6.QtWidgets import QMessageBox
+    ed = editor[0]
+    other = dataclasses.replace(ed.sel, case_root=ed.sel.case_root + "_otro")
+    assert other.key() != ed.sel.key() and other.key(legacy=True) == ed.sel.key(legacy=True)
+    ed.add_mark(Mark("rect", [[0.1, 0.1], [0.3, 0.3]]), snapshot(ed), "r")
+    assert ed.save_draft()
+    p = ed.draft_path()
+    raw = json.loads(p.read_text(encoding="utf-8"))
+    raw["view"]["rotation"] = 90  # el borrador se hizo con otro giro de entrada
+    p.write_text(json.dumps(raw), encoding="utf-8")
+    assert ed.draft_problem(type(ed.doc).from_dict(raw)) == "otro giro de entrada"
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    ed._offer_draft()
+    kept = [q for q in p.parent.iterdir() if "incompatible" in q.name]
+    assert not p.exists() and len(kept) == 1 and json.loads(kept[0].read_text())["view"]["rotation"] == 90
+    assert "otro giro" in shown[0]
+    assert ed.save_draft() and len([q for q in p.parent.iterdir() if "incompatible" in q.name]) == 1
+    # vídeo: otro PTS u otro desempate no se aplican
+    vsel = dataclasses.replace(ed.sel, kind="video", ordinal=4, stream_index=0, pts=1.2, tie_skip=0)
+    monkeypatch.setattr(ed, "sel", vsel)
+    doc = type(ed.doc).from_dict(dict(raw, view={"rotation": 0}, frame=dict(
+        vsel.frame_dict(), pts_seconds=1.24)))
+    assert ed.draft_problem(doc) == "otro PTS"
+    doc.frame = dict(vsel.frame_dict(), tie_ordinal=1)
+    assert ed.draft_problem(doc) == "otro fotograma entre los de igual tiempo"
+    doc.frame = vsel.frame_dict()
+    assert ed.draft_problem(doc) is None

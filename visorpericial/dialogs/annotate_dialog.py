@@ -8,6 +8,7 @@ regla, pixelado, desenfoque y cubierta opaca sobre la imagen corregida de una fo
 from __future__ import annotations
 
 import json
+import os
 import math
 import shutil
 from datetime import datetime
@@ -1947,22 +1948,61 @@ class MarksEditor(QDialog):
         self.status.setText("Borrador guardado (se recupera al volver a marcar este archivo y fotograma).")
         return True
 
+    def _set_aside_draft(self, p: Path, why: str) -> Path | None:
+        """Un borrador que no se puede aplicar se aparta con otro nombre (nunca se borra ni se pisa luego al
+        guardar el nuevo)."""
+        dest = p.with_name(f"{p.stem}_{why}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json")
+        n = 1
+        while dest.exists():
+            dest = dest.with_name(f"{dest.stem}_{n}.json")
+            n += 1
+        try:
+            os.replace(p, dest)
+            return dest
+        except OSError:
+            return None
+
+    def draft_problem(self, doc: MarkDoc) -> str | None:
+        """Motivo por el que un borrador no corresponde a esta imagen (o None si corresponde)."""
+        s0, s1 = doc.source.get("sha256"), self.cap.sha
+        if s0 and s1 and s0 != s1:
+            return "otra huella SHA-256"
+        if doc.source.get("width") != self.cap.width or doc.source.get("height") != self.cap.height:
+            return "otro tamaño de imagen"
+        if self.sel.kind == "video":
+            f = doc.frame or {}
+            if f.get("stream_index") != self.sel.stream_index or f.get("ordinal") != self.sel.ordinal:
+                return "otra pista o fotograma"
+            p0, p1 = f.get("pts_seconds"), self.sel.pts
+            if p0 is None or p1 is None or abs(float(p0) - float(p1)) > 1e-6:
+                return "otro PTS"
+            if int(f.get("tie_ordinal") or 0) != int(self.sel.tie_skip or 0):
+                return "otro fotograma entre los de igual tiempo"
+        if int((doc.view or {}).get("rotation") or 0) % 360 != int(self.sel.rotation or 0) % 360:
+            return "otro giro de entrada"
+        return None
+
     def _offer_draft(self):
         p = self.draft_path()
         if not p.is_file():
-            return
+            old = self.draft_path().with_name(f"{self.sel.key(legacy=True)}.json")  # versiones anteriores
+            if not old.is_file():
+                return
+            p = old
         try:
             d = json.loads(p.read_text(encoding="utf-8"))
             doc = MarkDoc.from_dict(d)
         except Exception as e:  # noqa: BLE001
+            kept = self._set_aside_draft(p, "ilegible")
             QMessageBox.information(self, "Borrador", f"Hay un borrador de esta imagen que no se puede leer ({e}). "
-                                    "Se conserva sin aplicarlo.")
+                                    "Se conserva sin aplicarlo" + (f" como «{kept.name}»." if kept else "."))
             return
-        s0, s1 = doc.source.get("sha256"), self.cap.sha
-        if (s0 and s1 and s0 != s1) or doc.source.get("width") != self.cap.width or \
-                doc.source.get("height") != self.cap.height:
-            QMessageBox.information(self, "Borrador", "Hay un borrador para esta ruta y fotograma, pero el archivo "
-                                    "ya no es el mismo (otra huella o tamaño). Se conserva sin aplicarlo.")
+        why = self.draft_problem(doc)
+        if why:
+            kept = self._set_aside_draft(p, "incompatible")
+            QMessageBox.information(self, "Borrador", f"Hay un borrador para esta ruta y fotograma, pero no "
+                                    f"corresponde a esta imagen ({why}). Se conserva sin aplicarlo"
+                                    + (f" como «{kept.name}»." if kept else "."))
             return
         when = (d.get("editor") or {}).get("saved", "")
         box = QMessageBox(QMessageBox.Question, "Borrador",
