@@ -148,10 +148,12 @@ def run(W):
         F1["last"] = names[-1]
     S("visualización: pasar 12 archivos seguidos", vista_walk, wait=False)
     def vista_check():
-        from visorpericial import jobs as _j
-        names = [t for t, how in W.sched.history]
-        if names.count("huella") or names.count("análisis"):
-            problem(f"al pasar deprisa se lanzaron huellas/análisis: {names}")
+        last = str(Path(F1["last"]).resolve())
+        heavy = [(n, Path(tag[1]).name) for n, how, tag in W.sched.history
+                 if n in ("huella", "análisis", "índice", "miniaturas", "metadatos")
+                 and isinstance(tag, tuple) and tag[1] != last]
+        if heavy: problem(f"al pasar deprisa se lanzaron trabajos de archivos ya descartados: {heavy}")
+        if any(n == "análisis" for n, how, tag in W.sched.history): problem("se analizó sin pedirlo")
         if Path(W.state.path).name != "v2.mkv": problem("no quedó abierto el último archivo")
         if W.doc_tabs.count() != 1: problem(f"pestañas: {W.doc_tabs.count()} (se esperaba 1)")
         if W.state.analysis is not None: problem("se analizó sin pedirlo")
@@ -182,6 +184,71 @@ def run(W):
         W.set_modality("analisis")  # el resto de la auditoría trabaja en Análisis
         W.close_doc()
     S("volver al visor conserva todo", vista_analyzed, wait=False)
+    # ---------------- F2: explorador mixto, pestaña de exploración y lista
+    import shutil as _sh
+    MIX = WORK / "mezcla"; MIX.mkdir(exist_ok=True)
+    def f2_open():
+        for src, dst in ((A / "v1.mp4", "CAM10.mp4"), (A / "v3.mp4", "CAM2.mp4"), (FOT / "IMG_0001.jpg", "CAM3 foto.jpg"),
+                         (FOT / "IMG_0002.png", "CAM4.png"), (A / "v3.mp4", "CAM5 borrar.mp4")):
+            _sh.copy(src, MIX / dst)
+        (MIX / ".oculto.mp4").write_bytes(b"x")
+        W.set_modality("vista")
+        W.files.open_folder(str(MIX))
+    S("explorador: abrir carpeta mezclada", f2_open)
+    def f2_list():
+        names = [e.name for e in W.files.visible()]
+        if names != ["CAM2.mp4", "CAM3 foto.jpg", "CAM4.png", "CAM5 borrar.mp4", "CAM10.mp4"]:
+            problem(f"orden o contenido de la lista inesperado: {names}")
+        W.open_entry(W.files.visible()[0])
+    S("explorador: abrir el primero (clic)", f2_list)
+    def f2_walk():
+        if W.doc_tabs.count() != 1 or not W.docs[0].get("explore"): problem("no se abrió en la pestaña de exploración")
+        seen = [Path(W.state.path).name]
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtCore import QEvent, Qt
+        for _ in range(2):
+            W.keyPressEvent(QKeyEvent(QEvent.KeyPress, Qt.Key_PageDown, Qt.NoModifier))
+            QApplication.instance().processEvents()
+            seen.append(Path(W.state.path).name)
+        if seen != ["CAM2.mp4", "CAM3 foto.jpg", "CAM4.png"]: problem(f"Av Pág no recorrió la lista: {seen}")
+        if W.doc_tabs.count() != 1: problem(f"al pasar de archivo se crearon pestañas: {W.doc_tabs.count()}")
+        if "3 de 5" not in W.files.pos_lbl.text(): problem(f"posición en la lista: {W.files.pos_lbl.text()}")
+        W.photo_step(1)  # → sobre foto: entrada siguiente de la lista (un vídeo)
+        if Path(W.state.path).name != "CAM5 borrar.mp4": problem("→ en una foto no pasó al vídeo siguiente de la lista")
+    S("explorador: Av Pág y → recorren fotos y vídeos", f2_walk)
+    def f2_pin():
+        W.open_entry(W.files.model.by_path(W.state.path), pin=True)
+        if W.docs[W._cur_doc].get("explore"): problem("«Fijar» no fijó la pestaña")
+        W.file_step(1)
+        if W.doc_tabs.count() != 2: problem(f"tras fijar, el siguiente no abrió otra pestaña ({W.doc_tabs.count()})")
+        if Path(W.docs[0]["path"]).name != "CAM5 borrar.mp4": problem("la pestaña fijada se sustituyó")
+        W.file_step(-1)  # vuelve al fijado: se selecciona su pestaña, sin duplicarla
+        if W.doc_tabs.count() != 2 or W._cur_doc != 0: problem("volver al archivo fijado duplicó la pestaña")
+    S("explorador: fijar pestaña", f2_pin)
+    def f2_filter():
+        W.files.filter.setCurrentIndex(W.files.filter.findData("fotos"))
+        if "Fuera del filtro" not in W.files.pos_lbl.text(): problem(f"sin aviso «Fuera del filtro»: {W.files.pos_lbl.text()}")
+        W.file_step(1)
+        if not W.state.is_image: problem("con el filtro Fotos, «siguiente» abrió un vídeo")
+        W.files.filter.setCurrentIndex(0)
+        lst = OUT / "lista_prueba.json"
+        W.files.model.save(str(lst), W.files.current_id, W.files.filters())
+        (MIX / "CAM5 borrar.mp4").unlink()
+        W.files.model.clear()
+        if not W.files.load_list(str(lst)): problem("no se pudo abrir la lista guardada")
+        if len(W.files.model.entries) != 5: problem(f"la lista guardada tiene {len(W.files.model.entries)} entradas")
+        miss = [e for e in W.files.model.entries if e.missing]
+        if len(miss) != 1: problem("el archivo retirado no se marcó como no disponible")
+        W.open_entry(W.files.model.by_path(str(MIX / "CAM4.png")))
+        W.file_step(1)  # salta el que falta sin bucles
+        if Path(W.state.path).name != "CAM10.mp4": problem(f"no saltó el archivo ausente ({Path(W.state.path).name})")
+    S("explorador: filtro, lista guardada y archivo ausente", f2_filter)
+    def f2_end():
+        while W.doc_tabs.count():
+            W.close_doc(0)
+        W.files.model.clear()
+        W.set_modality("analisis")
+    S("explorador: cerrar", f2_end, wait=False)
     # ---------------- vídeo
     S("abrir vídeo MP4 con GPS", lambda: W.open_file(str(A / "v1.mp4")))
     S("esperar análisis", lambda: None, timeout=60)

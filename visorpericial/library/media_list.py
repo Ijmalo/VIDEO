@@ -1,0 +1,453 @@
+"""Modelo común de la lista de archivos (fotos y vídeos).
+
+Una sola lista con identificadores estables (nunca la ruta recortada) para el panel «Archivos», la
+pestaña de exploración, los botones y el teclado. Orden natural (CAM2 antes que CAM10), filtros
+combinables, estado de revisión y favoritos, y lectura/escritura de listas en JSON versionado con
+rutas relativas cuando es posible. No toca nunca los archivos: «Quitar de la lista» no borra nada."""
+from __future__ import annotations
+
+import itertools
+import json
+import os
+import re
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, Signal
+
+from .. import media
+
+SCHEMA = 1
+STATUSES = {"sin_revisar": "Sin revisar", "pendiente": "Pendiente", "revisado": "Revisado",
+            "relevante": "Relevante", "accidente": "Accidente", "complementario": "Complementario"}
+FILTERS = {"todos": "Todos", "videos": "Vídeos", "fotos": "Fotos", "favoritos": "Favoritos",
+           "pendientes": "Pendientes", "revisados": "Revisados", "marcadores": "Con marcadores",
+           "sin_revisar": "Sin revisar", "relevantes": "Relevantes"}
+_IDS = itertools.count(1)
+# carpetas que nunca se recorren: ocultas, temporales del propio visor y papeleras
+SKIP_DIRS = {"$recycle.bin", "system volume information", ".trashes", ".spotlight-v100", ".fseventsd",
+             "__pycache__", "node_modules"}
+
+
+def natural_key(name: str):
+    return [int(t) if t.isdigit() else t.casefold() for t in re.split(r"(\d+)", name)]
+
+
+@dataclass(eq=False)
+class MediaEntry:
+    path: str
+    id: int = field(default_factory=lambda: next(_IDS))
+    favorite: bool = False
+    status: str = "sin_revisar"
+    markers: int = 0  # marcadores temporales (F5)
+    note: str = ""
+    last_pos: float | None = None  # última posición vista (s), para volver a ella
+    meta: dict = field(default_factory=dict)  # duración, dimensiones, cámara… (solo si se conocen)
+    missing: bool = False
+
+    @property
+    def name(self) -> str:
+        return Path(self.path).name
+
+    @property
+    def kind(self) -> str:
+        return "foto" if media.is_image(self.path) else "video"
+
+    def refresh_stat(self) -> None:
+        try:
+            st = os.stat(self.path)
+            self.meta["size"] = st.st_size
+            self.meta["mtime"] = st.st_mtime
+            self.missing = False
+        except OSError:
+            self.missing = True
+
+
+COLUMNS = ["Nombre", "Tipo", "Duración", "Tamaño", "Fecha del sistema", "Estado"]
+
+
+class MediaListModel(QAbstractTableModel):
+    IdRole = Qt.UserRole + 1
+    EntryRole = Qt.UserRole + 2
+    SortRole = Qt.UserRole + 3
+    changedEntries = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.entries: list[MediaEntry] = []
+        self._by_id: dict[int, MediaEntry] = {}
+        self._by_path: dict[str, MediaEntry] = {}
+        self.manual_order = False  # True: el orden lo eligió el usuario (selección múltiple o reordenar)
+        self.root: str | None = None
+        self.thumb_provider: Callable[[MediaEntry], object] | None = None
+        self.icon_provider: Callable[[MediaEntry], object] | None = None
+
+    # ------------------------------------------------------------------ Qt
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.entries)
+
+    def columnCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(COLUMNS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return COLUMNS[section]
+        return None
+
+    def data(self, index, role=Qt.DisplayRole):
+        if not index.isValid():
+            return None
+        e = self.entries[index.row()]
+        c = index.column()
+        if role == self.IdRole:
+            return e.id
+        if role == self.EntryRole:
+            return e
+        if role == self.SortRole:
+            return [natural_key(e.name), natural_key(e.kind), e.meta.get("duration") or 0, e.meta.get("size") or 0,
+                    e.meta.get("mtime") or 0, e.status][c] if not self.manual_order else self.entries.index(e)
+        if role == Qt.DisplayRole:
+            if c == 0:
+                return ("★ " if e.favorite else "") + e.name + ("  ⚠ no disponible" if e.missing else "")
+            if c == 1:
+                return "Foto" if e.kind == "foto" else "Vídeo"
+            if c == 2:
+                d = e.meta.get("duration")
+                return media.human_time(d)[:-4] if d else ""
+            if c == 3:
+                return media.human_size(e.meta["size"]) if e.meta.get("size") else ""
+            if c == 4:
+                from datetime import datetime
+                m = e.meta.get("mtime")
+                return datetime.fromtimestamp(m).strftime("%Y-%m-%d %H:%M") if m else ""
+            if c == 5:
+                return STATUSES.get(e.status, "") + (f" · {e.markers} marc." if e.markers else "")
+        if role == Qt.ToolTipRole:
+            bits = [e.path]
+            if e.missing:
+                bits.append("⚠ El archivo no está disponible (¿unidad retirada?)")
+            if c == 4:
+                bits.append("Fecha de modificación según el sistema de archivos (no es la hora de grabación)")
+            return "\n".join(bits)
+        if role == Qt.DecorationRole and c == 0:
+            if self.thumb_provider is not None:
+                img = self.thumb_provider(e)
+                if img is not None:
+                    return img
+            return self.icon_provider(e) if self.icon_provider else None
+        if role == Qt.ForegroundRole and e.missing:
+            from PySide6.QtGui import QColor
+            return QColor(170, 120, 120)
+        return None
+
+    def flags(self, index):
+        f = super().flags(index)
+        return f | Qt.ItemIsDragEnabled if self.manual_order else f
+
+    # ------------------------------------------------------------------ altas y bajas
+    def add_paths(self, paths: list[str], manual: bool | None = None) -> list[MediaEntry]:
+        """Añade por lotes (sin repetir rutas). Devuelve las entradas nuevas o ya existentes, en orden."""
+        out, new = [], []
+        for p in paths:
+            ap = os.path.abspath(p)
+            e = self._by_path.get(ap)
+            if e is None:
+                e = MediaEntry(ap)
+                e.refresh_stat()
+                new.append(e)
+                self._by_path[ap] = e
+                self._by_id[e.id] = e
+            out.append(e)
+        if manual is not None:
+            self.manual_order = manual
+        if new:
+            if not self.manual_order:
+                # inserción en su sitio por orden natural (la vista también ordena, pero así «siguiente»
+                # funciona igual aunque no haya vista)
+                allv = self.entries + new
+                allv.sort(key=lambda e: (natural_key(str(Path(e.path).parent)), natural_key(e.name)))
+                self.beginResetModel()
+                self.entries = allv
+                self.endResetModel()
+            else:
+                n = len(self.entries)
+                self.beginInsertRows(QModelIndex(), n, n + len(new) - 1)
+                self.entries += new
+                self.endInsertRows()
+            self.changedEntries.emit()
+        return out
+
+    def remove_ids(self, ids: set[int]) -> int:
+        """Quita de la LISTA (nunca del disco)."""
+        keep = [e for e in self.entries if e.id not in ids]
+        n = len(self.entries) - len(keep)
+        if n:
+            self.beginResetModel()
+            for e in self.entries:
+                if e.id in ids:
+                    self._by_id.pop(e.id, None)
+                    self._by_path.pop(e.path, None)
+            self.entries = keep
+            self.endResetModel()
+            self.changedEntries.emit()
+        return n
+
+    def clear(self):
+        self.beginResetModel()
+        self.entries, self._by_id, self._by_path = [], {}, {}
+        self.root = None
+        self.manual_order = False
+        self.endResetModel()
+        self.changedEntries.emit()
+
+    def move(self, eid: int, delta: int) -> bool:
+        """Reordenar a mano (pasa la lista a orden manual)."""
+        e = self._by_id.get(eid)
+        if e is None:
+            return False
+        i = self.entries.index(e)
+        j = max(0, min(len(self.entries) - 1, i + delta))
+        if i == j:
+            return False
+        self.manual_order = True
+        self.beginResetModel()
+        self.entries.insert(j, self.entries.pop(i))
+        self.endResetModel()
+        self.changedEntries.emit()
+        return True
+
+    # ------------------------------------------------------------------ consulta y cambios
+    def by_id(self, eid: int) -> MediaEntry | None:
+        return self._by_id.get(eid)
+
+    def by_path(self, path: str | None) -> MediaEntry | None:
+        return self._by_path.get(os.path.abspath(path)) if path else None
+
+    def row_of(self, eid: int) -> int:
+        e = self._by_id.get(eid)
+        return self.entries.index(e) if e is not None else -1
+
+    def touch(self, e: MediaEntry):
+        r = self.entries.index(e) if e in self.entries else -1
+        if r >= 0:
+            self.dataChanged.emit(self.index(r, 0), self.index(r, len(COLUMNS) - 1))
+            self.changedEntries.emit()
+
+    def relocate(self, e: MediaEntry, new_path: str) -> bool:
+        """El archivo se encontró en otro sitio (unidad con otra letra, carpeta movida)."""
+        ap = os.path.abspath(new_path)
+        if not os.path.isfile(ap) or (ap in self._by_path and self._by_path[ap] is not e):
+            return False
+        self._by_path.pop(e.path, None)
+        e.path = ap
+        self._by_path[ap] = e
+        e.refresh_stat()
+        self.touch(e)
+        return True
+
+    def set_favorite(self, e: MediaEntry, on: bool):
+        e.favorite = on
+        self.touch(e)
+
+    def set_status(self, e: MediaEntry, status: str):
+        if status in STATUSES:
+            e.status = status
+            self.touch(e)
+
+    # ------------------------------------------------------------------ guardar y abrir listas
+    def to_json(self, dest: str | None = None, selected: int | None = None, filters: dict | None = None) -> dict:
+        base = Path(dest).parent if dest else None
+
+        def rel(p: str) -> str | None:
+            if base is None:
+                return None
+            try:
+                return Path(os.path.relpath(p, base)).as_posix()
+            except ValueError:
+                return None
+        sel = self.by_id(selected) if selected else None
+        return {"schema": SCHEMA, "programa": "Visor Pericial", "raiz": self.root, "orden_manual": self.manual_order,
+                "filtros": filters or {}, "seleccion": sel.path if sel else None,
+                "entradas": [{"ruta": e.path, "relativa": rel(e.path), "favorito": e.favorite, "estado": e.status,
+                              "marcadores": e.markers, "nota": e.note, "ultima_posicion": e.last_pos}
+                             for e in self.entries]}
+
+    def save(self, dest: str, selected: int | None = None, filters: dict | None = None) -> None:
+        data = self.to_json(dest, selected, filters)
+        d = Path(dest)
+        fd, tmp = tempfile.mkstemp(dir=d.parent, prefix=".lista_", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, d)
+
+    def load(self, src: str) -> tuple[str | None, dict, list[str]]:
+        """Lee una lista guardada (solo datos: no ejecuta nada). Devuelve la selección, los filtros y
+        los avisos (entradas que no se encuentran, se conservan marcadas como no disponibles)."""
+        data = json.loads(Path(src).read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("entradas"), list):
+            raise ValueError("No es una lista de Visor Pericial")
+        schema = int(data.get("schema", 0) or 0)
+        if schema > SCHEMA:
+            raise ValueError(f"La lista es de una versión más nueva del programa (esquema {schema})")
+        base = Path(src).parent
+        warn, paths, extra = [], [], []
+        for it in data["entradas"]:
+            if not isinstance(it, dict):
+                continue
+            p = str(it.get("ruta") or "")
+            if (not p or not os.path.exists(p)) and it.get("relativa"):
+                cand = os.path.normpath(base / str(it["relativa"]))
+                if os.path.exists(cand):
+                    p = cand
+            if not p:
+                continue
+            paths.append(p)
+            extra.append(it)
+        self.clear()
+        self.root = data.get("raiz")
+        entries = self.add_paths(paths, manual=bool(data.get("orden_manual")))
+        for e, it in zip(entries, extra):
+            e.favorite = bool(it.get("favorito"))
+            st = it.get("estado")
+            e.status = st if st in STATUSES else "sin_revisar"
+            e.markers = int(it.get("marcadores") or 0)
+            e.note = str(it.get("nota") or "")
+            lp = it.get("ultima_posicion")
+            e.last_pos = float(lp) if isinstance(lp, (int, float)) else None
+            if e.missing:
+                warn.append(e.path)
+        if entries:
+            self.dataChanged.emit(self.index(0, 0), self.index(len(self.entries) - 1, len(COLUMNS) - 1))
+        sel = data.get("seleccion")
+        return (sel if isinstance(sel, str) else None), (data.get("filtros") or {}), warn
+
+
+class MediaFilterProxy(QSortFilterProxyModel):
+    """Búsqueda por nombre + filtro por tipo/estado. Un dato desconocido no excluye el archivo."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.text = ""
+        self.kind = "todos"
+        self.ext = ""
+        self.pinned_id: int | None = None  # el archivo visible se muestra aunque el filtro lo oculte (si se pide)
+        self.setSortRole(MediaListModel.SortRole)
+        self.setDynamicSortFilter(True)
+
+    def set_text(self, t: str):
+        self.text = t.strip().casefold()
+        self.invalidate()
+
+    def set_kind(self, k: str):
+        self.kind = k if k in FILTERS else "todos"
+        self.invalidate()
+
+    def set_ext(self, ext: str):
+        self.ext = ext.strip().lower().lstrip(".")
+        self.invalidate()
+
+    def accepts(self, e: MediaEntry) -> bool:
+        if self.text and self.text not in e.name.casefold():
+            return False
+        if self.ext and Path(e.path).suffix.lower().lstrip(".") != self.ext:
+            return False
+        k = self.kind
+        if k == "videos" and e.kind != "video":
+            return False
+        if k == "fotos" and e.kind != "foto":
+            return False
+        if k == "favoritos" and not e.favorite:
+            return False
+        if k == "pendientes" and e.status != "pendiente":
+            return False
+        if k == "revisados" and e.status != "revisado":
+            return False
+        if k == "sin_revisar" and e.status != "sin_revisar":
+            return False
+        if k == "relevantes" and e.status not in ("relevante", "accidente"):
+            return False
+        if k == "marcadores" and not e.markers:
+            return False
+        return True
+
+    def filterAcceptsRow(self, row, parent):
+        m = self.sourceModel()
+        e = m.entries[row]
+        if self.pinned_id is not None and e.id == self.pinned_id:
+            return True
+        return self.accepts(e)
+
+    def lessThan(self, a, b):
+        m = self.sourceModel()
+        if m.manual_order:
+            return a.row() < b.row()
+        ka, kb = m.data(a, MediaListModel.SortRole), m.data(b, MediaListModel.SortRole)
+        if ka == kb:
+            # desempate estable: carpeta y nombre naturales
+            ea, eb = m.entries[a.row()], m.entries[b.row()]
+            return (natural_key(str(Path(ea.path).parent)), natural_key(ea.name)) < \
+                (natural_key(str(Path(eb.path).parent)), natural_key(eb.name))
+        try:
+            return ka < kb
+        except TypeError:
+            return str(ka) < str(kb)
+
+    # ---- orden visible (para «siguiente», «anterior», «primero», «último» y «X de Y»)
+    def visible_entries(self) -> list[MediaEntry]:
+        m = self.sourceModel()
+        return [m.entries[self.mapToSource(self.index(r, 0)).row()] for r in range(self.rowCount())]
+
+
+# ---------------------------------------------------------------- exploración de carpetas
+def scan(folder: str, recursive: bool = False, on_batch: Callable[[list[str]], None] | None = None,
+         cancelled: Callable[[], bool] | None = None, batch: int = 200, skip_prefixes=("visorpericial_",)) -> dict:
+    """Recorre una carpeta buscando fotos y vídeos. Evita ciclos de enlaces, carpetas ocultas, las
+    temporales propias del visor y las de sistema. Los errores de acceso se cuentan y se siguen."""
+    found, errors, skipped = 0, [], 0
+    seen_dirs: set[str] = set()
+    buf: list[str] = []
+    stack = [folder]
+    while stack:
+        if cancelled and cancelled():
+            break
+        d = stack.pop(0)
+        try:
+            real = os.path.realpath(d)
+        except OSError:
+            real = d
+        if real in seen_dirs:
+            skipped += 1
+            continue
+        seen_dirs.add(real)
+        try:
+            with os.scandir(d) as it:
+                items = sorted(it, key=lambda x: natural_key(x.name))
+        except OSError as e:
+            errors.append(f"{d}: {e.strerror or e}")
+            continue
+        subdirs = []
+        for x in items:
+            n = x.name
+            if n.startswith(".") or n.startswith("~$"):
+                continue
+            try:
+                if x.is_dir(follow_symlinks=True):
+                    if recursive and n.casefold() not in SKIP_DIRS and not n.startswith(skip_prefixes) \
+                            and ".en_curso" not in n:
+                        subdirs.append(x.path)
+                    continue
+                if x.is_file(follow_symlinks=True) and media.is_media(x.path):
+                    buf.append(x.path)
+                    found += 1
+                    if on_batch and len(buf) >= batch:
+                        on_batch(buf)
+                        buf = []
+            except OSError as e:
+                errors.append(f"{x.path}: {e.strerror or e}")
+        stack[0:0] = subdirs  # en profundidad, respetando el orden natural
+    if on_batch and buf:
+        on_batch(buf)
+        buf = []
+    return {"found": found, "errors": errors, "skipped_loops": skipped, "paths": buf}

@@ -57,8 +57,9 @@ class Scheduler(QObject):
         super().__init__(parent)
         self._limit = limit or (lambda: 2)
         self.queue: list[Ticket] = []
+        self.waiting: list[Ticket] = []  # con espera (delay_ms) aún sin entrar en la cola
         self.running: list[Ticket] = []
-        self.history: list[tuple[str, str]] = []  # (nombre, resultado) de los últimos trabajos (diagnóstico)
+        self.history: list[tuple] = []  # (nombre, resultado, etiqueta) de los últimos trabajos (diagnóstico)
 
     # ------------------------------------------------------------------ alta
     def submit(self, fn: Callable, *args, priority: int = BACKGROUND, tag: Any = None, name: str = "",
@@ -69,12 +70,15 @@ class Scheduler(QObject):
             t.timer = QTimer(self)
             t.timer.setSingleShot(True)
             t.timer.timeout.connect(lambda: self._enqueue(t))
+            self.waiting.append(t)
             t.timer.start(delay_ms)
         else:
             self._enqueue(t)
         return t
 
     def _enqueue(self, t: Ticket):
+        if t in self.waiting:
+            self.waiting.remove(t)
         if t.cancelled:
             return
         self.queue.append(t)
@@ -118,18 +122,19 @@ class Scheduler(QObject):
         t.finished = True
         if t in self.running:
             self.running.remove(t)
-        self.history.append((t.name, how))
+        self.history.append((t.name, how, t.tag))
         del self.history[:-50]
         self._pump()
 
     # ------------------------------------------------------------------ cancelación
     def cancel(self, pred: Callable[[Ticket], bool]) -> int:
         n = 0
-        for t in list(self.queue) + list(self.running):
+        for t in list(self.waiting) + list(self.queue) + list(self.running):
             if not t.cancelled and pred(t):
                 t.cancel()
                 n += 1
         self.queue = [t for t in self.queue if not t.cancelled]
+        self.waiting = [t for t in self.waiting if not t.cancelled]
         self._pump()
         return n
 
@@ -141,7 +146,8 @@ class Scheduler(QObject):
         return self.cancel(lambda t: t.tag != keep and t.priority >= max_priority)
 
     def pending(self, tag=None) -> list[Ticket]:
-        return [t for t in self.queue + self.running if not t.cancelled and (tag is None or t.tag == tag)]
+        return [t for t in self.waiting + self.queue + self.running
+                if not t.cancelled and (tag is None or t.tag == tag)]
 
     def wait_all(self, ms: int = 3000):
         for t in list(self.running):

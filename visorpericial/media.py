@@ -61,8 +61,23 @@ def real_container(fmt: dict) -> str:
     return f"{fmt.get('format_long_name', '—')}"
 
 
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv",
+              ".webm", ".3gp", ".m4v", ".dav", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".mjpg",
+              ".vob", ".mxf", ".ogv", ".dv", ".rm", ".rmvb", ".y4m"}
+
+
 def is_image(path: str) -> bool:
     return Path(path).suffix.lower() in IMAGE_EXTS
+
+
+def is_video(path: str) -> bool:
+    return Path(path).suffix.lower() in VIDEO_EXTS
+
+
+def is_media(path: str) -> bool:
+    """Foto o vídeo que el visor sabe abrir (por la extensión)."""
+    suf = Path(path).suffix.lower()
+    return suf in IMAGE_EXTS or suf in VIDEO_EXTS
 
 
 def probe_says_image(info: dict | None) -> bool:

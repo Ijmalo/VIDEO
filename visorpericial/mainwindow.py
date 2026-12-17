@@ -208,6 +208,7 @@ class MainWindow(QMainWindow):
         self._build_central()
         self._build_toolbar()
         self._build_side_panel()
+        self._build_files_panel()
         QTimer.singleShot(0, self._apply_mode)
         self._build_menu()
         self._build_status()
@@ -229,6 +230,16 @@ class MainWindow(QMainWindow):
         # quedaba así guardado.)
         self.dock.show()
         self.panel_act.setChecked(True)
+        # Panel de archivos: en Visualización se prioriza a la izquierda; en pantallas estrechas no se abren
+        # los dos laterales a la vez salvo que el usuario lo haya elegido.
+        fv = str(self.settings.value("files/visible", "auto"))
+        narrow = (self.screen().availableGeometry().width() if self.screen() else 1600) < 1280
+        show_files = fv == "true" or (fv == "auto" and self.modality == "vista" and not narrow)
+        if show_files and narrow:
+            self.dock.hide()
+            self.panel_act.setChecked(False)
+        self.files_dock.setVisible(show_files)
+        self.files_btn.setChecked(show_files)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -236,7 +247,7 @@ class MainWindow(QMainWindow):
         self._set_enabled(False)
         self._refresh_welcome()
         if initial:
-            QTimer.singleShot(200, lambda: self.open_file(initial))
+            QTimer.singleShot(200, lambda: self._open_many([initial]))
 
     # ================================================================== construcción
     def _build_central(self):
@@ -280,7 +291,7 @@ class MainWindow(QMainWindow):
         tr.addWidget(self.doc_tabs)
         self.new_tab_btn = _tb(icon="plus", tip=f"Abrir en una pestaña nueva ({MOD}+T)", name="small")
         self.new_tab_btn.setIconSize(QSize(16, 16))
-        self.new_tab_btn.clicked.connect(self.choose_file)
+        self.new_tab_btn.clicked.connect(self.choose_file_tabs)
         tr.addWidget(self.new_tab_btn)
         self.tabs_hint = QLabel("Sin archivos abiertos · pulse + o arrastre aquí fotos y vídeos")
         self.tabs_hint.setObjectName("muted")
@@ -645,7 +656,16 @@ class MainWindow(QMainWindow):
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
+        self.prev_file_btn = _tb(icon="chevron-first", tip=f"Archivo anterior de la lista (Re Pág · {MOD}+Mayús+←)",
+                                 slot=lambda: self.file_step(-1))
+        self.next_file_btn = _tb(icon="chevron-last", tip=f"Archivo siguiente de la lista (Av Pág · {MOD}+Mayús+→)",
+                                 slot=lambda: self.file_step(1))
+        tb.addWidget(self.prev_file_btn)
+        tb.addWidget(self.next_file_btn)
+        tb.addSeparator()
         tb.addWidget(_tb(icon="keyboard", tip="Atajos de teclado (?)", slot=self.show_keys))
+        self.files_btn = _tb(icon="panel-left", tip=f"Mostrar u ocultar el panel de archivos ({MOD}+B)", checkable=True)
+        tb.addWidget(self.files_btn)
         # acceso rápido al panel lateral (Imagen, Archivo, Tramo, Medir): siempre visible al arrancar
         self.panel_btn = _tb(icon="panel-right", tip="Mostrar u ocultar el panel lateral (P)", checkable=True)
         self.panel_btn.setChecked(True)
@@ -685,6 +705,28 @@ class MainWindow(QMainWindow):
         dock.setMaximumWidth(max(400, need + 40))
         self.dock = dock
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
+
+    def _build_files_panel(self):
+        """Panel izquierdo «Archivos» (F2): lista común de fotos y vídeos."""
+        from .library.panel import FilesPanel
+        dock = QDockWidget("Archivos", self)
+        dock.setObjectName("files_dock")
+        dock.setFeatures(QDockWidget.DockWidgetClosable)
+        icons = {"foto": theme.icon("file-image", size=16), "video": theme.icon("file-video", size=16)}
+        self.files = FilesPanel(self.sched, self.settings, self, icon_fn=lambda e: icons.get(e.kind))
+        self.files.openRequested.connect(self.open_entry)
+        dock.setWidget(self.files)
+        dock.setMinimumWidth(240)
+        self.files_dock = dock
+        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
+        dock.visibilityChanged.connect(lambda on: self.files_btn.setChecked(dock.isVisible()))
+        self.files_btn.toggled.connect(lambda on: self.set_files_visible(on))
+
+    def set_files_visible(self, on: bool):
+        if on == self.files_dock.isVisible():
+            return
+        self.files_dock.setVisible(on)
+        self.settings.setValue("files/visible", "true" if on else "false")
 
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
         w = QWidget()
@@ -1039,15 +1081,47 @@ class MainWindow(QMainWindow):
         mb = self.menuBar()
         m = mb.addMenu("&Archivo")
         m.addAction("Abrir…", self.choose_file, QKeySequence.Open)
+        m.addAction("Abrir carpeta…", lambda: self.files.choose_folder(), "Ctrl+Shift+O")
         m.addAction("Abrir varios como lista de reproducción…", self.open_playlist)
+        self.files_act = m.addAction("Panel de archivos", lambda: self.set_files_visible(not self.files_dock.isVisible()),
+                                     "Ctrl+B")
+        m.addAction("Buscar archivo en la lista", self._focus_file_search, "Ctrl+F")
         m.addSeparator()
-        m.addAction("Abrir en pestaña nueva…", self.choose_file, "Ctrl+T")
+        m.addAction("Abrir en pestaña nueva…", self.choose_file_tabs, "Ctrl+T")
         m.addAction("Cerrar pestaña", lambda: self.close_doc(), QKeySequence.Close)
+        m.addAction("Fijar pestaña (no sustituirla al pasar de archivo)", lambda: self._pin_tab(), "Ctrl+Shift+P")
         m.addAction("Pestaña siguiente", lambda: self._tab_step(1), "Ctrl+Tab")
         m.addAction("Pestaña anterior", lambda: self._tab_step(-1), "Ctrl+Shift+Tab")
         m.addSeparator()
-        m.addAction("Archivo siguiente de la lista", lambda: self.playlist_step(1), "Ctrl+Shift+Right")
-        m.addAction("Archivo anterior de la lista", lambda: self.playlist_step(-1), "Ctrl+Shift+Left")
+        m.addAction("Archivo siguiente de la lista", lambda: self.file_step(1), "Ctrl+Shift+Right")
+        m.addAction("Archivo anterior de la lista", lambda: self.file_step(-1), "Ctrl+Shift+Left")
+        m.addAction("Primer archivo de la lista", lambda: self.file_edge(False), "Ctrl+Home")
+        m.addAction("Último archivo de la lista", lambda: self.file_edge(True), "Ctrl+End")
+        nav = m.addMenu("Al cambiar de archivo, empezar en")
+        g5 = QActionGroup(self)
+        cur_nav = str(self.settings.value("nav/start", "inicio"))
+        for key, text in (("inicio", "El principio"), ("ultima", "La última posición vista de ese archivo"),
+                          ("relativo", "El mismo tiempo que el archivo anterior"),
+                          ("porcentaje", "El mismo porcentaje de la duración")):
+            a = nav.addAction(text, lambda k=key: self.settings.setValue("nav/start", k))
+            a.setCheckable(True)
+            a.setChecked(cur_nav == key)
+            g5.addAction(a)
+        endm = m.addMenu("Al terminar un vídeo")
+        g6 = QActionGroup(self)
+        cur_end = str(self.settings.value("playback/at_end", "parar"))
+        for key, text in (("parar", "Quedarse en el último fotograma"), ("siguiente", "Pasar al siguiente archivo"),
+                          ("repetir", "Repetir el mismo"), ("repetir_lista", "Repetir la lista")):
+            a = endm.addAction(text, lambda k=key: self.settings.setValue("playback/at_end", k))
+            a.setCheckable(True)
+            a.setChecked(cur_end == key)
+            g6.addAction(a)
+        endm.addSeparator()
+        self.photo_secs_act = endm.addAction("Al pasar solo: mostrar las fotos unos segundos…", self._set_photo_secs)
+        sib = m.addAction("Al abrir un archivo, mostrar los de su carpeta en la lista")
+        sib.setCheckable(True)
+        sib.setChecked(str(self.settings.value("files/siblings", "true")).lower() != "false")
+        sib.toggled.connect(lambda on: self.settings.setValue("files/siblings", "true" if on else "false"))
         self.recent_menu2 = m.addMenu("Abrir reciente")
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
         m.addAction("Ficha técnica", self.show_info, "Ctrl+I")
@@ -1396,7 +1470,7 @@ class MainWindow(QMainWindow):
         if not rec:
             menu.addAction("Sin archivos recientes").setEnabled(False)
         for r in rec:
-            menu.addAction(Path(r).name, lambda path=r: self.open_file(path)).setToolTip(r)
+            menu.addAction(Path(r).name, lambda path=r: self._open_many([path])).setToolTip(r)
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -1415,27 +1489,75 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self._open_many(self._drop_buf.copy()) or self._drop_buf.clear())
 
     def _open_many(self, paths: list[str]):
+        """Abrir desde el diálogo, arrastrando o desde recientes (F2):
+        - un archivo: se abre y la lista muestra los de su carpeta (si está activado), con él seleccionado;
+        - una carpeta: la lista muestra su contenido;
+        - varios: lista explícita en el orden elegido (sin añadir vecinos) y se abre el primero.
+        Nunca se abre una pestaña por archivo: se recorre la lista en la pestaña de exploración."""
         paths = [p for p in paths if p]
-        for p in paths[:self.MAX_OPEN]:
-            self.open_file(p)
-        if len(paths) > self.MAX_OPEN:
-            QMessageBox.information(self, "Abrir", f"Se han abierto los primeros {self.MAX_OPEN} archivos de "
-                                                   f"{len(paths)}. Para muchos archivos use las herramientas "
-                                                   "«En lote».")
+        if not paths:
+            return
+        if len(paths) == 1:
+            p = paths[0]
+            if Path(p).is_dir():
+                self.files.open_folder(p, self.files.sub_chk.isChecked())
+                self.set_files_visible(True)
+                return
+            if not Path(p).is_file():
+                return
+            sib = str(self.settings.value("files/siblings", "true")).lower() != "false"
+            if sib and not self.files.contains(p):
+                self.files.open_folder(str(Path(p).parent), False, select=p)
+            else:
+                self.files.add_paths([p], manual=bool(self.files.model.manual_order), quiet=True)
+            e = self.files.model.by_path(p)
+            if e is not None:
+                self.open_entry(e)
+            else:
+                self.open_file(p)
+            return
+        self.files.thumbs.clear()
+        self.files.model.clear()
+        entries = self.files.add_paths(paths, manual=True)
+        if entries:
+            self.open_entry(entries[0])
+        if any(Path(p).is_dir() for p in paths):
+            self.set_files_visible(True)
 
     # ================================================================== abrir
-    def choose_file(self):
+    def choose_file(self, tabs: bool = False):
         last = self.settings.value("last_dir", str(Path.home()))
-        files, _ = QFileDialog.getOpenFileNames(self, "Abrir (puede elegir varios: cada uno en su pestaña)", last,
-                                                VIDEO_FILTER)
+        title = ("Abrir en pestañas nuevas (puede elegir varios: cada uno en su pestaña)" if tabs else
+                 "Abrir (puede elegir varios: se recorren con la lista de archivos)")
+        files, _ = QFileDialog.getOpenFileNames(self, title, last, VIDEO_FILTER)
         if files:
             self.settings.setValue("last_dir", str(Path(files[0]).parent))
-            self._open_many(files)
+            if tabs:
+                self._open_in_tabs(files)
+            else:
+                self._open_many(files)
+
+    def choose_file_tabs(self):
+        """Botón + y «Abrir en pestaña nueva»: cada archivo elegido en su propia pestaña fija (como antes),
+        y además se añaden a la lista de archivos."""
+        self.choose_file(tabs=True)
+
+    def _open_in_tabs(self, paths: list[str]):
+        paths = [p for p in paths if p and Path(p).is_file()]
+        if not paths:
+            return
+        self.files.add_paths(paths, manual=bool(self.files.model.manual_order), quiet=True)
+        for p in paths:
+            self.open_file(p, new_tab=True)
+            self._set_tab_look(self._cur_doc)
+        e = self.files.model.by_path(paths[-1])
+        if e is not None:
+            self.files.set_current(e.id)
 
     # ================================================================== pestañas
-    def open_file(self, path: str, new_tab: bool = True):
+    def open_file(self, path: str, new_tab: bool = True, start_t=None):
         """Abre un archivo en una pestaña nueva (o en la actual con new_tab=False, p. ej. al pasar
-        de una foto a la siguiente). Si ya está abierto, va a su pestaña."""
+        de una foto a la siguiente). Si ya está abierto, va a su pestaña. `start_t`: segundos o «NN%»."""
         if not path or not Path(path).is_file():
             return
         p = str(Path(path).resolve())
@@ -1447,7 +1569,7 @@ class MainWindow(QMainWindow):
         if new_tab or self._cur_doc < 0:
             if self._cur_doc >= 0:
                 self._save_doc()
-            self.docs.append({"path": p})
+            self.docs.append({"path": p, "start_t": start_t})
             self._switching = True
             i = self.doc_tabs.addTab(theme.icon("file-image" if media.is_image(p) else "file-video", size=16),
                                      Path(p).name)
@@ -1461,12 +1583,14 @@ class MainWindow(QMainWindow):
             self._cur_doc = i
         else:
             i = self._cur_doc
-            self.docs[i] = {"path": p}
+            self._remember_pos()
+            self.docs[i] = {"path": p, "explore": self.docs[i].get("explore", False), "start_t": start_t}
             self.doc_tabs.setTabText(i, Path(p).name)
             self.doc_tabs.setTabToolTip(i, p)
             self.doc_tabs.setTabIcon(i, theme.icon("file-image" if media.is_image(p) else "file-video", size=16))
         self.tabs_hint.setVisible(not self.docs)
-        self._load(p)
+        self._load(p, {"start_t": start_t} if start_t is not None else None)
+        self._set_tab_look(self._cur_doc)
 
     _STATE_KEYS = ("path", "view_path", "is_image", "info", "index", "analysis", "analysis_error", "hashes", "exif",
                    "exif_basic", "opened_at", "gps", "view_full", "file_sig")
@@ -1489,7 +1613,7 @@ class MainWindow(QMainWindow):
             return
         st = self.state
         self.docs[i] = {
-            "path": st.path,
+            "path": st.path, "explore": self.docs[i].get("explore", False),
             "state": {k: getattr(st, k) for k in self._STATE_KEYS},
             "ui": {"in_f": self.in_f, "out_f": self.out_f, "segments": list(self.segments),
                    "scenes": list(self.scenes), "events": list(self.events), "meas": dict(self.meas),
@@ -1500,6 +1624,7 @@ class MainWindow(QMainWindow):
     def _switch_doc(self, i: int):
         if self._switching or i == self._cur_doc or not (0 <= i < len(self.docs)):
             return
+        self._remember_pos()
         self._save_doc()
         self._cur_doc = i
         self._load(self.docs[i]["path"], self.docs[i])
@@ -1633,8 +1758,18 @@ class MainWindow(QMainWindow):
                 pass
         elif ui.get("t"):
             self.p.loadfile(view_path, start=f"{ui['t']:.6f}")
+        elif (restore or {}).get("start_t") is not None and not self.state.is_image:
+            st0 = restore["start_t"]
+            self._pending_start = st0
+            self.p.loadfile(view_path, start=st0 if isinstance(st0, str) else f"{float(st0):.6f}")
         else:
             self.p.loadfile(view_path)
+        self._playing_intent = False
+        if getattr(self, "_autoplay", False) and not self.state.is_image and view_path:
+            self._autoplay = False
+            self.p.pause = False
+        if hasattr(self, "files"):
+            self.files.set_current_path(self.state.path)
         self.welcome.hide()
         self.hud.setVisible(self.hud_act.isChecked())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
@@ -1885,6 +2020,12 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(200, self._photo_bar_update)
         self._update_file_meta()
         self.state.changed.emit()
+        ps = getattr(self, "_pending_start", None)
+        self._pending_start = None
+        dur = media.fnum((self.state.info or {}).get("format", {}).get("duration"))
+        if isinstance(ps, (int, float)) and dur and ps > dur:
+            toast(self, "Archivo más corto", f"Este archivo dura {human_time(dur)}: se muestra su final en lugar de "
+                                             f"{human_time(ps)}.", level="accent")
         if info and "error" in info and not self.state.is_image:
             QMessageBox.warning(self, "Abrir", "FFmpeg no reconoce este archivo:\n" + info["error"])
             return
@@ -2128,9 +2269,25 @@ class MainWindow(QMainWindow):
             self.play_btn.setIcon(theme.icon(want, "#ffffff"))
         if self.timeline.duration != dur:
             self.timeline.set_duration(dur)
+        if not paused:
+            self._playing_intent = True
+        elif getattr(self, "_playing_intent", False):
+            self._playing_intent = False
+            try:
+                eof = bool(self.p.eof_reached)
+            except Exception:
+                eof = False
+            if eof and not self.state.is_image:
+                QTimer.singleShot(0, self._at_end)
         t = self._target_time()
         if t is None:
             return
+        # En reposo (pausa, misma posición, nada nuevo) no se repinta nada: menos CPU con el vídeo parado
+        sig = (t, paused, self.state.path, len(self.state.index), id(self.state.analysis), self.dup_act.isChecked(),
+               self.frame_spin.hasFocus(), self.state.is_image, self.view._zoom, tuple(self.view._pan))
+        if sig == getattr(self, "_tick_sig", None):
+            return
+        self._tick_sig = sig
         self.timeline.set_position(t)
         idx = self.state.index
         if self.state.is_image:
@@ -2558,6 +2715,9 @@ class MainWindow(QMainWindow):
             return
         big = bool(mod & Qt.ShiftModifier)
         ctrl = bool(mod & (Qt.ControlModifier | Qt.MetaModifier))
+        if k in (Qt.Key_PageDown, Qt.Key_PageUp) and not big:
+            self.file_step(1 if k == Qt.Key_PageDown else -1)
+            return
         if self.state.is_image and k in (Qt.Key_Right, Qt.Key_Left, Qt.Key_Home, Qt.Key_End, Qt.Key_Space):
             if k in (Qt.Key_Right, Qt.Key_Space):
                 self.photo_step(1)
@@ -3687,22 +3847,208 @@ class MainWindow(QMainWindow):
             pass
 
     def open_playlist(self):
-        from PySide6.QtWidgets import QFileDialog
+        """Varios archivos elegidos a mano: lista explícita en ese orden (panel «Archivos»)."""
         last = self.settings.value("last_dir", str(Path.home()))
         files, _ = QFileDialog.getOpenFileNames(self, "Lista de reproducción", last, VIDEO_FILTER)
         if files:
-            self.playlist, self.pl_index = files, 0
-            self.open_file(files[0])
-            self.statusBar().showMessage(f"Lista: 1 de {len(files)} · {MOD}+Mayús+→ siguiente", 6000)
+            self.settings.setValue("last_dir", str(Path(files[0]).parent))
+            self._open_many(files)
+            self.set_files_visible(True)
+            self.statusBar().showMessage(f"Lista: 1 de {len(files)} · Av Pág o {MOD}+Mayús+→ siguiente", 6000)
 
     def playlist_step(self, d: int):
-        pl = getattr(self, "playlist", [])
-        if not pl:
-            self.statusBar().showMessage("No hay lista de reproducción (Archivo > Abrir varios…)", 4000)
+        self.file_step(d)
+
+    # ================================================================== lista común y pestaña de exploración (F2)
+    def open_entry(self, e, pin: bool = False):
+        """Abre una entrada de la lista. Un clic: en la pestaña de exploración (se reutiliza); doble clic o
+        «Fijar»: en una pestaña propia, que ya no se sustituye al pasar de archivo."""
+        if e is None:
             return
-        self.pl_index = (self.pl_index + d) % len(pl)
-        self.open_file(pl[self.pl_index], new_tab=False)
-        self.statusBar().showMessage(f"Lista: {self.pl_index + 1} de {len(pl)}", 4000)
+        if not Path(e.path).is_file() and not self._missing_entry(e):
+            return
+        p = str(Path(e.path).resolve())
+        for i, d in enumerate(self.docs):
+            if d["path"] == p:
+                if i != self._cur_doc:
+                    self.doc_tabs.setCurrentIndex(i)
+                if pin:
+                    self._pin_tab(i)
+                self.files.set_current(e.id)
+                return
+        start = self._nav_start_time(e)
+        ex = next((i for i, d in enumerate(self.docs) if d.get("explore")), None)
+        if ex is None:
+            self._remember_pos()
+            self.open_file(p, new_tab=True, start_t=start)
+            self.docs[self._cur_doc]["explore"] = not pin
+        elif ex == self._cur_doc:
+            self.open_file(p, new_tab=False, start_t=start)
+            self.docs[ex]["explore"] = not pin
+        else:
+            # la pestaña de exploración está detrás: se cambia su contenido sin cargar el anterior
+            self._remember_pos()
+            self._save_doc()
+            gone = self.docs[ex]
+            self.strips.drop(gone.get("path", ""))
+            self.docs[ex] = {"path": p, "explore": not pin, "start_t": start}
+            self.doc_tabs.setTabText(ex, Path(p).name)
+            self.doc_tabs.setTabToolTip(ex, p)
+            self.doc_tabs.setCurrentIndex(ex)
+        self._set_tab_look(self._cur_doc)
+        self.files.set_current(e.id)
+
+    def _pin_tab(self, i: int | None = None):
+        i = self._cur_doc if i is None or i is False else i
+        if 0 <= i < len(self.docs) and self.docs[i].get("explore"):
+            self.docs[i]["explore"] = False
+            self._set_tab_look(i)
+            self.statusBar().showMessage("Pestaña fijada: ya no se sustituye al pasar de archivo", 4000)
+
+    def _set_tab_look(self, i: int):
+        if not (0 <= i < len(self.docs)) or i >= self.doc_tabs.count():
+            return
+        d = self.docs[i]
+        name = Path(d["path"]).name
+        ex = bool(d.get("explore"))
+        self.doc_tabs.setTabText(i, ("◌ " if ex else "") + name)
+        self.doc_tabs.setTabToolTip(i, d["path"] + ("\n\nPestaña de exploración: se reutiliza al pasar de archivo. "
+                                                     "Doble clic en la lista o «Fijar pestaña» para conservarla."
+                                                     if ex else ""))
+
+    def _remember_pos(self):
+        """Guarda la última posición del archivo que se deja (para «volver a la última posición»)."""
+        if not getattr(self, "files", None) or not self.state.path or self.state.is_image:
+            return
+        e = self.files.model.by_path(self.state.path)
+        if e is None:
+            return
+        try:
+            e.last_pos = self._target_time()
+            dur = self.p.duration
+            if dur:
+                e.meta["duration"] = float(dur)
+        except Exception:
+            pass
+        self._last_left = (e.last_pos, e.meta.get("duration"))
+
+    def _nav_start_time(self, e):
+        """Dónde empezar el archivo al que se pasa, según la preferencia (y nunca en fotos)."""
+        if e.kind == "foto":
+            return None
+        mode = str(self.settings.value("nav/start", "inicio"))
+        t_prev, d_prev = None, None
+        if self.state.path and not self.state.is_image:
+            try:
+                t_prev, d_prev = self._target_time(), self.p.duration
+            except Exception:
+                pass
+        if mode == "ultima":
+            return e.last_pos
+        if mode == "relativo" and t_prev:
+            return float(t_prev)
+        if mode == "porcentaje" and t_prev and d_prev:
+            return f"{max(0.0, min(100.0, 100.0 * t_prev / d_prev)):.4f}%"
+        return None
+
+    def file_step(self, d: int) -> bool:
+        """Archivo anterior/siguiente en el orden filtrado de la lista (fotos y vídeos juntos)."""
+        fl = getattr(self, "files", None)
+        if fl is None or not fl.model.entries:
+            self.statusBar().showMessage("La lista está vacía: abra una carpeta o varios archivos", 4000)
+            return False
+        e = fl.neighbor(self.state.path, d)
+        if e is None:
+            self.statusBar().showMessage("No hay más archivos en la lista" if fl.visible() else
+                                         "Ningún archivo de la lista pasa el filtro", 3000)
+            return False
+        self.open_entry(e)
+        return True
+
+    def file_edge(self, last: bool):
+        e = self.files.edge(last)
+        if e is not None:
+            self.open_entry(e)
+
+    def _focus_file_search(self):
+        self.set_files_visible(True)
+        self.files.focus_search()
+
+    def _missing_entry(self, e) -> bool:
+        """El archivo de la lista no está (¿unidad retirada?): buscarlo, reintentar o saltar."""
+        e.refresh_stat()
+        self.files.model.touch(e)
+        if not e.missing:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Archivo no disponible")
+        box.setText(f"No se encuentra:\n{e.path}")
+        box.setInformativeText("Puede que la unidad se haya retirado o que el archivo se haya movido. Nada se ha "
+                               "borrado de la lista.")
+        find = box.addButton("Buscar el archivo…", QMessageBox.AcceptRole)
+        retry = box.addButton("Reintentar", QMessageBox.ActionRole)
+        box.addButton("Saltar", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is find:
+            f, _ = QFileDialog.getOpenFileName(self, f"¿Dónde está {e.name}?", str(Path(e.path).parent), VIDEO_FILTER)
+            if f and self.files.model.relocate(e, f):
+                return True
+            return False
+        if box.clickedButton() is retry:
+            e.refresh_stat()
+            self.files.model.touch(e)
+            return not e.missing
+        return False
+
+    def _set_photo_secs(self):
+        v, ok = QInputDialog.getInt(self, "Fotos al pasar solo", "Segundos que se muestra cada foto al pasar solo de "
+                                    "un archivo a otro (0 = saltar las fotos):",
+                                    int(self.settings.value("playback/photo_secs", 3)), 0, 120)
+        if ok:
+            self.settings.setValue("playback/photo_secs", v)
+
+    def _at_end(self):
+        """Fin de un vídeo reproduciéndose: según la preferencia, quedarse, repetir o pasar al siguiente."""
+        mode = str(self.settings.value("playback/at_end", "parar"))
+        if mode == "parar":
+            return
+        if mode == "repetir":
+            self.seek_now(0.0)
+            self.p.pause = False
+            return
+        self._advance_auto(wrap=mode == "repetir_lista")
+
+    def _advance_auto(self, wrap: bool):
+        fl = self.files
+        secs = int(self.settings.value("playback/photo_secs", 3))
+        cur, tries = self.state.path, 0
+        vis = fl.visible()
+        while tries < len(vis) + 1:
+            tries += 1
+            e = fl.neighbor(cur, 1)
+            if e is None and wrap:
+                e = fl.edge(False)
+                if e is not None and e.path == self.state.path and e.kind == "video":
+                    self.seek_now(0.0)
+                    self.p.pause = False
+                    return
+            if e is None:
+                self.statusBar().showMessage("Fin de la lista", 4000)
+                return
+            if e.kind == "foto" and secs <= 0:
+                cur = e.path
+                continue
+            self._autoplay = e.kind == "video"
+            prev = Path(self.state.path).name if self.state.path else ""
+            self.open_entry(e)
+            toast(self, "Archivo siguiente", f"{e.name}. Es un archivo independiente de «{prev}»: su tiempo empieza "
+                                             "de nuevo y no se enlaza con el anterior sin comprobarlo.")
+            if e.kind == "foto":
+                path = e.path
+                QTimer.singleShot(secs * 1000, lambda: self.state.path and str(Path(path).resolve()) ==
+                                  self.state.path and self._advance_auto(wrap))
+            return
 
     # ------------------------------------------------------------------ modo de trabajo
     MODE_HELP = (
@@ -3924,11 +4270,18 @@ class MainWindow(QMainWindow):
         return self._photo_files
 
     def photo_go(self, i: int):
+        if getattr(self, "files", None) and self.files.contains(self.state.path):
+            self.file_edge(i != 0)
+            return
         files = self._photo_folder()
         if files:
             self.open_file(files[i], new_tab=False)
 
     def photo_step(self, d: int):
+        # con lista, ← → recorren la lista activa (también los vídeos si el filtro es «Todos»)
+        if getattr(self, "files", None) and self.files.contains(self.state.path):
+            self.file_step(d)
+            return
         files = self._photo_folder()
         if not files:
             return

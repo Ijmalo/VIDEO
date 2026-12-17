@@ -68,7 +68,7 @@ def _patch_processes():
         real_submit = scheduler.Scheduler.submit
 
         def submit(self, fn, *a, **k):
-            _count("job:" + getattr(fn, "__name__", "?"))
+            _count("plan:" + getattr(fn, "__name__", "?"))
             return real_submit(self, fn, *a, **k)
         scheduler.Scheduler.submit = submit
     except Exception:
@@ -130,6 +130,7 @@ def main(argv=None) -> int:
     def paintGL(self):
         real_paint(self)
         paints["last"] = time.perf_counter()
+        paints["n"] = paints.get("n", 0) + 1
     player.MpvWidget.paintGL = paintGL
     holder = {}
     real_init = mainwindow.MainWindow.__init__
@@ -231,11 +232,16 @@ def main(argv=None) -> int:
         # reposo con vídeo en pausa
         W.open_file(str(videos[0]), new_tab=False)
         settle(6.0)
+        from PySide6.QtCore import QEventLoop
         c0, t0 = time.process_time(), time.perf_counter()
-        settle(5.0)
+        paints["n0"] = paints.get("n", 0)
+        loop = QEventLoop()  # reposo real: bucle de eventos de Qt, sin sondeo activo del medidor
+        QTimer.singleShot(5000, loop.quit)
+        loop.exec()
         cpu = (time.process_time() - c0) / (time.perf_counter() - t0) / (os.cpu_count() or 1) * 100
+        p0 = paints.get("n", 0)
         res["reposo"] = {"cpu_pct_capacidad_total": round(cpu, 2), "rss_mib": round(tree_rss_mib(os.getpid()), 1),
-                         "hilos": threading.active_count()}
+                         "hilos": threading.active_count(), "pintados_en_5s": p0 - paints.get("n0", p0)}
         txt = json.dumps(res, ensure_ascii=False, indent=1)
         print(txt, flush=True)
         if out_path:
