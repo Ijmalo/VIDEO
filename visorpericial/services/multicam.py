@@ -9,11 +9,19 @@ el último fotograma disponible."""
 from __future__ import annotations
 
 import bisect
+import math
+import statistics
+
+
+class SyncError(ValueError):
+    pass
 
 
 def fit(pairs: list[tuple[float, float]]) -> dict:
     """pairs: [(t_A, t_B)] en segundos nativos de cada cámara."""
     pairs = [(float(a), float(b)) for a, b in pairs]
+    if any(not (math.isfinite(a) and math.isfinite(b)) for a, b in pairs):
+        raise SyncError("Hay instantes no válidos (infinitos o vacíos) en las parejas.")
     n = len(pairs)
     if n == 0:
         return {"n": 0, "offset": 0.0, "slope": 1.0, "drift_ppm": 0.0, "residuals": [], "rms": None,
@@ -32,6 +40,12 @@ def fit(pairs: list[tuple[float, float]]) -> dict:
                 "rms": (sum(r * r for r in res) / n) ** 0.5,
                 "nota": "Las parejas están en el mismo instante de A: la deriva no se puede estimar."}
     slope = sum((a - ma) * (b - mb) for a, b in pairs) / sxx
+    if not math.isfinite(slope) or slope <= 0:
+        raise SyncError("Las parejas indican que el reloj de B va hacia atrás o se detiene respecto al de A "
+                        f"(pendiente {slope:.4f}). Revise las parejas: un reloj real siempre avanza.")
+    if abs(slope - 1.0) > 0.05:
+        raise SyncError(f"Las parejas implican que un reloj va un {abs(slope - 1) * 100:.1f} % más rápido que el otro, "
+                        "algo incompatible con cámaras reales. Revise las parejas.")
     off = mb - slope * ma
     res = [b - (off + slope * a) for a, b in pairs]
     rms = (sum(r * r for r in res) / n) ** 0.5
@@ -49,18 +63,31 @@ def unmap_time(t_b: float, sync: dict) -> float:
     return (t_b - sync["offset"]) / (sync["slope"] or 1.0)
 
 
-def frame_at(times: list[float], t: float) -> int | None:
+def coverage_end(times: list[float], duration: float | None = None) -> tuple[float | None, bool]:
+    """Fin EXCLUSIVO de la cobertura (s, misma escala que `times`) y si es fiable. Con la duración del flujo
+    (ffprobe) es fiable; sin ella se estima con la duración típica de un fotograma (mediana), nunca con el
+    último intervalo (que puede ser un hueco)."""
+    if not times:
+        return None, False
+    if duration and duration > 0 and duration + 1e-6 >= times[-1]:
+        return float(duration), True
+    d = [b - a for a, b in zip(times, times[1:]) if b > a]
+    typ = statistics.median_low(d[-200:]) if d else 0.04
+    return times[-1] + typ, False
+
+
+def frame_at(times: list[float], t: float, end: float | None = None) -> int | None:
     """Fotograma que se ve en el instante t (el último cuyo tiempo es ≤ t), o None si t cae fuera de la
-    cobertura del archivo: antes del primero o después de que termine el último."""
+    cobertura del archivo: antes del primero o en/después del fin exclusivo `end` (ver coverage_end)."""
     if not times:
         return None
     if t < times[0] - 1e-4:
         return None
+    if end is None:
+        end, _ok = coverage_end(times)
+    if t >= end - 1e-6:
+        return None
     i = bisect.bisect_right(times, t + 1e-4) - 1
-    if i >= len(times) - 1:
-        last_d = (times[-1] - times[-2]) if len(times) >= 2 else 0.04
-        if t > times[-1] + max(last_d, 1e-3) + 1e-4:
-            return None
     return max(0, min(i, len(times) - 1))
 
 

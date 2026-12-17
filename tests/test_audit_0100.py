@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -217,3 +218,165 @@ def test_14_undo_after_saved_draft_is_dirty(editor):
     assert not ed.has_changes()
     d = json.loads(ed.draft_path().read_text(encoding="utf-8"))
     assert len(d["objects"]) == 1
+
+
+# ---------------------------------------------------------------- 06 · marcadores con identidad incompatible
+def test_06_marker_identity_mismatch_and_recovery(tmp_path):
+    from visorpericial.library.markers import MarkerStore, TemporalMarker
+    case = tmp_path / "caso"
+    vid = case / "v.mp4"
+    vid.parent.mkdir(parents=True)
+    vid.write_bytes(b"x")
+    st = MarkerStore(case)
+    st.add(TemporalMarker(path=str(vid), t=1.0, ordinal=None, category="contacto", comment="nota del perito"))
+    st.verify(str(vid), None, "sig1", False)
+    # el archivo cambia antes de tener huella: no se le completa la huella nueva
+    st.verify(str(vid), "nueva", "sig2", True, [0.0, 1.0])
+    m = MarkerStore(case).items[0]
+    assert m.mismatch and m.sha256 is None and m.ordinal is None and m.comment == "nota del perito"
+    assert m.status().startswith("Identidad incompatible") and m.provisional
+    # con huella: otra huella → incompatible; la huella correcta → se recupera
+    st2 = MarkerStore(case)
+    st2.items[0].mismatch, st2.items[0].sha256, st2.items[0].sig = None, "buena", "sig1"
+    st2.verify(str(vid), "mala", "sig3", True, [0.0, 1.0])
+    assert st2.items[0].mismatch and st2.items[0].ordinal is None
+    st2.verify(str(vid), "buena", "sig4", True, [0.0, 1.0])
+    assert st2.items[0].mismatch is None and st2.items[0].ordinal == 1
+
+
+# ---------------------------------------------------------------- 07, 10, 11 · multicámara
+class _Tasks:
+    def __init__(self):
+        self.pending = []
+
+    def start(self, title, job, on_done=None, on_fail=None):
+        self.pending.append((job, on_done, on_fail))
+
+    def run(self, i=0):
+        job, done, fail = self.pending.pop(i)
+        try:
+            r = job()
+        except Exception as e:  # noqa: BLE001
+            return fail(str(e)) if fail else None
+        return done(r) if done else None
+
+
+def _mc_win(tmp_path, a_path):
+    from types import SimpleNamespace
+    from visorpericial import media
+    info = media.probe(a_path)
+    idx = media.packet_index(a_path, info)
+    case = tmp_path / "caso"
+    case.mkdir(exist_ok=True)
+    return SimpleNamespace(
+        state=SimpleNamespace(path=a_path, index=idx, info=info),
+        sha_of=lambda p: None, current_frame=lambda: 0, tasks=_Tasks(),
+        files=SimpleNamespace(model=SimpleNamespace(entries=[])),
+        case=SimpleNamespace(root=str(case), sub=lambda n: case / n, log=lambda *a, **k: None))
+
+
+@pytest.fixture
+def mcdlg(media_dir, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from visorpericial import jobs
+    from visorpericial.dialogs.f7_dialogs import MultiCamDialog
+    QApplication.instance() or QApplication([])
+    started = []
+    monkeypatch.setattr(jobs, "start", lambda job, on_done=None, on_fail=None: started.append((job, on_done, on_fail)))
+    win = _mc_win(tmp_path, str(media_dir / "cfr.mp4"))
+    from PySide6.QtWidgets import QWidget
+    parent = QWidget()  # ventana mínima con lo que usa el diálogo
+    for k, v in vars(win).items():
+        setattr(parent, k, v)
+    d = MultiCamDialog(parent)
+    d._started = started
+    yield d
+    d.close()
+
+
+def test_07_stale_b_load_and_extract_are_discarded(mcdlg, media_dir, tmp_path):
+    import shutil
+    d = mcdlg
+    b1 = tmp_path / "b1.mp4"
+    b2 = tmp_path / "b2.mkv"
+    shutil.copy(media_dir / "frozen.mp4", b1)
+    shutil.copy(media_dir / "vfr.mkv", b2)
+    d.load_b(str(b1))
+    d.load_b(str(b2))
+    assert not d.exp_btn.isEnabled()  # exportar no se ofrece mientras se carga
+    d.win.tasks.run(1)  # termina antes la segunda (la vigente)
+    d.win.tasks.run(0)  # la primera llega tarde: se ignora
+    assert Path(d.cams[1]["path"]).name == "b2.mkv" and d.exp_btn.isEnabled()
+    # una extracción pedida para la cámara B anterior no entra en la caché de la nueva
+    d.cams[1]["end"] = 99.0
+    d._extract(1, 3)
+    job, done, _f = d._started[-1]
+    d.load_b(str(b1))
+    d.win.tasks.run(0)
+    done(job())
+    assert not any(k[0] == 1 for k in d.cache)
+    assert d.gen[1] == 3
+
+
+def test_10_homonymous_files_do_not_share_sync(mcdlg, media_dir, tmp_path):
+    import shutil
+    d = mcdlg
+    f1 = tmp_path / "c1" / "camara.mp4"
+    f2 = tmp_path / "c2" / "camara.mp4"
+    f1.parent.mkdir()
+    f2.parent.mkdir()
+    shutil.copy(media_dir / "frozen.mp4", f1)
+    shutil.copy(media_dir / "vfr.mkv", f2)
+    d.load_b(str(f1))
+    d.win.tasks.run()
+    d.linked.setChecked(False)
+    d.a_slider.setValue(10)
+    d.b_slider.setValue(5)
+    assert d.add_pair()
+    saved = json.loads((Path(d.win.case.root) / "sincronizacion.json").read_text(encoding="utf-8"))
+    assert all("|" in k and ":" in k for k in saved)  # clave por huella y flujo
+    d.load_b(str(f2))
+    d.win.tasks.run()
+    assert d.pairs == []  # el homónimo no hereda la sincronización
+    # formato antiguo por nombre: solo si las huellas guardadas son las de estas cámaras
+    p = Path(d.win.case.root) / "sincronizacion.json"
+    p.write_text(json.dumps({d._legacy_key(): {"parejas": [[1.0, 2.0]], "a_sha256": "x", "b_sha256": "y"}}),
+                 encoding="utf-8")
+    d._load_sync()
+    assert d.pairs == [] and "no se aplica" in d.sync_note
+    p.write_text(json.dumps({d._legacy_key(): {"parejas": [[1.0, 2.0]], "a_sha256": d.cams[0]["sha"],
+                                               "b_sha256": d.cams[1]["sha"]}}), encoding="utf-8")
+    d._load_sync()
+    assert d.pairs == [(1.0, 2.0)]
+    # un fallo al guardar se dice
+    p.write_text("{dañado", encoding="utf-8")
+    assert not d._save_sync() and "No se guardó" in d.sync_note
+    assert p.read_text(encoding="utf-8") == "{dañado"
+
+
+def test_11_sync_rejects_impossible_and_coverage_end(mcdlg, media_dir, tmp_path):
+    import shutil
+    from visorpericial.services import multicam as MC
+    with pytest.raises(MC.SyncError):
+        MC.fit([(0.0, 2.0), (2.0, 0.0)])  # reloj hacia atrás
+    with pytest.raises(MC.SyncError):
+        MC.fit([(0.0, 0.0), (10.0, 12.0)])  # 20 % más rápido
+    assert MC.frame_at([0.0, 0.04, 0.48], 0.70) is None  # tras un hueco final no se alarga el último
+    assert MC.frame_at([0.0, 0.04, 0.48], 0.50, end=0.52) == 2
+    assert MC.frame_at([0.0, 0.04, 0.48], 0.52, end=0.52) is None  # fin exclusivo
+    end, ok = MC.coverage_end([0.0, 0.04, 0.08], 0.12)
+    assert end == 0.12 and ok
+    d = mcdlg
+    b = tmp_path / "b.mp4"
+    shutil.copy(media_dir / "frozen.mp4", b)
+    d.load_b(str(b))
+    d.win.tasks.run()
+    d.linked.setChecked(False)
+    d.a_slider.setValue(5)
+    d.b_slider.setValue(5)
+    assert d.add_pair()
+    d.a_slider.setValue(40)
+    d.b_slider.setValue(10)
+    assert not d.add_pair() and d.sync["n"] == 1 and "descartada" in d.sync_note
+    d._render()
+    assert "t relativo" in d.caps[0].text() and "PTS" in d.caps[0].text()

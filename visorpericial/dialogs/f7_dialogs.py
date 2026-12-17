@@ -6,6 +6,7 @@ import os
 import shutil
 import tempfile
 import unicodedata
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -38,11 +39,16 @@ class MultiCamDialog(QDialog):
         self.resize(1200, 760)
         self.tmp = Path(tempfile.mkdtemp(prefix="vp_multicam_"))
         st = win.state
-        self.cams = [{"path": st.path, "idx": st.index, "info": st.info, "sha": win.sha_of(st.path),
-                      "stream": (media.main_video_stream(st.info or {}) or {}).get("index")}, None]
+        from ..hashing import file_sig
+        self.cams = [self._cam(st.path, st.index, st.info, win.sha_of(st.path), file_sig(st.path)), None]
         self.pairs: list[tuple[float, float]] = []
         self.sync = MC.fit([])
-        self.cache: dict[tuple[int, int], str] = {}
+        # Caché de fotogramas por (cámara, generación de carga, fotograma): un fotograma de una cámara B
+        # anterior nunca se confunde con el del mismo número de la nueva.
+        self.gen = [0, 0]
+        self._loading = False
+        self.sync_note = ""
+        self.cache: dict[tuple[int, int, int], str] = {}
         self.shown: list[tuple[int | None, float | None]] = [(None, None), (None, None)]
         self._busy: set = set()
         lay = QVBoxLayout(self)
@@ -132,63 +138,162 @@ class MultiCamDialog(QDialog):
         self._changed()
 
     # ------------------------------------------------------------------ cámaras
+    @staticmethod
+    def _cam(path, idx, info, sha, sig) -> dict:
+        info = info or {}
+        vs = media.main_video_stream(info) or {}
+        st0 = media.start_time(info)
+        dur = media.fnum(vs.get("duration"))
+        if dur:
+            dur += (media.fnum(vs.get("start_time"), st0) or st0) - st0
+        else:
+            dur = media.fnum(info.get("format", {}).get("duration"))
+        end, reliable = MC.coverage_end(list(idx.times) if idx is not None else [], dur)
+        return {"path": path, "idx": idx, "info": info, "sha": sha, "sig": sig, "stream": vs.get("index"),
+                "start": st0, "end": end, "end_ok": reliable}
+
     def load_b(self, path: str | None, on_ready=None):
         if not path:
             return
         win = self.win
+        self.gen[1] += 1
+        g = self.gen[1]
+        a_path, a_sha, a_sig = self.cams[0]["path"], self.cams[0]["sha"], self.cams[0]["sig"]
+        self._loading = True
+        self.exp_btn.setEnabled(False)
 
         def job(progress=None, cancelled=None):
-            from ..hashing import sha256
+            from ..hashing import file_sig, sha256_stable
+            sig = file_sig(path)
             info = media.probe(path)
             idx = media.packet_index(path, info)
             if not len(idx):
                 raise RuntimeError("No se encontraron fotogramas de vídeo en el archivo.")
-            return {"path": str(Path(path).resolve()), "idx": idx, "info": info,
-                    "sha": win.sha_of(path) or sha256(path),
-                    "stream": (media.main_video_stream(info) or {}).get("index")}
+            sha = sha256_stable(path, cancelled=cancelled)
+            if file_sig(path) != sig:
+                raise RuntimeError("El archivo cambió mientras se preparaba.")
+            # La sincronización se guarda por la identidad (huella) de las dos cámaras, así que A necesita la suya.
+            ash = a_sha if (a_sha and file_sig(a_path) == a_sig) else sha256_stable(a_path, cancelled=cancelled)
+            return {"cam": self._cam(str(Path(path).resolve()), idx, info, sha, sig), "a_sha": ash}
 
-        def done(cam):
+        def done(res):
+            if g != self.gen[1] or not self._alive():
+                return  # resultado de una carga anterior: se descarta
+            self._loading = False
+            self.exp_btn.setEnabled(True)
+            cam = res["cam"]
+            if self.cams[0]["sha"] is None:
+                self.cams[0]["sha"] = res["a_sha"]
+            elif self.cams[0]["sha"] != res["a_sha"]:
+                self.caps[0].setText("La cámara A ya no coincide con la huella con la que se abrió. "
+                                     "Vuelva a abrirla antes de comparar.")
+                return
             self.cams[1] = cam
             i = self.b_combo.findData(path)
             if i < 0:
                 self.b_combo.addItem(Path(path).name, path)
                 i = self.b_combo.count() - 1
             self.b_combo.setCurrentIndex(i)
-            self.cache = {k: v for k, v in self.cache.items() if k[0] == 0}
+            for key in [key for key in self.cache if key[0] == 1]:
+                Path(self.cache.pop(key)).unlink(missing_ok=True)
             self.b_slider.setRange(0, len(cam["idx"]) - 1)
             self._load_sync()
             self._changed()
             if on_ready:
                 on_ready()
 
-        win.tasks.start(f"Preparando la cámara B ({Path(path).name})", job, on_done=done,
-                        on_fail=lambda m: self.caps[1].setText(f"No se pudo abrir: {m}"))
+        def fail(m):
+            if g != self.gen[1] or not self._alive():
+                return
+            self._loading = False
+            self.exp_btn.setEnabled(self.cams[1] is not None)
+            self.caps[1].setText(f"No se pudo abrir: {m}")
 
-    def _sync_key(self) -> str:
+        win.tasks.start(f"Preparando la cámara B ({Path(path).name})", job, on_done=done, on_fail=fail)
+
+    def _alive(self) -> bool:
+        try:
+            self.isVisible()
+            return True
+        except RuntimeError:
+            return False
+
+    def _sync_key(self) -> str | None:
+        """Clave por la identidad de las cámaras (huella + flujo), no por el nombre: dos archivos con el mismo
+        nombre en carpetas distintas no comparten sincronización."""
+        a, b = self.cams
+        if not (a and b and a.get("sha") and b.get("sha")):
+            return None
+        return f"{a['sha']}:{a.get('stream')}|{b['sha']}:{b.get('stream')}"
+
+    def _legacy_key(self) -> str:
         return f"{Path(self.cams[0]['path']).name}|{Path(self.cams[1]['path']).name}"
 
     def _load_sync(self):
-        try:
-            d = json.loads((Path(self.win.case.root) / SYNC_FILE).read_text(encoding="utf-8"))
-            self.pairs = [tuple(p) for p in d.get(self._sync_key(), {}).get("parejas", [])]
-        except Exception:
-            self.pairs = []
-        self._refit()
-
-    def _save_sync(self):
+        self.pairs, self.sync_note = [], ""
+        key = self._sync_key()
+        if key is None:
+            self.sync_note = "Sincronización PROVISIONAL: falta la huella de una cámara; no se guarda ni se recupera."
+            self._refit()
+            return
         p = Path(self.win.case.root) / SYNC_FILE
         try:
             d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
-        except Exception:
-            return  # un archivo dañado no se pisa
-        d[self._sync_key()] = {"parejas": self.pairs, "a_sha256": self.cams[0]["sha"], "b_sha256": self.cams[1]["sha"],
-                               "guardado": datetime.now().astimezone().isoformat(timespec="seconds")}
+        except Exception as e:
+            d = {}
+            self.sync_note = f"No se pudo leer {SYNC_FILE} ({e}); no se modificará."
+        rec = d.get(key)
+        if rec is None:
+            old = d.get(self._legacy_key())
+            # Formato antiguo (por nombre): solo si las huellas guardadas son las de estas dos cámaras.
+            if (isinstance(old, dict) and old.get("a_sha256") == self.cams[0]["sha"]
+                    and old.get("b_sha256") == self.cams[1]["sha"]):
+                rec = old
+            elif old is not None:
+                self.sync_note = ("Hay una sincronización guardada con estos nombres, pero de otros archivos "
+                                  "(huellas distintas): no se aplica.")
         try:
-            tmp = p.with_name(f".{SYNC_FILE}.tmp")
+            self.pairs = [(float(a), float(b)) for a, b in (rec or {}).get("parejas", [])]
+        except (TypeError, ValueError):
+            self.pairs = []
+            self.sync_note = "La sincronización guardada está dañada: no se aplica."
+        try:
+            self._refit()
+        except MC.SyncError as e:
+            self.pairs = []
+            self.sync_note = f"La sincronización guardada no es válida y no se aplica: {e}"
+            self._refit()
+
+    def _save_sync(self) -> bool:
+        key = self._sync_key()
+        if key is None:
+            return False
+        p = Path(self.win.case.root) / SYNC_FILE
+        try:
+            d = json.loads(p.read_text(encoding="utf-8")) if p.is_file() else {}
+            if not isinstance(d, dict):
+                raise ValueError("no es un objeto JSON")
+        except Exception as e:
+            self.sync_note = f"No se guardó la sincronización: {SYNC_FILE} está dañado ({e}) y no se pisa."
+            self._show_sync()
+            return False
+        d[key] = {"parejas": self.pairs, "a_sha256": self.cams[0]["sha"], "b_sha256": self.cams[1]["sha"],
+                  "a_flujo": self.cams[0].get("stream"), "b_flujo": self.cams[1].get("stream"),
+                  "a_nombre": Path(self.cams[0]["path"]).name, "b_nombre": Path(self.cams[1]["path"]).name,
+                  "guardado": datetime.now().astimezone().isoformat(timespec="seconds")}
+        tmp = p.with_name(f".{SYNC_FILE}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
             tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
             os.replace(tmp, p)
-        except OSError:
-            pass
+        except OSError as e:
+            tmp.unlink(missing_ok=True)
+            self.sync_note = f"No se pudo guardar la sincronización: {e}"
+            self._show_sync()
+            return False
+        if self.sync_note.startswith("No se"):
+            self.sync_note = ""
+            self._show_sync()
+        return True
 
     # ------------------------------------------------------------------ sincronización
     def times(self, k: int) -> list[float]:
@@ -205,7 +310,7 @@ class MultiCamDialog(QDialog):
             return None
         if self.linked.isChecked():
             ta = self.t_a()
-            return None if ta is None else MC.frame_at(self.times(1), MC.map_time(ta, self.sync))
+            return None if ta is None else MC.frame_at(self.times(1), MC.map_time(ta, self.sync), self.cams[1]["end"])
         return self.b_slider.value()
 
     def add_pair(self):
@@ -214,8 +319,18 @@ class MultiCamDialog(QDialog):
             return
         tb = self.times(1)[self.b_slider.value()] if not self.linked.isChecked() else MC.map_time(ta, self.sync)
         self.pairs.append((round(ta, 6), round(tb, 6)))
-        self._refit()
+        try:
+            self._refit()
+        except MC.SyncError as e:
+            self.pairs.pop()
+            self._refit()
+            self.sync_note = f"Pareja descartada: {e}"
+            self._show_sync()
+            return False
+        self.sync_note = ""
         self._save_sync()
+        self._show_sync()
+        return True
 
     def remove_pair(self):
         r = self.pairs_tbl.currentRow()
@@ -223,9 +338,10 @@ class MultiCamDialog(QDialog):
             self.pairs.pop(r)
             self._refit()
             self._save_sync()
+            self._show_sync()
 
     def _refit(self):
-        self.sync = MC.fit(self.pairs)
+        self.sync = MC.fit(self.pairs)  # SyncError si las parejas son incoherentes (lo trata quien llama)
         self.pairs_tbl.setRowCount(0)
         for (a, b), res in zip(self.pairs, self.sync["residuals"]):
             i = self.pairs_tbl.rowCount()
@@ -241,8 +357,16 @@ class MultiCamDialog(QDialog):
                f"· {s['n']} pareja(s)")
         if s.get("rms") is not None:
             txt += f" · residuo medio {s['rms'] * 1000:.2f} ms"
-        self.sync_lbl.setText(txt + f"<br><span style='color:#9099a8'>{s['nota']} Tiempos nativos de cada archivo; "
-                                    "índice de paquetes de la cámara B.</span>")
+        if self._sync_key() is None and self.cams[1] is not None:
+            txt += " · <b>PROVISIONAL</b> (sin huella de una cámara)"
+        b = self.cams[1]
+        if b is not None and not b.get("end_ok"):
+            txt += " · fin de cobertura de B <b>estimado</b>"
+        txt += (f"<br><span style='color:#9099a8'>{s['nota']} t relativo = desde el inicio de cada archivo; "
+                "PTS = tiempo nativo del contenedor. Índice de paquetes de la cámara B.</span>")
+        if self.sync_note:
+            txt += f"<br><span style='color:#d08a2a'>⚠ {self.sync_note}</span>"
+        self.sync_lbl.setText(txt)
 
     # ------------------------------------------------------------------ vista
     def _changed(self, *_):
@@ -278,9 +402,9 @@ class MultiCamDialog(QDialog):
                 self.caps[k].setText(f"{name} · sin fotograma en este instante")
                 self.shown[k] = (None, None)
                 continue
-            self.caps[k].setText(f"{name} · fotograma {i} · PTS nativo {t:.6f} s"
-                                 + (f" · referencia A {MC.unmap_time(t, self.sync):.6f} s" if k == 1 else ""))
-            path = self.cache.get((k, i))
+            self.caps[k].setText(f"{name} · fotograma {i} · " + self._tlabel(k, t)
+                                 + (f" · referencia A {MC.unmap_time(t, self.sync):.6f} s (t relativo)" if k == 1 else ""))
+            path = self.cache.get((k, self.gen[k], i))
             if path:
                 self._set_pix(k, path)
                 self.shown[k] = (i, t)
@@ -293,14 +417,17 @@ class MultiCamDialog(QDialog):
         v.setText("")
         v.setPixmap(pm.scaled(v.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
 
+    def _tlabel(self, k: int, t: float) -> str:
+        return f"t relativo {t:.6f} s · PTS {t + self.cams[k]['start']:.6f} s"
+
     def _extract(self, k: int, i: int):
-        key = (k, i)
+        key = (k, self.gen[k], i)
         if key in self._busy:
             return
         self._busy.add(key)
         cam = self.cams[k]
         idx = cam["idx"]
-        out = self.tmp / f"c{k}_{i}.png"
+        out = self.tmp / f"c{k}_g{key[1]}_{i}_{uuid.uuid4().hex[:8]}.png"
 
         def job(progress=None, cancelled=None):
             from .. import operations as ops
@@ -308,8 +435,14 @@ class MultiCamDialog(QDialog):
                              ordinal=i)
             return str(out)
 
+        def stale() -> bool:
+            return not self._alive() or self.gen[k] != key[1] or self.cams[k] is not cam
+
         def done(p):
             self._busy.discard(key)
+            if stale():
+                Path(p).unlink(missing_ok=True)
+                return  # la cámara cambió mientras se extraía: no se mezcla con la nueva
             if len(self.cache) > 80:
                 for old in list(self.cache)[:20]:
                     Path(self.cache.pop(old)).unlink(missing_ok=True)
@@ -318,23 +451,32 @@ class MultiCamDialog(QDialog):
 
         def fail(m):
             self._busy.discard(key)
+            if stale():
+                return
             self.caps[k].setText(f"No se pudo extraer el fotograma {i}: {m}")
 
         jobs.start(job, on_done=done, on_fail=fail)
 
     def ready(self) -> bool:
         cur = self.current()
-        return all(i is None or (k, i) in self.cache for k, (i, _t) in enumerate(cur) if self.cams[k])
+        return not self._loading and all(i is None or (k, self.gen[k], i) in self.cache
+                                         for k, (i, _t) in enumerate(cur) if self.cams[k])
 
     # ------------------------------------------------------------------ exportar
     def export(self, out: Path | None = None) -> Path | None:
         from PIL import Image
         from .save import ask_file
-        from ..hashing import sha256
+        from ..hashing import file_sig, sha256
         from .. import operations as ops
         if self.cams[1] is None or not self.ready():
             self.sync_lbl.setText(self.sync_lbl.text() + "<br>Espere a que se muestren las dos imágenes.")
             return None
+        for k, c in enumerate(self.cams):
+            if c.get("sig") is None or file_sig(c["path"]) != c["sig"]:
+                self.sync_note = (f"La cámara {'AB'[k]} cambió en disco desde que se abrió: no se exporta. "
+                                  "Vuelva a cargarla.")
+                self._show_sync()
+                return None
         cur = self.current()
         imgs, labels = [], []
         for k, (i, t) in enumerate(cur):
@@ -344,12 +486,12 @@ class MultiCamDialog(QDialog):
                 imgs.append(None)
                 labels.append([f"Cámara {'AB'[k]}: {name}", "SIN IMAGEN en este instante (fuera de cobertura)"])
             else:
-                imgs.append(Image.open(self.cache[(k, i)]))
-                labels.append([f"Cámara {'AB'[k]}: {name}", f"Fotograma {i} · PTS nativo {t:.6f} s",
+                imgs.append(Image.open(self.cache[(k, self.gen[k], i)]))
+                labels.append([f"Cámara {'AB'[k]}: {name}", f"Fotograma {i} · {self._tlabel(k, t)}",
                                "Imagen original (sin ajustes)"])
         ta = cur[0][1]
         s = self.sync
-        title = (f"COMPARACIÓN MULTICÁMARA (DERIVADA) · referencia A t={ta:.6f} s · desfase B {s['offset']:+.6f} s · "
+        title = (f"COMPARACIÓN MULTICÁMARA (DERIVADA) · referencia A t relativo {ta:.6f} s · desfase B {s['offset']:+.6f} s · "
                  f"deriva {s['drift_ppm']:+.1f} ppm · {s['n']} pareja(s)")
         comp = MC.composite(imgs, labels, title)
         if out is None:
@@ -367,7 +509,10 @@ class MultiCamDialog(QDialog):
         self.win.case.log("Comparación multicámara", entrada=self.cams[0]["path"], entrada_sha256=self.cams[0]["sha"],
                           salidas=[{"archivo": str(out), "sha256": h}],
                           detalles={"camaras": [{"archivo": c["path"], "sha256": c["sha"],
-                                                 "fotograma": cur[k][0], "pts": cur[k][1]}
+                                                 "fotograma": cur[k][0], "t_relativo": cur[k][1],
+                                                 "pts": (None if cur[k][1] is None
+                                                         else round(cur[k][1] + c["start"], 6)),
+                                                 "flujo": c.get("stream")}
                                                 for k, c in enumerate(self.cams)],
                                     "sincronizacion": {k: v for k, v in s.items() if k != "residuals"},
                                     "parejas": self.pairs, "residuos": s["residuals"], "derivada": True,

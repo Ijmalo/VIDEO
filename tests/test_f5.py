@@ -28,7 +28,8 @@ def test_markers_store_roundtrip_and_verify(tmp_path):
     assert st2.items[0].ordinal == 3 and not st2.items[0].provisional
     # otra huella con la misma ruta: queda señalado, no se «verifica» en silencio
     st2.verify(str(vid), "otra", "sig", True, [0.0])
-    assert st2.items[0].comment.startswith("⚠")
+    assert st2.items[0].mismatch and st2.items[0].status().startswith("Identidad incompatible")
+    assert not st2.items[0].comment.startswith("⚠")  # el comentario del perito no se toca
 
 
 def test_markers_bad_file_is_preserved(tmp_path):

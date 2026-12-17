@@ -821,7 +821,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not hasattr(self, "marker_store"):
             return
         ms = self.marker_store.for_path(self.state.path) if self.state.path and not self.state.is_image else []
-        self.timeline.set_user_markers([(m.t, m.colour, m.name) for m in ms])
+        self.timeline.set_user_markers([(m.t, "#FF3B30" if m.mismatch else m.colour,
+                                         ("⚠ " + m.name + " (identidad incompatible)") if m.mismatch else m.name)
+                                        for m in ms])
         paths = {}
         for m in self.marker_store.items:
             k = os.path.abspath(m.path)

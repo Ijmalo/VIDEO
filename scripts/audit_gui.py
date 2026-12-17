@@ -594,7 +594,12 @@ def run(W):
         ta, tb = d.times(0), d.times(1)
         d.linked.setChecked(False)
         d.a_slider.setValue(20); d.b_slider.setValue(0); d.add_pair()
-        d.a_slider.setValue(50); d.b_slider.setValue(30); d.add_pair()
+        # segunda pareja coherente (mismo ritmo de reloj): el fotograma de B más cercano a tb0 + (ta50 − ta20)
+        j = min(range(len(tb)), key=lambda q: abs(tb[q] - (tb[0] + ta[50] - ta[20])))
+        d.a_slider.setValue(50); d.b_slider.setValue(j); d.add_pair()
+        # una pareja imposible (reloj hacia atrás) se descarta y se avisa
+        d.a_slider.setValue(60); d.b_slider.setValue(0)
+        if d.add_pair() or d.sync["n"] != 2: problem("se aceptó una pareja de sincronización imposible")
         exp = tb[0] - ta[20]
         if abs(d.sync["offset"] - (tb[0] - d.sync["slope"] * ta[20])) > 1e-6 or d.sync["n"] != 2:
             problem(f"sincronización: {d.sync}")

@@ -34,18 +34,21 @@ class TemporalMarker:
     sha256: str | None = None
     sig: str | None = None
     exact_index: bool = False
+    mismatch: str | None = None    # identidad incompatible (otra huella o archivo cambiado): prioritario
     created: str = field(default_factory=lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
     @property
     def provisional(self) -> bool:
-        return not (self.exact_index and self.sha256)
+        return bool(self.mismatch) or not (self.exact_index and self.sha256)
 
     @property
     def colour(self) -> str:
         return self.color or CATEGORIES.get(self.category, CATEGORIES["otro"])[1]
 
     def status(self) -> str:
+        if self.mismatch:
+            return "Identidad incompatible (" + self.mismatch + ")"
         if self.provisional:
             why = []
             if not self.exact_index:
@@ -135,14 +138,31 @@ class MarkerStore:
         return {os.path.abspath(m.path) for m in self.items}
 
     def verify(self, path: str, sha: str | None, sig: str | None, exact: bool, times=None):
-        """Al conocerse la huella o el índice exacto se actualizan los marcadores de ese archivo. Si la huella
-        guardada NO coincide, el marcador queda señalado (otro contenido con la misma ruta)."""
+        """Al conocerse la huella o el índice exacto se actualizan los marcadores de ese archivo.
+
+        La identidad manda: si la huella guardada no coincide, o si el archivo cambió (otra firma) antes de que
+        el marcador tuviera huella, el marcador queda en «Identidad incompatible» (estado propio, aparte del
+        comentario del perito) y no se le completa nada. Si se vuelve al archivo correcto, se recupera."""
+        import bisect
         changed = False
+
+        def setm(m, v):
+            nonlocal changed
+            if m.mismatch != v:
+                m.mismatch, changed = v, True
+
         for m in self.for_path(path):
-            if sha and m.sha256 and m.sha256 != sha:
-                if not m.comment.startswith("⚠"):
-                    m.comment = "⚠ La huella del archivo ya no coincide con la de este marcador. " + m.comment
-                    changed = True
+            if sha and m.sha256:
+                if m.sha256 != sha:
+                    setm(m, "la huella SHA-256 del archivo no es la del marcador")
+                    continue
+                setm(m, None)  # el contenido es el mismo (aunque la fecha cambie)
+                if sig and m.sig != sig:
+                    m.sig, changed = sig, True
+            elif m.sig and sig and m.sig != sig:
+                setm(m, "el archivo cambió antes de tener huella; no se puede comprobar")
+                continue
+            elif m.mismatch:
                 continue
             if sha and not m.sha256:
                 m.sha256, changed = sha, True
@@ -150,7 +170,6 @@ class MarkerStore:
                 m.sig, changed = sig, True
             if exact and not m.exact_index and times:
                 # el ordinal se recalcula con el índice exacto a partir del tiempo
-                import bisect
                 i = max(0, bisect.bisect_right(times, m.t + 1e-6) - 1)
                 m.ordinal, m.exact_index, changed = i, True, True
         if changed:
