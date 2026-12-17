@@ -19,6 +19,17 @@ SMALL = 24
 ICON = 18
 
 FONT_S, FONT_M, FONT_L = 12, 13, 15
+DENSITY = "normal"
+
+
+def set_density(name: str) -> None:
+    """Densidad de la interfaz (compacta, normal o ampliada): tamaños de controles, iconos y letra.
+    Se aplica antes de construir la ventana."""
+    global CTRL, PLAY, SMALL, ICON, FONT_S, FONT_M, FONT_L, DENSITY
+    f = {"compacta": 0.85, "ampliada": 1.2}.get(name, 1.0)
+    DENSITY = name if f != 1.0 else "normal"
+    CTRL, PLAY, SMALL, ICON = round(32 * f), round(40 * f), round(24 * f), round(18 * f)
+    FONT_S, FONT_M, FONT_L = round(12 * f), round(13 * f), round(15 * f)
 
 THEMES = {
     "oscuro": {
@@ -107,7 +118,8 @@ def icon(name: str, color: str | None = None, size: int = ICON) -> QIcon:
     return ic
 
 
-def mono_font(size: int = FONT_M) -> QFont:
+def mono_font(size: int | None = None) -> QFont:
+    size = FONT_M if size is None else size
     f = QFont()
     f.setFamilies(["SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
     f.setStyleHint(QFont.Monospace)

@@ -122,6 +122,7 @@ class TaskBar(QWidget):
         for w in (self.label, self.bar, self.cancel):
             lay.addWidget(w)
         self.tasks: list[tuple[str, jobs.Job, list]] = []
+        self.history: list[dict] = []  # tareas terminadas en esta sesión (centro de tareas)
         self.hide()
 
     def start(self, title: str, fn, *args, on_done=None, on_fail=None, **kwargs) -> jobs.Job:
@@ -137,12 +138,20 @@ class TaskBar(QWidget):
                 self.tasks.remove(entry)
             self._refresh()
 
+        def note(estado, detalle=""):
+            from datetime import datetime
+            self.history.append({"hora": datetime.now().strftime("%H:%M:%S"), "titulo": title, "estado": estado,
+                                 "detalle": str(detalle or "")})
+            del self.history[:-200]
+
         def done(res):
+            note("Terminada", "\n".join(map(str, getattr(res, "outputs", None) or [])) if res is not None else "")
             finished()
             if on_done:
                 on_done(res)
 
         def fail(msg):
+            note("Cancelada" if "cancelad" in str(msg).lower() else "Error", msg)
             finished()
             if on_fail:
                 on_fail(msg)

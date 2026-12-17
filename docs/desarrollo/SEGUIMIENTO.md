@@ -84,7 +84,7 @@ estaba sesgada por el método de espera). [simulada]
   versionado con rutas relativas), quitar (nunca borra del disco), vaciar.
 - ✓ Buscar (Ctrl+F) y filtros Todos/Vídeos/Fotos/Favoritos/Pendientes/Revisados/Con marcadores y por
   extensión; «X de Y»; si el filtro oculta el actual, «Fuera del filtro» con botón «Mostrar».
-- ✓ Pestaña de exploración reutilizable (◌); doble clic o «Fijar pestaña» (Ctrl+Mayús+P) la conserva.
+- ✓ Pestaña de exploración reutilizable (◌); doble clic o «Fijar pestaña» (Ctrl+Alt+P desde F7) la conserva.
   El botón + y Ctrl+T siguen abriendo cada archivo elegido en su propia pestaña.
 - ✓ Anterior/siguiente archivo: Re Pág/Av Pág, Ctrl+Mayús+←/→ y botones propios; primero/último:
   Ctrl+Inicio/Fin. Las flechas sobre una foto recorren la misma lista (sin saltarse vídeos con «Todos»).
@@ -185,5 +185,61 @@ zona y JPG, todas las formas) [código]; auditoría con el perfil protegido por 
 Pruebas: `tests/test_f5.py` (almacén y verificación de marcadores, cronología, intervalos y hoja con
 celdas vacías, privacidad) [código]; auditoría con marcadores, cronología CSV/HTML, hoja de contactos y
 repetición instantánea: 0 problemas [simulada]. 159 pytest correctas.
-## F6 · Análisis, medición y expedientes ○
-## F7 · Multicámara, ergonomía y validación ○
+## F6 · Análisis, medición y expedientes ✓
+
+- ✓ Mediciones guardadas (panel Medir): nombre, color, procedencia de la distancia, notas, huella e índice con
+  que se tomaron; A±1 y B±1 independientes; A puede ser posterior a B (se conserva el sentido). Δt = |PTS_B −
+  PTS_A| con los tiempos del archivo y km/h = 3,6 × m / Δt; con PTS iguales no se calcula. Avisos de PTS
+  repetidos, huecos, imágenes repetidas e índice provisional. `mediciones.json` en el caso, sin pisar un
+  archivo ilegible; al cargar una medición de un contenido distinto (SHA-256) se avisa.
+- ✓ Sensibilidad ±k fotogramas con los PTS verdaderos: combinaciones, límites y exclusiones, con la nota de que
+  no es una incertidumbre formal.
+- ✓ Comparador original/ajustada del mismo fotograma (extraído con FFmpeg): cortinilla vertical y
+  horizontal, lado a lado y pulsar para ver el original, con zoom y desplazamiento vinculados.
+- ✓ Histograma (Ver ▸ Histograma): luminancia y RGB, recortes en negros y blancos; solo se calcula con el panel
+  visible y como mucho unas tres veces por segundo; indica si muestrea la imagen antes o después de los ajustes.
+- ✓ Preajustes Matrícula, Semáforo y Zona oscura; historial de ajustes por archivo con deshacer/rehacer
+  (Ctrl+Alt+Z); copiar solo los ajustes marcados y pegarlos en otro archivo.
+- ✓ Gestor de casos (Ctrl+Alt+K): casos conocidos con asientos, pendientes, sesión, marcadores y mediciones;
+  quitar de la lista sin tocar la carpeta; caso activo en la barra de estado con texto y color propio.
+- ✓ Sesión del caso (`sesion.json`, cada minuto, al cambiar de caso y al cerrar; nunca en modo privacidad):
+  pestañas, posición y ajustes. «Continuar la sesión» reabre las pestañas y aplica posición y ajustes al volver
+  a cada una solo si el archivo sigue siendo el mismo (firma rápida); si cambió, se abre limpio y se avisa.
+- ✓ Plantilla de datos impresos (Caso ▸ Plantilla…): tamaño de letra, márgenes, opacidad del recuadro y orden de
+  los campos, con vista previa; se aplica a fotogramas, secuencias e imágenes con marcas.
+- ✓ Manifiesto de derivados desde el registro de custodia, con rutas relativas al caso, y verificador que
+  recalcula las huellas (coinciden / cambiados / faltan); ambos quedan en el registro.
+- ⚠ Pendiente para más adelante: lupa ampliada (forma, retícula, varias zonas), histograma «después» cuando
+  los ajustes los aplica la tarjeta gráfica, calibración por referencia o plano, logotipo en la plantilla,
+  miniaturas en la lista de mediciones y ocultar rutas/GPS en presentaciones.
+
+Pruebas: `tests/test_f6.py` (A18 75,00 / 81,82 / 69,23 km/h, PTS iguales y VFR; sensibilidad; almacén;
+A17 manifiesto y verificación; plantilla; copia selectiva) [código]; auditoría con medición, B+1,
+sensibilidad, preajuste, deshacer/rehacer, copiar/pegar, comparador, histograma, plantilla, manifiesto,
+sesión y gestor: 0 problemas [simulada].
+
+## F7 · Multicámara, ergonomía y validación ✓
+
+- ✓ Comparar cámaras sincronizadas (Ctrl+Alt+2): dos cámaras; parejas de instantes del mismo suceso; desfase
+  con una pareja y deriva (ppm) por mínimos cuadrados con dos o más, con residuos; navegación enlazada o
+  independiente; tiempos nativos de cada archivo; «Sin imagen» fuera de cobertura (nunca se repite el último
+  fotograma); parejas guardadas en `sincronizacion.json`; exportación de una composición rotulada como
+  derivada con cámaras, fotogramas, PTS y sincronización, registrada en la custodia.
+- ✓ Reproducción hacia atrás (Ctrl+R) con la reproducción inversa de mpv (bloques desde las claves, memoria
+  acotada, sin recodificar); al pausar vuelve al sentido normal.
+- ✓ Jog/Shuttle (Ver ▸ Jog/Shuttle): rueda de un fotograma por muesca y lanzadera ±0,1× a ±8× que se detiene
+  al soltarla.
+- ✓ Espacios de trabajo: Reproducción, Análisis, Imagen, Medición, Exportación y Personalizado (guardable).
+  La ventana vuelve al escritorio si quedó fuera de los monitores.
+- ✓ Accesibilidad: densidad compacta, normal o ampliada; nombre accesible en todos los botones de solo icono.
+- ✓ Buscar comando (Ctrl+Mayús+P; «Fijar pestaña» pasa a Ctrl+Alt+P), sin distinguir tildes.
+- ✓ Menú contextual de la imagen: copiar fotograma/tiempo/PTS, marcador, A/B, lupa, comparar y restablecer.
+- ✓ Centro de tareas (Ctrl+Alt+T): en marcha con cancelar una o todas, y terminadas con su detalle.
+- ⚠ Pendiente para más adelante: tres o cuatro cámaras, aviso cuando la inversa no mantiene el ritmo, modo
+  concentración con controles flotantes, atajos configurables y prueba con lectores de pantalla reales.
+
+Pruebas: `tests/test_f7.py` (A21 desfase 2,5 s y deriva 200 ppm, cobertura «Sin imagen», composición,
+lanzadera, densidad, paleta, ventana fuera de pantalla, nombres accesibles, espacios) [código]; auditoría con
+multicámara (parejas, «Sin imagen», exportación y registro), inversa, jog/shuttle, espacios, paleta, centro de
+tareas y copiar tiempo [simulada]. Auditoría completa tras F7: 149 acciones, 0 problemas. 172 pytest
+correctas.

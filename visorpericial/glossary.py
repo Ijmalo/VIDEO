@@ -96,6 +96,25 @@ GLOSSARY: dict[str, str] = {
     "Desentrelazar": "Reconstruye imágenes completas a partir de vídeo entrelazado (líneas en forma de peine en "
                      "los objetos que se mueven).",
     "Lupa": "Muestra los píxeles reales del fotograma bajo el puntero, sin suavizar, con su posición y su color.",
+    "Marcador temporal": "Instante con nombre, categoría y comentario (tecla N). Se guarda en el caso y se "
+                         "comprueba con la huella y el índice exacto; si no coinciden queda «provisional».",
+    "Cronología": "Lista ordenada de los marcadores de un archivo con su tiempo respecto a un instante cero "
+                  "elegido (por ejemplo, el impacto).",
+    "Sensibilidad": "Cómo cambia una medición si A o B se movieran uno o más fotogramas. Muestra el margen por la "
+                    "elección del fotograma; no es una incertidumbre formal.",
+    "Histograma": "Cuántos píxeles hay de cada tono, de negro (izquierda) a blanco (derecha). Los recortes indican "
+                  "zonas quemadas o empastadas en las que no queda detalle.",
+    "Desfase entre cámaras": "Diferencia entre los relojes de dos cámaras, estimada con instantes del mismo suceso "
+                             "vistos en ambas. Cada cámara conserva sus tiempos nativos.",
+    "Deriva": "Diferencia de ritmo entre dos relojes, en partes por millón (ppm): 100 ppm son 0,36 s por hora. "
+              "Se estima con dos o más parejas de sucesos; los residuos muestran si son coherentes.",
+    "Manifiesto de derivados": "Lista de los archivos generados en el caso con su SHA-256, tomada del registro de "
+                               "custodia. «Verificar manifiesto» recalcula las huellas y dice qué coincide, qué "
+                               "cambió y qué falta.",
+    "Compartir protegido": "Copia aplanada de una imagen con ocultaciones opacas, sin ficha ni metadatos, que se "
+                           "vuelve a abrir para comprobar que lo tapado queda tapado al 100 %.",
+    "Jog/Shuttle": "Rueda de avance fino fotograma a fotograma (jog) y lanzadera de velocidad proporcional "
+                   "hacia delante o hacia atrás que se detiene al soltarla (shuttle).",
 }
 
 

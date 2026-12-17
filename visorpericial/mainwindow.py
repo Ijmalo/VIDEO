@@ -19,6 +19,8 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
 
 from . import APP_NAME, APP_VERSION, geo, jobs, media, operations as ops, tools
 from .custody import CaseFolder
+from .f6_mixin import F6Mixin
+from .f7_mixin import DENSITIES, WORKSPACES, F7Mixin
 from .dialogs.save import ask_dir, ask_file
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
@@ -50,11 +52,21 @@ MOD = "Cmd" if IS_MAC else "Ctrl"
 
 SHORTCUTS = [
     ("Reproducción", [("Espacio", "Reproducir / pausa"), ("← / →", "Fotograma anterior / siguiente"),
-                      ("Mayús + ← / →", "10 fotogramas atrás / adelante"),
+                      ("Mayús + ← / →", "Salto grande atrás / adelante (10 fotogramas; Ver ▸ Navegar)"),
                       (f"{MOD} + ← / →", "Fotograma clave anterior / siguiente"),
                       ("↑ / ↓", "1 segundo adelante / atrás"), ("Inicio / Fin", "Primer / último fotograma"),
                       ("Re Pág / Av Pág", "Cambio de escena anterior / siguiente"),
-                      (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"), ("L", "Repetir el tramo en bucle")]),
+                      (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"), ("L", "Repetir el tramo en bucle"),
+                      ("R", "Repetir los últimos segundos y volver al punto"),
+                      ("Mantener S", "Cámara lenta mientras se mantiene pulsada"),
+                      (f"{MOD}+R", "Reproducir hacia atrás / parar")]),
+    ("Marcadores y medición", [("N", "Añadir marcador temporal"), (". / ,", "Marcador siguiente / anterior"),
+                               ("Retroceso", "Volver al punto anterior a un salto"),
+                               ("A / B", "Marcar puntos de medición"),
+                               (f"{MOD}+Alt+C", "Comparar original y ajustada"),
+                               (f"{MOD}+Alt+I", "Histograma"),
+                               (f"{MOD}+Alt+Z / {MOD}+Alt+Mayús+Z", "Deshacer / rehacer ajustes de imagen"),
+                               (f"{MOD}+Alt+2", "Comparar cámaras sincronizadas")]),
     ("Vista", [("F", "Pantalla completa"), ("Esc", "Salir de pantalla completa"),
                ("Rueda", "Ampliar hacia el puntero"), ("Arrastrar", "Mover la imagen ampliada"),
                ("Mayús + arrastrar", "Ampliar una zona"), ("Doble clic", "Ver la imagen completa"),
@@ -67,13 +79,14 @@ SHORTCUTS = [
                                ("Dos dedos en la línea de tiempo", "Desplazar la línea de tiempo ampliada"),
                                ("Doble toque con dos dedos (Mac)", "Ampliar ahí / ver todo"),
                                ("Alt + dos dedos con la lupa", "Aumento de la lupa")]),
-    ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), ("A / B", "Marcar puntos de medición"),
-                         (f"{MOD}+O", "Abrir"),
+    ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), (f"{MOD}+O", "Abrir"),
                          (f"{MOD}+I", "Ficha técnica"), (f"{MOD}+E", "Exportar fotograma"),
-                         (f"{MOD}+K", "Recortar sin pérdida"), (f"{MOD}+Mayús+E", "Anotar la imagen"),
+                         (f"{MOD}+K", "Recortar sin pérdida"), (f"{MOD}+Mayús+E", "Añadir marcas a la imagen"),
                          (f"{MOD}+Mayús+← / →", "Archivo anterior / siguiente de la lista"),
-                         ("?", "Esta ayuda")]),
+                         (f"{MOD}+Mayús+P", "Buscar cualquier comando"), (f"{MOD}+Alt+T", "Centro de tareas"),
+                         (f"{MOD}+Alt+K", "Gestor de casos"), ("?", "Esta ayuda")]),
     ("Pestañas", [(f"{MOD}+T", "Abrir en una pestaña nueva"), (f"{MOD}+W", "Cerrar la pestaña"),
+                  (f"{MOD}+Alt+P", "Fijar la pestaña"),
                   ("Ctrl+Tab / Ctrl+Mayús+Tab", "Pestaña siguiente / anterior")]),
     ("Audio y capítulos", [(f"{MOD} + ↑ / ↓", "Subir / bajar volumen"),
                            ("Mayús + Re Pág / Av Pág", "Capítulo anterior / siguiente")]),
@@ -161,12 +174,13 @@ def _section(text: str) -> QLabel:
     return lab
 
 
-class MainWindow(QMainWindow):
+class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def __init__(self, initial: str | None = None):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
+        theme.set_density(str(self.settings.value("ui/density", "normal")))
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"
         # Modalidad de trabajo (qué tareas se lanzan al abrir) y perfil de rendimiento (cuántas a la vez).
@@ -230,6 +244,8 @@ class MainWindow(QMainWindow):
         st = self.settings.value("windowState")
         if st is not None:
             self.restoreState(st)
+        self.ensure_on_screen()
+        QTimer.singleShot(0, self.label_accessibility)
         # El panel lateral se abre siempre visible a la derecha. (Antes se leía dock.isVisible() con la
         # ventana aún sin mostrar, que siempre da False: al segundo arranque el panel salía oculto y
         # quedaba así guardado.)
@@ -430,6 +446,7 @@ class MainWindow(QMainWindow):
         rt.addWidget(self.vol)
         self.fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
         rt.addWidget(self.fs_btn)
+        self._build_jog(rt)
         self.transport.arrange()
         v.addWidget(self.transport)
         self.photo_bar = self._build_photo_bar()
@@ -757,6 +774,13 @@ class MainWindow(QMainWindow):
         self.files.model.classify_hook = lambda e: self.case_state.apply(e)
         self.files.model.classified.connect(lambda e: self.case_state.store(e))
         self.timeline.thumb_fn = self._timeline_thumb
+        self._reload_measures()
+        self._build_histogram_dock()
+        self._remember_case(str(self.case.root))
+        self._session_timer = QTimer(self)
+        self._session_timer.setInterval(60_000)
+        self._session_timer.timeout.connect(self.save_session)
+        self._session_timer.start()
 
     def _timeline_thumb(self, t: float):
         s = self.strips.get(self.state.path) if self.state.path else None
@@ -777,6 +801,7 @@ class MainWindow(QMainWindow):
             e.favorite, e.status = False, "sin_revisar"
             self.case_state.apply(e)
             self.files.model.touch(e)
+        self._reload_measures()
         self._markers_changed()
 
     def _markers_changed(self):
@@ -795,6 +820,7 @@ class MainWindow(QMainWindow):
                 e.markers = n
                 model.touch(e)
         self.markers_panel.set_current_path(self.state.path)
+        self._refresh_meas_list()
 
     def add_marker(self):
         """Marcador temporal en el instante actual (N). Se puede renombrar, clasificar y comentar en el panel."""
@@ -1020,6 +1046,7 @@ class MainWindow(QMainWindow):
         reset.setProperty("iconName", "undo-2")
         reset.clicked.connect(self.reset_adjust)
         lay.addWidget(reset)
+        self._build_adjust_extras(lay)
         lay.addSpacing(12)
         lay.addWidget(_section("Zoom"))
         zr = QHBoxLayout()
@@ -1254,6 +1281,9 @@ class MainWindow(QMainWindow):
         for b in (cp, lg, clr):
             row.addWidget(b)
         lay.addLayout(row)
+        lay.addSpacing(4)
+        lay.addWidget(_section("Mediciones guardadas"))
+        self._build_measure_extras(lay)
         lay.addStretch(1)
         return w
 
@@ -1269,7 +1299,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Abrir en pestaña nueva…", self.choose_file_tabs, "Ctrl+T")
         m.addAction("Cerrar pestaña", lambda: self.close_doc(), QKeySequence.Close)
-        m.addAction("Fijar pestaña (no sustituirla al pasar de archivo)", lambda: self._pin_tab(), "Ctrl+Shift+P")
+        m.addAction("Fijar pestaña (no sustituirla al pasar de archivo)", lambda: self._pin_tab(), "Ctrl+Alt+P")
         m.addAction("Pestaña siguiente", lambda: self._tab_step(1), "Ctrl+Tab")
         m.addAction("Pestaña anterior", lambda: self._tab_step(-1), "Ctrl+Shift+Tab")
         m.addSeparator()
@@ -1309,6 +1339,7 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
         c = mb.addMenu("&Caso")
+        c.addAction("Gestor de casos…", self.case_manager, "Ctrl+Alt+K")
         c.addAction("Nuevo caso…", self.new_case)
         c.addAction("Abrir carpeta de caso…", self.choose_case)
         c.addAction("Mostrar carpeta del caso", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
@@ -1318,9 +1349,36 @@ class MainWindow(QMainWindow):
         self.privacy_act.setCheckable(True)
         self.privacy_act.setChecked(self.privacy_mode())
         self.privacy_act.toggled.connect(self.set_privacy_mode)
+        c.addAction("Continuar la sesión guardada del caso", lambda: self.offer_session_restore() or toast(
+            self, "Sesión", "No hay ninguna sesión guardada con archivos disponibles que no estén ya abiertos."))
+        c.addSeparator()
+        c.addAction("Plantilla de datos impresos…", self.stamp_template)
+        c.addAction("Crear manifiesto de derivados…", self.build_manifest)
+        c.addAction("Verificar manifiesto de derivados…", self.verify_manifest)
         c.addSeparator()
         self.watch_act = c.addAction("Carpeta vigilada (procesar automáticamente)…", self.watch_folder)
         v = mb.addMenu("&Ver")
+        v.addAction("Buscar comando…", self.command_palette, "Ctrl+Shift+P")
+        v.addAction("Centro de tareas…", self.task_center, "Ctrl+Alt+T")
+        v.addAction("Comparar cámaras sincronizadas…", self.multicam, "Ctrl+Alt+2")
+        v.addAction("Reproducir hacia atrás", self.toggle_reverse, "Ctrl+R")
+        self.jog_act = v.addAction("Jog/Shuttle en la barra de reproducción")
+        self.jog_act.setCheckable(True)
+        self.jog_act.setChecked(self.jog.isVisible())
+        self.jog_act.toggled.connect(self.set_jog_visible)
+        wsm = v.addMenu("Espacio de trabajo")
+        for key, text in WORKSPACES + [("personalizado", "Personalizado")]:
+            wsm.addAction(text, lambda k=key: self.apply_workspace(k))
+        wsm.addSeparator()
+        wsm.addAction("Guardar el actual como personalizado", self.save_custom_workspace)
+        dm = v.addMenu("Densidad de la interfaz")
+        g9 = QActionGroup(self)
+        for key, text in DENSITIES:
+            a = dm.addAction(text, lambda k=key: self.set_density(k))
+            a.setCheckable(True)
+            a.setChecked(theme.DENSITY == key)
+            g9.addAction(a)
+        v.addSeparator()
         mk = v.addMenu("Marcadores temporales")
         mk.addAction("Añadir marcador aquí", self.add_marker, "N")
         mk.addAction("Marcador siguiente", lambda: self.marker_step(1), ".")
@@ -1333,6 +1391,13 @@ class MainWindow(QMainWindow):
         self.ord_act.setToolTip("Cada fotograma ocupa lo mismo en la línea de tiempo, aunque haya saltos de tiempo o "
                                 "tiempos repetidos. Desactivado: escala proporcional al tiempo real.")
         self.ord_act.toggled.connect(lambda _on: self._apply_timeline_scale())
+        v.addAction("Comparar original y ajustada…", self.compare_original, "Ctrl+Alt+C")
+        self.hist_act = self.histogram_dock.toggleViewAction()
+        self.hist_act.setText("Histograma")
+        self.hist_act.setShortcut("Ctrl+Alt+I")
+        v.addAction(self.hist_act)
+        v.addAction("Deshacer cambio de ajustes", self.adjust_undo, "Ctrl+Alt+Z")
+        v.addAction("Rehacer cambio de ajustes", self.adjust_redo, "Ctrl+Alt+Shift+Z")
         nvm = v.addMenu("Navegar")
         nvm.addAction("Congelación siguiente", lambda: self.goto_event("freeze", 1))
         nvm.addAction("Congelación anterior", lambda: self.goto_event("freeze", -1))
@@ -1586,7 +1651,8 @@ class MainWindow(QMainWindow):
         return CaseFolder(d)
 
     def _update_case_lbl(self):
-        self.case_lbl.setText(f"Caso: {self.case.root}")
+        self.case_lbl.setText(self._case_lbl_text())
+        self.case_lbl.setToolTip(f"Caso activo: {self.case.root}\nCaso ▸ Gestor de casos… para cambiar o continuar otro.")
 
     def new_case(self):
         name, ok = QInputDialog.getText(self, "Nuevo caso", "Nombre o número del caso:")
@@ -1636,6 +1702,8 @@ class MainWindow(QMainWindow):
         if getattr(self, "case", None) is not None and self._busy_for_case():
             return
         old = getattr(self, "case", None)
+        if old is not None:
+            self.save_session()  # la sesión del caso que se deja queda en SU carpeta
         pending = list(old.pending) if old is not None else []
         self.case = CaseFolder(d)
         self.case.on_error = self._case_error
@@ -1663,6 +1731,7 @@ class MainWindow(QMainWindow):
         if self.case.error:
             QTimer.singleShot(0, lambda: self._case_error(self.case.error))
         self.settings.setValue("case_dir", d)
+        self._remember_case(d)
         if getattr(self, "_watch", None) is not None:
             self._watch.case = self.case  # la carpeta vigilada registra en el caso activo
         if getattr(self, "_info_dlg", None) is not None:
@@ -1919,6 +1988,7 @@ class MainWindow(QMainWindow):
         for j in self._jobs:
             j.cancel()
         self._jobs = []
+        self._reverse_off()
         self.state.reset()
         self.state.path = str(Path(path).resolve())
         self._new_generation()
@@ -2491,6 +2561,7 @@ class MainWindow(QMainWindow):
             paused = self.p.pause
         except Exception:
             return
+        self._reverse_tick(paused)
         if getattr(self, "_replay_until", None) is not None:
             self._check_replay(self._time())
         want = "play" if paused else "pause"
@@ -3094,6 +3165,7 @@ class MainWindow(QMainWindow):
 
     def _apply_filters_now(self):
         self._update_status_chips()
+        self._adj_note()
         self._apply_filters_now2()
 
     def _apply_filters_now2(self):
@@ -3387,7 +3459,17 @@ class MainWindow(QMainWindow):
             m.addAction(theme.icon("image"), "Exportar foto tal como se ve…", self.export_photo_view)
         else:
             m.addAction(theme.icon("camera"), "Exportar fotograma actual…", self.export_frame).setShortcut("Ctrl+E")
+            m.addAction("Copiar fotograma, tiempo y PTS", self.copy_time)
+            m.addAction("Añadir marcador temporal aquí", self.add_marker).setShortcut("N")
+            m.addAction("Marcar punto A aquí", lambda: self.mark_measure("a")).setShortcut("A")
+            m.addAction("Marcar punto B aquí", lambda: self.mark_measure("b")).setShortcut("B")
             m.addAction(theme.icon("gauge"), "Analizar archivo", self.analyze_act.trigger)
+        lupa = m.addAction("Lupa")
+        lupa.setCheckable(True)
+        lupa.setChecked(self.mag_btn.isChecked())
+        lupa.toggled.connect(self.mag_btn.setChecked)
+        m.addAction("Comparar original y ajustada…", self.compare_original)
+        m.addAction("Restablecer ajustes y vista", self.reset_adjust)
         m.addSeparator()
         m.addAction("Fijar pestaña", self._pin_tab)
         m.addAction(theme.icon("clipboard-list"), "Ficha técnica…", self.show_info)
@@ -3494,7 +3576,7 @@ class MainWindow(QMainWindow):
         from datetime import timedelta
         t = ctx["times"][i]
         rows = []
-        for k in keys:
+        for k in ops.order_stamp_keys(list(keys)):
             if k == "fotograma":
                 rows.append(("Fotograma", f"{i}  (de 0 a {ctx['n'] - 1})"))
             elif k == "tiempo":
@@ -5094,6 +5176,8 @@ class MainWindow(QMainWindow):
                          f"({diff:+.6f} s)</span>")
         if v["distinct"] is not None:
             lines.append(f"{v['distinct']} fotogramas distintos (sin contar repetidos)")
+        wcol = theme.colors()["warn"]
+        lines += [f"<span style='color:{wcol}'>⚠ {w}</span>" for w in self.measure_warnings()]
         self.meas_out.setText("<br>".join(lines))
         if v["ms"]:
             self.speed_out.setText(f"≈ {v['ms'] * 3.6:.1f} km/h  ·  {v['ms']:.2f} m/s (media, según los tiempos del "
@@ -5304,6 +5388,7 @@ class MainWindow(QMainWindow):
                                                    "exporte ahora el registro (Caso > Registro de custodia)."))
         if self.isFullScreen():
             self.toggle_fullscreen()
+        self.save_session()
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("windowState", self.saveState())
         jobs.cancel_all()

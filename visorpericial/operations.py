@@ -1317,6 +1317,53 @@ STAMP_POSITIONS = [
 ]
 
 
+STAMP_STYLE_DEFAULT = {"font_scale": 1.0, "margin_scale": 1.0, "bg_alpha": 0.804,
+                       "order": [k for k, _l, _d in STAMP_FIELDS]}
+
+
+def _stamp_style_path() -> Path:
+    from .paths import config_dir
+    return config_dir() / "plantilla_datos.json"
+
+
+def stamp_style() -> dict:
+    """Plantilla de los datos impresos (tamaño, márgenes, opacidad y orden). Si el archivo falta o está
+    dañado se usan los valores por defecto; un valor fuera de rango se acota, nunca se rechaza la exportación."""
+    import json
+    st = dict(STAMP_STYLE_DEFAULT)
+    try:
+        data = json.loads(_stamp_style_path().read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            for k in ("font_scale", "margin_scale", "bg_alpha"):
+                if isinstance(data.get(k), (int, float)):
+                    st[k] = float(data[k])
+            if isinstance(data.get("order"), list):
+                st["order"] = [str(k) for k in data["order"]]
+    except Exception:
+        pass
+    st["font_scale"] = min(3.0, max(0.5, st["font_scale"]))
+    st["margin_scale"] = min(3.0, max(0.3, st["margin_scale"]))
+    st["bg_alpha"] = min(1.0, max(0.3, st["bg_alpha"]))
+    known = [k for k, _l, _d in STAMP_FIELDS]
+    order = [k for k in st["order"] if k in known]
+    st["order"] = order + [k for k in known if k not in order]
+    return st
+
+
+def set_stamp_style(style: dict) -> None:
+    from .annotations.model import save_json_atomic
+    st = dict(STAMP_STYLE_DEFAULT)
+    st.update({k: style[k] for k in STAMP_STYLE_DEFAULT if k in style})
+    save_json_atomic(_stamp_style_path(), st)
+
+
+def order_stamp_keys(keys: list[str], style: dict | None = None) -> list[str]:
+    """Ordena las claves elegidas según la plantilla (las desconocidas quedan al final, en su orden)."""
+    order = (style or stamp_style())["order"]
+    pos = {k: n for n, k in enumerate(order)}
+    return sorted(keys, key=lambda k: pos.get(k, len(order) + list(keys).index(k)))
+
+
 def _wrap_text(fm, text: str, width: float) -> list[str]:
     """Parte `text` en líneas que quepan en `width` píxeles (por espacios y, si una palabra no cabe, por
     caracteres). Nunca se pierde ningún carácter: los datos impresos no se abrevian con «…»."""
@@ -1345,7 +1392,7 @@ def _wrap_text(fm, text: str, width: float) -> list[str]:
 
 
 def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: str = "abajo",
-                title: str = "") -> Path:
+                title: str = "", style: dict | None = None) -> Path:
     """Copia de la imagen con sus datos impresos (el original no se toca).
 
     «abajo» / «arriba»: banda negra añadida fuera de la imagen (no tapa ningún píxel), con los datos en
@@ -1356,8 +1403,14 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
     if img.isNull():
         raise RuntimeError("No se pudo leer la imagen exportada")
     W, H = img.width(), img.height()
+    st = style if style is not None else stamp_style()
+    fsc = float(st.get("font_scale", 1.0))
+    msc = float(st.get("margin_scale", 1.0))
+    alpha = int(round(255 * float(st.get("bg_alpha", 0.8))))
+    if position not in [k for k, _ in STAMP_POSITIONS]:
+        position = "abajo"
     band_mode = position in ("abajo", "arriba")
-    fs = max(11, min(34, round(min(W, H * 1.6) / (64 if band_mode else 80))))
+    fs = max(11, min(round(34 * fsc), round(fsc * min(W, H * 1.6) / (64 if band_mode else 80))))
     val_f = QFont()
     val_f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
     val_f.setStyleHint(QFont.Monospace)
@@ -1370,7 +1423,7 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
     tit_f = QFont(lab_f)
     tit_f.setPixelSize(max(10, round(fs * 0.85)))
     fmv, fml, fmt = QFontMetricsF(val_f), QFontMetricsF(lab_f), QFontMetricsF(tit_f)
-    pad, line_h = fs * 0.9, fs * 1.55
+    pad, line_h = fs * 0.9 * msc, fs * 1.55
     rows = [(str(a).upper(), str(b)) for a, b in rows]
     lab_w = max([fml.horizontalAdvance(a) for a, _ in rows] or [0]) + fs
     val_w = max([fmv.horizontalAdvance(b) for _, b in rows] or [0])
@@ -1384,12 +1437,12 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
         n_lines = sum(len(_wrap_text(fmv, b, vw)) for _, b in rows)
         if box_w < lab_w + fs * 6 or pad * 2 + n_lines * line_h + tit_h > H - 2 * fs:
             position, band_mode = "abajo", True
-            fs = max(11, min(34, round(min(W, H * 1.6) / 64)))
+            fs = max(11, min(round(34 * fsc), round(fsc * min(W, H * 1.6) / 64)))
             val_f.setPixelSize(fs)
             lab_f.setPixelSize(max(9, round(fs * 0.72)))
             tit_f.setPixelSize(max(10, round(fs * 0.85)))
             fmv, fml, fmt = QFontMetricsF(val_f), QFontMetricsF(lab_f), QFontMetricsF(tit_f)
-            pad, line_h = fs * 0.9, fs * 1.55
+            pad, line_h = fs * 0.9 * msc, fs * 1.55
             lab_w = max([fml.horizontalAdvance(a) for a, _ in rows] or [0]) + fs
             tit_h = (fmt.height() + fs * 0.5) if title else 0
     if band_mode:
@@ -1436,7 +1489,7 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
         bx = {"izq": m, "der": W - m - box_w, "centro": (W - box_w) / 2}[position.split("_")[1]]
         by = m if position.startswith("sup") else H - m - box_h
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor(0, 0, 0, 205))
+        p.setBrush(QColor(0, 0, 0, alpha))
         p.drawRoundedRect(QRectF(bx, by, box_w, box_h), fs * 0.35, fs * 0.35)
         x0, y = bx + pad, by + pad
         cells, r0 = [], 0

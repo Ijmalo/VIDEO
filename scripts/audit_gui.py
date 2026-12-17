@@ -105,6 +105,8 @@ def toast(parent, title, msg="", level="ok", **k):
         problem(f"toast {level}: {title} {msg}")
 feedback.toast = toast
 mainwindow.toast = toast
+import visorpericial.f6_mixin as _f6m, visorpericial.f7_mixin as _f7m
+_f6m.toast = toast; _f7m.toast = toast
 MSG_CHOICE = []  # texto del botón que «pulsa» la auditoría en el próximo aviso con botones propios
 
 
@@ -515,6 +517,149 @@ def run(W):
         if not W.p.pause: problem("tras la repetición no quedó en pausa")
         if abs(W.current_frame() - 60) > 1: problem(f"tras la repetición quedó en {W.current_frame()} (no en 60)")
     S("F5: comprobar vuelta al punto", f5_replay_chk, wait=False)
+    # ---------------- F6: mediciones guardadas, sensibilidad, ajustes, comparar, histograma, expedientes
+    S("F6: ir al fotograma 10", lambda: W.goto_frame(10), timeout=20)
+    S("F6: marcar A", lambda: W.mark_measure("a"), wait=False)
+    S("F6: ir al fotograma 22", lambda: W.goto_frame(22), timeout=20)
+    def f6_meas():
+        W.mark_measure("b"); W.dist.setValue(10.0)
+        v = W._measure_values()
+        if not v or v["frames"] != 12: problem(f"medición: {v}"); return
+        W.meas_name.setText("Prueba F6"); W.meas_src.setText("cinta métrica")
+        W.save_measure()
+        if W.meas_list.count() != 1: problem(f"mediciones guardadas en la lista: {W.meas_list.count()}")
+        if not (Path(W.case.root) / "mediciones.json").is_file(): problem("no se guardó mediciones.json")
+        W.nudge_measure("b", 1)
+        if W._measure_values()["frames"] != 13: problem("B+1 no movió B un fotograma")
+        W.measure_sensitivity()
+        s = getattr(W, "_last_sensitivity", None)
+        if not s or not s["filas"]: problem("sensibilidad vacía")
+        W._load_measure(W.meas_list.item(0))
+        if (W.meas["a"], W.meas["b"]) != (10, 22): problem(f"cargar medición: {W.meas}")
+    S("F6: medir, guardar, B+1, sensibilidad y cargar", f6_meas, timeout=20)
+    def f6_adj():
+        W.apply_adjust_preset("matricula")
+        if W.sliders["contrast"].value() != 30 or not W.gray.isChecked(): problem("preajuste matrícula no aplicado")
+        W.adjust_undo()
+        if W.sliders["contrast"].value() != 0: problem("deshacer ajuste no volvió atrás")
+        W.adjust_redo()
+        if W.sliders["contrast"].value() != 30: problem("rehacer ajuste no funcionó")
+        W.copy_adjust()
+        if not W._adj_clip or "contrast" not in W._adj_clip or "curve" in W._adj_clip:
+            problem(f"copia selectiva: {W._adj_clip}")
+        W.reset_adjust()
+        QApplication.instance().processEvents()
+        W.paste_adjust()
+        if W.sliders["contrast"].value() != 30: problem("pegar ajustes no aplicó el contraste")
+    S("F6: preajuste, deshacer/rehacer, copiar y pegar ajustes", f6_adj, wait=False)
+    S("F6: comparar original y ajustada", lambda: W.compare_original(), timeout=60)
+    def f6_cmp():
+        d = getattr(W, "_compare_dlg", None)
+        if d is None: problem("no se abrió el comparador"); return
+        for m, _t in type(d.view).MODES:
+            d.view.set_mode(m); d.view.repaint()
+        d.grab().save(str(OUT / "f6_comparador.png"))
+        d.close()
+        W.hist_act.trigger(); QApplication.instance().processEvents()
+        W.histogram.hist.refresh(True)
+        W.hist_act.trigger()
+        W.reset_adjust()
+    S("F6: comprobar comparador e histograma", f6_cmp, wait=False)
+    def f6_case():
+        W.stamp_template()
+        W.build_manifest()
+        mf = OUT / "manifiesto_derivados.json"
+        if not mf.is_file(): problem("no se creó el manifiesto"); return
+        W.verify_manifest(str(mf))
+    S("F6: plantilla, manifiesto y verificación", f6_case, timeout=60)
+    def f6_case_chk():
+        r = getattr(W, "_last_manifest_check", None)
+        if not r or not r["total"]: problem(f"verificación del manifiesto: {r}")
+        W.save_session()
+        if not (Path(W.case.root) / "sesion.json").is_file(): problem("no se guardó la sesión del caso")
+        W.case_manager()
+        if "●" not in W.case_lbl.text(): problem("el caso activo no se muestra con su color")
+    S("F6: comprobar manifiesto, sesión y gestor de casos", f6_case_chk, wait=False)
+    # ---------------- F7: multicámara, inversa, jog, espacios, paleta y centro de tareas
+    F7 = {}
+    def f7_multi():
+        d = W.multicam()
+        if d is None: problem("no se abrió la multicámara"); return
+        F7["d"] = d
+        d.load_b(str(A / "v3.mp4"))
+    S("F7: multicámara: abrir y cargar la cámara B", f7_multi, timeout=60)
+    def f7_multi2():
+        d = F7.get("d")
+        if d is None or d.cams[1] is None: problem("no se cargó la cámara B"); return
+        ta, tb = d.times(0), d.times(1)
+        d.linked.setChecked(False)
+        d.a_slider.setValue(20); d.b_slider.setValue(0); d.add_pair()
+        d.a_slider.setValue(50); d.b_slider.setValue(30); d.add_pair()
+        exp = tb[0] - ta[20]
+        if abs(d.sync["offset"] - (tb[0] - d.sync["slope"] * ta[20])) > 1e-6 or d.sync["n"] != 2:
+            problem(f"sincronización: {d.sync}")
+        d.linked.setChecked(True)
+        d.a_slider.setValue(0)
+        if d.current()[1][0] is not None: problem(f"antes de la cobertura de B no dice «Sin imagen» ({exp:+.3f})")
+        d.a_slider.setValue(30)
+        t0 = time.time()
+        while not d.ready() and time.time() - t0 < 20:
+            QApplication.instance().processEvents(); time.sleep(0.05)
+        if not d.ready(): problem("las imágenes de la multicámara no llegaron"); return
+        d._render()
+        out = d.export(OUT / "f7_multicamara.png")
+        if not out or not Path(out).is_file(): problem("no se exportó la composición multicámara"); return
+        e = W.case.entries()[-1]
+        if e.get("accion") != "Comparación multicámara" or len(e["detalles"]["camaras"]) != 2:
+            problem("la composición multicámara no quedó bien registrada")
+        if not (Path(W.case.root) / "sincronizacion.json").is_file(): problem("no se guardó la sincronización")
+        d.grab().save(str(OUT / "f7_multicamara_dialogo.png"))
+        d.close()
+    S("F7: multicámara: parejas, «Sin imagen» y exportación", f7_multi2, wait=False, timeout=60)
+    S("F7: ir al fotograma 60", lambda: W.goto_frame(60), timeout=20)
+    def f7_rev():
+        t0 = W._time()
+        W.toggle_reverse()
+        t1 = time.time()
+        while time.time() - t1 < 1.5:
+            QApplication.instance().processEvents(); time.sleep(0.02)
+        tr = W._time()
+        W.toggle_reverse()
+        QApplication.instance().processEvents()
+        if not (tr < t0 - 0.2): problem(f"la reproducción inversa no retrocedió ({t0:.3f} → {tr:.3f})")
+        if W._reverse or str(W.p["play-direction"]) != "forward": problem("no volvió al sentido normal")
+    S("F7: reproducir hacia atrás (Ctrl+R) y parar", f7_rev, timeout=20)
+    def f7_jog():
+        F7["f"] = W.current_frame()
+        W.jog_act.setChecked(True)
+        W.jog.step.emit(1)
+    S("F7: jog: un fotograma adelante", f7_jog, timeout=20)
+    def f7_jog2():
+        if W.current_frame() != F7["f"] + 1: problem(f"jog: {F7['f']} → {W.current_frame()}")
+        W.jog.slider.setValue(60)
+        QApplication.instance().processEvents()
+        if W.p.pause: problem("la lanzadera no reprodujo")
+        W.jog.release()
+        QApplication.instance().processEvents()
+        if not W.p.pause: problem("al soltar la lanzadera no se detuvo")
+        W.jog_act.setChecked(False)
+    S("F7: lanzadera y pausa al soltar", f7_jog2, wait=False)
+    def f7_ws():
+        st = W.saveState()
+        for k in ("reproduccion", "analisis", "imagen", "medicion", "exportacion"):
+            W.apply_workspace(k)
+        if not W.dock.isVisible(): problem("espacio exportación sin panel lateral")
+        W.save_custom_workspace(); W.apply_workspace("personalizado")
+        W.restoreState(st)
+        PRE["CommandPalette"] = lambda d: d.edit.setText("centro de tareas")
+        W.command_palette()
+    S("F7: espacios de trabajo y paleta de comandos", f7_ws, wait=False)
+    def f7_tasks():
+        h = W.tasks.history
+        if not h: problem("el centro de tareas no guarda el historial")
+        W.copy_time()
+        if "PTS" not in QApplication.clipboard().text(): problem("copiar tiempo no copió el PTS")
+    S("F7: centro de tareas y copiar tiempo", f7_tasks, timeout=20)
     for mode in ("snap", "smart", "exact"):
         def cut(mode=mode):
             def pre(d):
