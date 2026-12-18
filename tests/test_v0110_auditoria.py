@@ -486,7 +486,11 @@ def test_u05_panels_do_not_change_startup_mode(tmp_path, monkeypatch):
     app = QApplication.instance() or QApplication([])
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
-    from visorpericial.mainwindow import MainWindow
+    try:
+        from visorpericial.mainwindow import MainWindow
+        import mpv  # noqa: F401
+    except Exception as e:  # pragma: no cover - sin libmpv
+        pytest.skip(str(e))
     from visorpericial.paths import config_dir
     st = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
     st.setValue("workspace/last", "analisis")  # clave antigua: ya no decide nada
