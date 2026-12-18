@@ -736,7 +736,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         h = QHBoxLayout(bar)
         h.setContentsMargins(12, 8, 12, 8)
         h.setSpacing(8)
-        self.photo_pos = self._readout("—", "Posición de esta foto en la lista (← / → para cambiar)", "0000 de 0000")
+        self.photo_pos = self._readout("—", "Posición de esta foto en la lista (← / → para cambiar)",
+                                       "Archivo 0000 de 0000")
         self.photo_size = self._readout("—", "Tamaño de la foto en píxeles y megapíxeles", "00000×00000 · 000.0 MP")
         for c in (self.photo_pos, self.photo_size):
             h.addWidget(c)
@@ -4983,8 +4984,22 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return f"{max(0.0, min(100.0, 100.0 * t_prev / d_prev)):.4f}%"
         return None
 
+    def _nav_source(self) -> str | None:
+        """Colección por la que se navega desde el archivo visible (U06): «lista» si está en la lista de
+        archivos; si no, «carpeta» para una foto (las fotos de su carpeta). El contador, las flechas, Inicio/Fin
+        y las ayudas usan SIEMPRE esta misma colección."""
+        if not self.state.path:
+            return None
+        fl = getattr(self, "files", None)
+        if fl is not None and fl.contains(self.state.path):
+            return "lista"
+        return "carpeta" if self.state.is_image else None
+
     def file_step(self, d: int) -> bool:
-        """Archivo anterior/siguiente en el orden filtrado de la lista (fotos y vídeos juntos)."""
+        """Archivo anterior/siguiente en el orden filtrado de la lista (fotos y vídeos juntos). Una foto que no
+        está en la lista pasa a la foto vecina de su carpeta, como dice su contador."""
+        if self._nav_source() == "carpeta":
+            return self.photo_step(d)
         fl = getattr(self, "files", None)
         if fl is None or not fl.model.entries:
             self.statusBar().showMessage("La lista está vacía: abra una carpeta o varios archivos", 4000)
@@ -4998,6 +5013,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         return True
 
     def file_edge(self, last: bool):
+        if self._nav_source() == "carpeta":
+            self.photo_go(-1 if last else 0)
+            return
         e = self.files.edge(last)
         if e is not None:
             self.open_entry(e)
@@ -5367,6 +5385,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.tabs.setTabVisible(i, not img)
         if img and self.tabs.currentIndex() in (2, 3):
             self.tabs.setCurrentIndex(1)
+        if img:
+            self._photo_bar_update()  # contador al abrir (no esperar a la primera señal del reproductor)
         self.deint.setVisible(not img)
         self.auto_video_btn.setVisible(not img)
         for wdg in (self.ana_title, self.verdict_lbl):
@@ -5391,21 +5411,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         return self._photo_files
 
     def photo_go(self, i: int):
-        if getattr(self, "files", None) and self.files.contains(self.state.path):
+        if self._nav_source() == "lista":
             self.file_edge(i != 0)
             return
         files = self._photo_folder()
         if files:
             self.open_file(files[i], new_tab=False)
 
-    def photo_step(self, d: int):
+    def photo_step(self, d: int) -> bool:
         # con lista, ← → recorren la lista activa (también los vídeos si el filtro es «Todos»)
-        if getattr(self, "files", None) and self.files.contains(self.state.path):
-            self.file_step(d)
-            return
+        if self._nav_source() == "lista":
+            return self.file_step(d)
         files = self._photo_folder()
         if not files:
-            return
+            return False
         try:
             i = files.index(self.state.path)
         except ValueError:
@@ -5413,19 +5432,33 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         j = i + d
         if 0 <= j < len(files):
             self.open_file(files[j], new_tab=False)
-        else:
-            self.statusBar().showMessage("No hay más fotos en esta carpeta", 2500)
+            return True
+        self.statusBar().showMessage("No hay más fotos en esta carpeta", 2500)
+        return False
 
     def _photo_bar_update(self):
         if not self.state.is_image:
             return
         # la misma cuenta que la lista de archivos («3 de 11»): antes se contaban solo las fotos de la
         # carpeta y no coincidía con la lista
-        pos = self.files.position_of(self.state.path) if hasattr(self, "files") else None
-        if pos is None:
+        # El contador cuenta la MISMA colección por la que van las flechas (U06): la lista (fotos y vídeos,
+        # con su filtro) si la foto está en ella; si no, las fotos de su carpeta.
+        src = self._nav_source()
+        if src == "lista":
+            pos = self.files.position_of(self.state.path)
+            if pos:
+                self.photo_pos.setText(f"Archivo {pos[0]} de {pos[1]}")
+                self.photo_pos.setToolTip("Posición en la lista de archivos (fotos y vídeos, con el filtro actual).\n"
+                                          "← → y los botones ‹ › de la barra superior recorren esta lista.")
+            else:
+                self.photo_pos.setText("Fuera del filtro")
+                self.photo_pos.setToolTip("Esta foto está en la lista, pero el filtro actual la oculta.")
+        else:
             files = self._photo_folder()
             pos = (files.index(self.state.path) + 1, len(files)) if self.state.path in files else None
-        self.photo_pos.setText(f"{pos[0]} de {pos[1]}" if pos else "—")
+            self.photo_pos.setText(f"Foto {pos[0]} de {pos[1]}" if pos else "—")
+            self.photo_pos.setToolTip("Posición entre las fotos de su carpeta (no está en la lista de archivos).\n"
+                                      "← → y los botones ‹ › de la barra superior recorren esas fotos.")
         vs = self.state.view_full or self.view._video_size()
         if vs:
             self.photo_size.setText(f"{vs[0]}×{vs[1]} · {vs[0] * vs[1] / 1e6:.1f} MP")

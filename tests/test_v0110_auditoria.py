@@ -455,3 +455,88 @@ def test_u02_swatches_are_square_and_marked(editor):  # noqa: F811
 def QFontMetricsW(edit):
     from PySide6.QtGui import QFontMetrics
     return QFontMetrics(edit.font()).horizontalAdvance("#RRGGBB")
+
+
+# U04 · P1: con una foto, las pestañas Imagen y Archivo funcionan; Tramo y Medir (solo vídeo) no
+def test_u04_photo_side_tabs(win):
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(_photo(tmp)))
+    _pump(app)
+    tabs = w.tabs
+    tabs.setCurrentIndex(1)  # Archivo
+    _pump(app, 5)
+    tabs.setCurrentIndex(0)  # Imagen
+    _pump(app, 5)
+    assert tabs.currentIndex() == 0
+    assert tabs.isTabEnabled(0) and tabs.isTabEnabled(1)
+    assert not tabs.isTabVisible(2) and not tabs.isTabVisible(3)
+
+
+# U05 · P1: los paneles no deciden la modalidad de arranque (una sola clave: ui/mode)
+def test_u05_panels_do_not_change_startup_mode(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    from visorpericial.mainwindow import MainWindow
+    from visorpericial.paths import config_dir
+    st = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
+    st.setValue("workspace/last", "analisis")  # clave antigua: ya no decide nada
+    st.setValue("modality", "analisis")
+    st.sync()
+    w = MainWindow()
+    try:
+        assert w.ui_mode == "ver" and w.modality == "vista"
+        w.set_files_visible(False)
+        w.set_files_visible(True)
+        _pump(app, 5)
+        assert w.modality == "vista"  # mover paneles no lanza análisis
+        assert w.settings.value("ui/mode", "ver") == "ver"
+    finally:
+        w.close()
+    w2 = MainWindow()
+    try:
+        assert w2.ui_mode == "ver" and w2.modality == "vista"
+    finally:
+        w2.close()
+
+
+# U06 · P1: el contador de la foto y las flechas recorren la MISMA colección
+def test_u06_counter_and_arrows_use_the_list(win):
+    import subprocess
+    from visorpericial import tools
+    w, app, tmp = win
+    folder = tmp / "carpeta"
+    folder.mkdir()
+    fotos = [_photo(folder, f"f{i:02d}.png") for i in range(5)]
+    video = folder / "v.mp4"
+    subprocess.run([tools.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=1:s=160x120:r=25",
+                    "-c:v", "libx264", str(video)], check=True)
+    w.files.add_paths([str(fotos[2]), str(video)], manual=True)
+    _pump(app, 30)
+    w.open_file(str(fotos[2]))
+    _pump(app, 30)
+    assert w.photo_pos.text() == "Archivo 1 de 2"  # la lista, no «Foto 3 de 5» de la carpeta
+    assert w.file_step(1)
+    _pump(app, 30)
+    assert w.state.path == str(video)  # la flecha va al siguiente de la lista, que es el vídeo
+
+
+def test_u06_photo_outside_list_uses_folder(win):
+    w, app, tmp = win
+    folder = tmp / "carpeta"
+    folder.mkdir()
+    fotos = [_photo(folder, f"f{i:02d}.png") for i in range(5)]
+    other = _photo(tmp, "otra.png")
+    w.files.add_paths([str(other)], manual=True)
+    _pump(app, 30)
+    w.open_file(str(fotos[1]))
+    _pump(app, 30)
+    if w._nav_source() == "lista":  # al abrir se puede añadir la carpeta a la lista (preferencia)
+        pytest.skip("la foto se añadió a la lista al abrirla")
+    assert w.photo_pos.text() == "Foto 2 de 5"
+    assert w.file_step(1)
+    _pump(app, 30)
+    assert w.state.path == str(fotos[2])  # y la flecha de arriba va a la siguiente foto de la carpeta
