@@ -6287,8 +6287,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         d.exec()
 
     def about(self):
+        from . import build_commit as _build_commit
         QMessageBox.about(self, APP_NAME, (
-            f"<b>{APP_NAME} {APP_VERSION}</b><br>Reproductor, analizador y conversor de vídeo para peritos.<br><br>"
+            f"<b>{APP_NAME} {APP_VERSION}</b><br>Reproductor, analizador y conversor de vídeo para peritos.<br>"
+            f"Commit: <code>{_build_commit()}</code><br><br>"
             f"Motor de vídeo: libmpv · FFmpeg {tools.ffmpeg_version()}<br>"
             f"exiftool: {tools.exiftool_version() or 'no incluido'}<br>"
             f"Iconos: Lucide (ISC)<br>Configuración: {config_dir()}"))

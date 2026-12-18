@@ -329,3 +329,14 @@ def test_guard_fast_with_5000_originals(tmp_path):
         t = time.perf_counter()
         assert not guard.is_protected(dest, cands, include_known=False)
         assert time.perf_counter() - t < 0.25  # antes ~0,3 s; ahora ~5 ms (límite holgado)
+
+
+def test_about_shows_commit(win, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    w, app, tmp = win
+    got = []
+    monkeypatch.setattr(QMessageBox, "about", lambda parent, title, text: got.append(text))
+    w.about()
+    assert got and "Commit:" in got[0]
+    import visorpericial
+    assert visorpericial.build_commit() != ""

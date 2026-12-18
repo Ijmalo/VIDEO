@@ -33,6 +33,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      - name: Anotar el commit compilado (se ve en Ayuda > Acerca de)
+        shell: bash
+        run: echo "COMMIT = \"${{ github.sha }}\"" > visorpericial/_build.py
       - run: pyinstaller --noconfirm --clean packaging/visorpericial.spec
       - name: Descargar libmpv, FFmpeg y exiftool
         shell: pwsh
@@ -75,6 +78,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-dev.txt
+      - name: Anotar el commit compilado (se ve en Ayuda > Acerca de)
+        shell: bash
+        run: echo "COMMIT = \"${{ github.sha }}\"" > visorpericial/_build.py
       - run: pyinstaller --noconfirm --clean packaging/visorpericial.spec
       - name: Incluir libmpv, FFmpeg y exiftool
         run: ./scripts/fetch_tools_macos.sh "dist/Visor Pericial.app/Contents/Frameworks/tools"

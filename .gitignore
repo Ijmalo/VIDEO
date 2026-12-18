@@ -6,3 +6,4 @@ dist/
 vendor/
 *.spec.bak
 .pytest_cache/
+visorpericial/_build.py
