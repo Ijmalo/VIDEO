@@ -2633,8 +2633,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # paquetes, los metadatos ampliados, la tira de miniaturas y el análisis esperan a que el usuario
         # se quede en el archivo (y se cancelan si pasa al siguiente). Ver _after_probe.
         self._schedule_hash()
+        # Pasando archivos deprisa (otra carga hace menos de 150 ms), la ficha espera 120 ms: si llega el
+        # siguiente, se cancela antes de lanzar ffprobe y solo se lee la del archivo donde uno se detiene. Un clic
+        # aislado la pide al instante (auditoría de rendimiento 0.11.0: 100 pasos lanzaban 100 ffprobe).
+        import time as _t
+        now = _t.monotonic()
+        rapid = now - getattr(self, "_last_load_t", 0.0) < 0.15
+        self._last_load_t = now
         self._submit_doc(self._probe_job, self.state.path, priority=self._S.VIEW, name="ficha básica",
-                         on_done=self._probe_done, on_fail=lambda m: QMessageBox.warning(self, "Abrir", m))
+                         on_done=self._probe_done, on_fail=lambda m: QMessageBox.warning(self, "Abrir", m),
+                         delay_ms=120 if rapid else 0)
 
     def _view_limits(self) -> tuple[int, int]:
         """Tamaño máximo de la vista de fotos. Sin tarjeta gráfica (máquina virtual, escritorio remoto)

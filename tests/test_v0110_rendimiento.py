@@ -259,3 +259,34 @@ def test_wave_one_request_for_last_file(win, monkeypatch, audio_clips, uncheck):
 
 
 from test_v0110_auditoria import win  # noqa: E402,F401
+
+
+# Avance rápido entre archivos: no se lanza un ffprobe por cada archivo por el que solo se pasa
+def test_rapid_stepping_probes_only_where_it_stops(win, monkeypatch, audio_clips):
+    import time
+    from test_v0110_auditoria import _pump
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.files.add_paths([str(p) for p in audio_clips], manual=True)
+    t0 = time.time()
+    while w.files.model.rowCount() < 6 and time.time() - t0 < 10:
+        _pump(app, 3)
+    w.open_file(str(audio_clips[0]))
+    _pump(app, 30)
+    seen = []
+    real = w._probe_job
+
+    def spy(path, *a, **k):
+        seen.append(path)
+        return real(path, *a, **k)
+    monkeypatch.setattr(w, "_probe_job", spy)  # la ficha básica (ffprobe) de cada archivo abierto
+    for _ in range(5):
+        w.file_step(1)
+        app.processEvents()
+        time.sleep(0.01)
+    t0 = time.time()
+    while time.time() - t0 < 1.0:
+        _pump(app, 5)
+    assert w.state.path == str(audio_clips[-1])
+    assert seen and seen[-1] == str(audio_clips[-1]) and len(seen) <= 2
+    assert w.state.info  # la ficha del archivo final está
