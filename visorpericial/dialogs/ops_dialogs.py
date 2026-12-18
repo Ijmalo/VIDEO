@@ -92,14 +92,19 @@ def _is_batch(res) -> bool:
             and all(isinstance(x, tuple) and len(x) == 2 and isinstance(x[1], ops.Result) for x in res[0]))
 
 
-def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
-    """Ejecuta en segundo plano mostrando el progreso en la barra de estado de la ventana principal."""
+def run_with_progress(parent, title: str, fn, *args, on_done=None, on_fail=None, **kwargs):
+    """Ejecuta en segundo plano mostrando el progreso en la barra de estado de la ventana principal.
+    `on_fail(msg)` se llama además del aviso de error."""
     fn = _hashing(fn)
     win = parent.window() if parent else None
     tasks = getattr(win, "tasks", None)
+
+    def fail_box(m):
+        if on_fail is not None:
+            on_fail(m)
+        QMessageBox.critical(win or parent, title, m)
     if tasks is not None:
-        return tasks.start(title, fn, *args, on_done=on_done,
-                           on_fail=lambda m: QMessageBox.critical(win, title, m), **kwargs)
+        return tasks.start(title, fn, *args, on_done=on_done, on_fail=fail_box, **kwargs)
     dlg = QProgressDialog(title, "Cancelar", 0, 1000, parent)
     dlg.setWindowTitle(title)
     dlg.setWindowModality(Qt.WindowModal)
@@ -114,7 +119,7 @@ def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):
 
     def failed(msg):
         dlg.close()
-        QMessageBox.critical(parent, title, msg)
+        fail_box(msg)
 
     job = jobs.start(fn, *args, on_done=done, on_fail=failed,
                      on_progress=lambda v: dlg.setValue(int(v * 1000)), **kwargs)

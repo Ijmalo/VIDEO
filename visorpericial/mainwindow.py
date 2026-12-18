@@ -2548,8 +2548,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._seek_reset()
         self.timeline.set_events([])
         self.timeline.set_wave([], 0.0)
-        if self.wave_act.isChecked():
-            QTimer.singleShot(1500, lambda: self.toggle_wave(True))
+        self._schedule_wave()
         self.clear_measure()
         if self.compare_file:
             self.compare_file = None
@@ -5730,22 +5729,57 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                               out_dir, Path(self.state.path).stem,
                               on_done=lambda r, _s=self.state.source(): finish(self, self.case, _s, "Extracción de todas las pistas", r))
 
+    def _schedule_wave(self):
+        """Forma de onda del archivo abierto, 1,5 s después de abrirlo. UN temporizador que se reinicia: al pasar
+        rápido por varios archivos solo se pide la del último (auditoría de rendimiento 0.11.0: cada carga
+        dejaba su propio temporizador y se pedían seis ondas para el sexto vídeo)."""
+        if not hasattr(self, "_wave_timer"):
+            self._wave_timer = QTimer(self)
+            self._wave_timer.setSingleShot(True)
+            self._wave_timer.setInterval(1500)
+            self._wave_timer.timeout.connect(lambda: self.wave_act.isChecked() and self.toggle_wave(True))
+        self._wave_timer.stop()
+        if self.wave_act.isChecked() and self.state.path and not self.state.is_image:
+            self._wave_timer.start()
+
     def toggle_wave(self, on: bool):
+        from .hashing import file_sig
+        self._wave_gen = getattr(self, "_wave_gen", 0) + 1
         if not on or not self.state.path or self.state.is_image:
+            if hasattr(self, "_wave_timer"):
+                self._wave_timer.stop()
             self.timeline.set_wave([], 0.0)
             return
         if not any(s.get("codec_type") == "audio" for s in (self.state.info or {}).get("streams", [])):
             self.statusBar().showMessage("Este archivo no tiene audio", 4000)
             self.wave_act.setChecked(False)
             return
-        path = self.state.path
+        path, gen = self.state.path, self._wave_gen
+        key = (path, file_sig(path))
+        cache = self.__dict__.setdefault("_wave_cache", {})
+        if key in cache:
+            cache[key] = cache.pop(key)  # el más reciente al final
+            self.timeline.set_wave(*cache[key])
+            return
+        running = self.__dict__.setdefault("_wave_running", {})
+        if key in running:
+            running[key] = gen  # ya se está calculando: el resultado servirá a esta petición
+            return
+        running[key] = gen
 
         def done(res):
-            if path == self.state.path and self.wave_act.isChecked():
+            running.pop(key, None)
+            cache[key] = res
+            while len(cache) > 8:
+                cache.pop(next(iter(cache)))
+            # un resultado antiguo nunca sustituye a la onda actual: mismo archivo, misma versión, onda activa
+            if path == self.state.path and self.wave_act.isChecked() and file_sig(path) == key[1]:
                 self.timeline.set_wave(*res)
 
-        run_with_progress(self, "Calculando forma de onda", ops.audio_envelope, path, 6000, duration=self._dur(),
-                          on_done=done)
+        def failed(msg):
+            running.pop(key, None)
+        run_with_progress(self, "Calculando forma de onda", ops.audio_envelope, path, 6000,
+                          duration=self._dur(), on_done=done, on_fail=failed)
 
     def set_audio_delay(self):
         cur = float(self.p.audio_delay or 0.0) * 1000

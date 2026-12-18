@@ -215,3 +215,47 @@ def test_list_scan_in_short_turns_and_stale_batches_dropped(tmp_path):
     for _ in range(20):
         app.processEvents()
     assert sorted(e.name for e in p.model.entries) == ["x_00000.jpg", "x_00001.jpg", "x_00002.jpg"]
+
+
+# Forma de onda: al pasar rápido por varios vídeos se pide UNA, la del último; ninguna si se desmarca antes
+@pytest.fixture()
+def audio_clips(tmp_path):
+    src = tmp_path / "audio.mp4"
+    ff("-f", "lavfi", "-i", "testsrc2=d=1:r=25:s=160x120", "-f", "lavfi", "-i", "sine=d=1", "-shortest",
+       "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src))
+    out = []
+    for i in range(6):
+        p = tmp_path / f"v{i}.mp4"
+        shutil.copy(src, p)
+        out.append(p)
+    return out
+
+
+@pytest.mark.parametrize("uncheck", [False, True])
+def test_wave_one_request_for_last_file(win, monkeypatch, audio_clips, uncheck):
+    import time
+    from visorpericial import mainwindow as MW
+    from test_v0110_auditoria import _pump
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    calls = []
+
+    def spy(parent, title, fn, *a, on_done=None, **k):
+        if "onda" in title:
+            calls.append(a[0])
+    monkeypatch.setattr(MW, "run_with_progress", spy)
+    w.wave_act.blockSignals(True)
+    w.wave_act.setChecked(True)
+    w.wave_act.blockSignals(False)
+    for p in audio_clips:
+        w.open_file(str(p))
+        _pump(app, 4)
+    if uncheck:
+        w.wave_act.setChecked(False)
+    t0 = time.time()
+    while time.time() - t0 < 2.2:
+        _pump(app, 5)
+    assert calls == ([] if uncheck else [str(audio_clips[-1])])
+
+
+from test_v0110_auditoria import win  # noqa: E402,F401
