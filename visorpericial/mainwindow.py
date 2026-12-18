@@ -117,7 +117,9 @@ def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name:
         b.setCheckable(True)
     if slot:
         b.clicked.connect(slot)
-    b.setFocusPolicy(Qt.NoFocus)
+    # con el tabulador sí (accesible, con foco visible); con el ratón no, para que después del clic las flechas
+    # sigan moviendo el vídeo (auditoría 0.10.1, V07: con NoFocus no se llegaba a ningún botón con Tab)
+    b.setFocusPolicy(Qt.TabFocus)
     return b
 
 
@@ -671,12 +673,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tr.setContentsMargins(0, 0, 0, 0)
         tr.setSpacing(4)
         tr.addWidget(_tb(icon="chevron-first", tip="Primer fotograma (Inicio)", slot=lambda: self.goto_frame(0)))
-        tr.addWidget(_tb(icon="chevrons-left", tip="10 fotogramas atrás (Mayús+←)", slot=lambda: self.step(-10)))
+        # el mismo salto que Mayús+flecha, según la preferencia (V03: el botón saltaba siempre 10)
+        self.big_back_btn = _tb(icon="chevrons-left", tip="Salto grande atrás (Mayús+←)",
+                                slot=lambda: self.big_jump(-1))
+        tr.addWidget(self.big_back_btn)
         tr.addWidget(_tb(icon="step-back", tip="Fotograma anterior (←)", slot=lambda: self.step(-1)))
         self.play_btn = _tb(icon="play", tip="Reproducir / pausa (Espacio)", slot=self.toggle_play, name="play")
         tr.addWidget(self.play_btn)
         tr.addWidget(_tb(icon="step-forward", tip="Fotograma siguiente (→)", slot=lambda: self.step(1)))
-        tr.addWidget(_tb(icon="chevrons-right", tip="10 fotogramas adelante (Mayús+→)", slot=lambda: self.step(10)))
+        self.big_fwd_btn = _tb(icon="chevrons-right", tip="Salto grande adelante (Mayús+→)",
+                               slot=lambda: self.big_jump(1))
+        tr.addWidget(self.big_fwd_btn)
+        self._jump_tips()
         tr.addWidget(_tb(icon="chevron-last", tip="Último fotograma (Fin)",
                          slot=lambda: self.goto_frame(len(self.state.index) - 1)))
         tr.addSpacing(8)
@@ -699,6 +707,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         rt.addWidget(self.speed)
         self.loop_btn = _tb(icon="repeat", tip="Repetir el tramo en bucle (L)", checkable=True)
         self.loop_btn.toggled.connect(self._apply_loop)
+        self.loop_btn.setEnabled(False)  # hasta que haya un tramo
         rt.addWidget(self.loop_btn)
         self.mute_btn = _tb(icon="volume-2", tip="Silenciar (M)", checkable=True)
         self.mute_btn.toggled.connect(self._set_mute)
@@ -764,11 +773,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         h.addWidget(self.photo_zoom)
         h.addWidget(self.photo_pix)
         per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
-        for w in (self.photo_size, self.photo_pix):
+        # la escala va primero (la más útil); si la ventana es muy estrecha también se pliega
+        for w, ok in ((self.photo_zoom, lambda: True), (self.photo_size, per), (self.photo_pix, per)):
             sp = w.sizePolicy()
             sp.setRetainSizeWhenHidden(False)
             w.setSizePolicy(sp)
-            bar.optional.append((w, per))
+            bar.optional.append((w, ok))
         self.photo_fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
         h.addWidget(self.photo_fs_btn)
         return bar
@@ -976,6 +986,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_exp.addSeparator()
         self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
         self.a_frame.setShortcut("Ctrl+E")
+        self.a_frame.setShortcutContext(Qt.WidgetShortcut)  # solo rótulo: lo atiende a_export_now
         self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
                                      self.export_sequence)
         self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
@@ -994,8 +1005,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # «Marcar» (barra) y Ctrl+Mayús+E abren el editor de marcas; la acción del atajo vive en la ventana
         self.a_annot = QAction("Marcar foto o fotograma…", self)
         self.a_annot.setShortcut("Ctrl+Shift+E")
-        self.a_annot.triggered.connect(self.annotate)
+        self.a_annot.triggered.connect(lambda: self.annotate())
         self.addAction(self.a_annot)
+        # Ctrl+E: UNA acción de ventana que decide por el tipo abierto (foto: tal como se ve; vídeo: fotograma
+        # actual). Los menús muestran el atajo pero no lo atienden ellos (auditoría 0.10.1, V01: en foto no
+        # hacía nada porque el atajo vivía en un menú que no estaba a la vista)
+        self.a_export_now = QAction("Exportar la foto tal como se ve o el fotograma actual", self)
+        self.a_export_now.setShortcut("Ctrl+E")
+        self.a_export_now.triggered.connect(lambda: self.export_frame())
+        self.addAction(self.a_export_now)
 
         m_ph = QMenu(self)
         m_ph.addAction(self.sanitize_act)
@@ -1681,6 +1699,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         loop.setCheckable(True)
         loop.toggled.connect(self.loop_btn.setChecked)
         self.loop_btn.toggled.connect(loop.setChecked)
+        self._loop_panel_btn = loop
+        loop.setEnabled(False)
         clear = QPushButton("  Quitar tramo")
         clear.setIcon(theme.icon("x"))
         clear.setProperty("iconName", "x")
@@ -1890,7 +1910,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             g9.addAction(a)
         v.addSeparator()
         mk = v.addMenu("Marcadores temporales")
-        mk.addAction("Añadir marcador aquí", self.add_marker, "N")
+        self.add_marker_act = mk.addAction("Añadir marcador aquí", self.add_marker, "N")
         mk.addAction("Marcador siguiente", lambda: self.marker_step(1), ".")
         mk.addAction("Marcador anterior", lambda: self.marker_step(-1), ",")
         mk.addAction("Volver al punto anterior", self.marker_back, "Backspace")
@@ -1925,7 +1945,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         jm = nvm.addMenu("Salto con Mayús + flecha")
         g8 = QActionGroup(self)
         for key, text in self.JUMPS:
-            a = jm.addAction(text, lambda k=key: self.settings.setValue("nav/jump", k))
+            a = jm.addAction(text, lambda k=key: (self.settings.setValue("nav/jump", k), self._jump_tips()))
             a.setCheckable(True)
             a.setChecked(str(self.settings.value("nav/jump", "f10")) == key)
             g8.addAction(a)
@@ -2527,6 +2547,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             except Exception:
                 pass
         self.loop_btn.setChecked(False)
+        if hasattr(self, "jog"):
+            self.jog.reset()  # la lanzadera no arrastra la velocidad al documento nuevo (V05)
         self.timeline.set_range(None, None)
         self.timeline.set_keyframes([])
         self.timeline.set_marks([])
@@ -3052,6 +3074,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             act.setEnabled(vid)
         if hasattr(self, "_audio_root"):
             self._audio_root.setEnabled(vid)
+        # marcadores temporales y edición de vídeo: solo con un vídeo abierto (V02, V06)
+        if hasattr(self, "add_marker_act"):
+            self.add_marker_act.setEnabled(vid)
+        if hasattr(self, "markers_panel"):
+            self.markers_panel.add_btn.setEnabled(vid)
+        if hasattr(self, "edit_btn"):
+            self.edit_btn.setEnabled(vid)
         if hasattr(self, "tabs"):
             self.tabs.setEnabled(has)
 
@@ -3342,8 +3371,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     JUMPS = [("f5", "5 fotogramas"), ("f10", "10 fotogramas"), ("f25", "25 fotogramas"), ("ms100", "100 ms"),
              ("ms500", "500 ms"), ("ms1000", "1 s"), ("ms5000", "5 s")]
 
+    def _jump_tips(self):
+        j = str(self.settings.value("nav/jump", "f10"))
+        text = dict(self.JUMPS).get(j, "10 fotogramas")
+        for b, word, key in ((getattr(self, "big_back_btn", None), "atrás", "←"),
+                             (getattr(self, "big_fwd_btn", None), "adelante", "→")):
+            if b is not None:
+                b.setToolTip(f"{text} {word} (Mayús+{key}) · se cambia en Ver ▸ Salto con Mayús + flecha")
+
     def big_jump(self, d: int):
-        """Mayús + flecha: salto configurable en fotogramas o en milisegundos (Ver ▸ Salto con Mayús)."""
+        """Mayús + flecha y los botones ⏪ ⏩: salto configurable en fotogramas o en milisegundos
+        (Ver ▸ Salto con Mayús)."""
+        self._jump_tips()
         j = str(self.settings.value("nav/jump", "f10"))
         if j.startswith("ms"):
             if not self.state.path or self.state.is_image:
@@ -3616,6 +3655,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _apply_loop(self, on: bool):
         r = self._range()
+        # sin tramo el bucle no se puede activar: el botón queda desactivado y sin marcar (V04: quedaba
+        # marcado aunque mpv no repetía nada)
+        self.loop_btn.setEnabled(bool(r))
+        if hasattr(self, "_loop_panel_btn"):
+            self._loop_panel_btn.setEnabled(bool(r))
+        if on and not r:
+            self.loop_btn.setChecked(False)  # vuelve a entrar con on=False
+            self.statusBar().showMessage("Marque antes un tramo (I y O) para repetirlo en bucle", 4000)
+            return
         try:
             if on and r:
                 idx = self.state.index
@@ -3626,8 +3674,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 self.p["ab-loop-b"] = "no"
         except Exception:
             pass
-        if on and not r:
-            self.statusBar().showMessage("Marque antes un tramo para repetirlo en bucle", 4000)
 
     # ------------------------------------------------------------------ teclado
     def keyPressEvent(self, e):
@@ -3675,7 +3721,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         elif k == Qt.Key_O and not ctrl:
             self.mark_out()
         elif k == Qt.Key_L:
-            self.loop_btn.toggle()
+            if self._range():
+                self.loop_btn.toggle()
+            else:
+                self._apply_loop(True)  # explica que falta el tramo; no marca nada
         elif k == Qt.Key_A and not ctrl:
             self.mark_measure("a")
         elif k == Qt.Key_B and not ctrl:
@@ -4060,13 +4109,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
-        m.addAction(theme.icon("pen-line"), "Añadir marcas…", self.annotate).setShortcut("Ctrl+Shift+E")
+        a = m.addAction(theme.icon("pen-line"), "Añadir marcas…", self.annotate)
+        a.setShortcut("Ctrl+Shift+E")
+        a.setShortcutContext(Qt.WidgetShortcut)
         if self.state.is_image:
             m.addAction(theme.icon("image"), "Exportar foto tal como se ve…", self.export_photo_view)
         else:
-            m.addAction(theme.icon("camera"), "Exportar fotograma actual…", self.export_frame).setShortcut("Ctrl+E")
+            a = m.addAction(theme.icon("camera"), "Exportar fotograma actual…", self.export_frame)
+            a.setShortcut("Ctrl+E")
+            a.setShortcutContext(Qt.WidgetShortcut)
             m.addAction("Copiar fotograma, tiempo y PTS", self.copy_time)
-            m.addAction("Añadir marcador temporal aquí", self.add_marker).setShortcut("N")
+            a = m.addAction("Añadir marcador temporal aquí", self.add_marker)
+            a.setShortcut("N")
+            a.setShortcutContext(Qt.WidgetShortcut)
             m.addAction("Marcar punto A aquí", lambda: self.mark_measure("a")).setShortcut("A")
             m.addAction("Marcar punto B aquí", lambda: self.mark_measure("b")).setShortcut("B")
             m.addAction(theme.icon("gauge"), "Analizar archivo", self.analyze_act.trigger)
@@ -4249,6 +4304,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if self.state.is_image:
             self.export_photo_view()
             return
+        self._export_frame_dialog()
+
+    def _export_frame_dialog(self):
         if not self._need_video():
             return
         # Se fija UNA sola vez qué fotograma se exporta (en pausa), antes de mostrar el diálogo: el
@@ -5437,8 +5495,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             wdg.setVisible(not img)
         if img:
             self.ana_bar.hide()
-        self.edit_btn.setEnabled(not img)
-        self._menu_state()
+        self._menu_state()  # Editar vídeo: solo con un vídeo abierto (V06)
 
     def _photo_folder(self) -> list[str]:
         if not self.state.path:

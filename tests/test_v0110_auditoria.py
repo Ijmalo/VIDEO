@@ -100,6 +100,12 @@ def win(tmp_path, monkeypatch):
     yield w, app, tmp_path
     w.close()
     app.processEvents()
+    # liberar la ventana de verdad: si no, cada prueba deja una ventana viva con sus temporizadores y
+    # reproductor, y las siguientes van cada vez más lentas
+    from PySide6.QtCore import QCoreApplication, QEvent
+    w.deleteLater()
+    QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+    app.processEvents()
 
 
 def _pump(app, n=30):
@@ -662,3 +668,200 @@ def test_u10_measure_fields_have_fixed_labels(win):
     from PySide6.QtWidgets import QLabel
     buddies = {lab.buddy() for lab in w.findChildren(QLabel) if lab.buddy() is not None}
     assert w.meas_name in buddies and w.meas_src in buddies
+
+
+# ---------------------------------------------------------------- V01–V08 (botones, atajos y señales)
+def _video(w, app, media_dir):
+    import time
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(media_dir / "cfr.mp4"))
+    t = time.time()
+    while time.time() - t < 15 and not len(w.state.index):
+        app.processEvents()
+        time.sleep(0.01)
+    assert len(w.state.index) == 75
+    _pump(app, 10)
+
+
+def _keys(w, app, key, mod=None):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    w.activateWindow()
+    w.view.setFocus() if hasattr(w.view, "setFocus") else None
+    _pump(app, 3)
+    QTest.keyClick(w.focusWidget() or w, key, mod if mod is not None else Qt.NoModifier)
+    _pump(app, 5)
+
+
+@pytest.mark.parametrize("kind", ["foto", "video"])
+def test_v01_ctrl_e_and_ctrl_shift_e_work_once_for_photo_and_video(win, media_dir, monkeypatch, kind):
+    from PySide6.QtCore import Qt
+    w, app, tmp = win
+    if kind == "foto":
+        w.set_ui_mode("pericial", quiet=True)
+        w.open_file(str(_photo(tmp)))
+        _pump(app)
+    else:
+        _video(w, app, media_dir)
+    calls = []
+    monkeypatch.setattr(w, "export_photo_view", lambda *a, **k: calls.append("foto"))
+    monkeypatch.setattr(w, "_export_frame_dialog", lambda *a, **k: calls.append("video"), raising=False)
+    monkeypatch.setattr(w, "annotate", lambda *a, **k: calls.append("marcas"))
+    _keys(w, app, Qt.Key_E, Qt.ControlModifier)
+    assert calls == [kind]
+    _keys(w, app, Qt.Key_E, Qt.ControlModifier | Qt.ShiftModifier)
+    assert calls == [kind, "marcas"]
+
+
+def test_v02_marker_add_only_for_video_and_m_only_mutes(win, media_dir):
+    from PySide6.QtCore import Qt
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(_photo(tmp)))
+    _pump(app)
+    assert w.markers_panel.add_btn.text() == "Añadir (N)"
+    assert not w.markers_panel.add_btn.isEnabled() and not w.add_marker_act.isEnabled()
+    _video(w, app, media_dir)
+    assert w.markers_panel.add_btn.isEnabled() and w.add_marker_act.isEnabled()
+    n0 = len(w.marker_store.items)
+    muted = w.mute_btn.isChecked()
+    _keys(w, app, Qt.Key_M)
+    n1 = len(w.marker_store.items)
+    assert w.mute_btn.isChecked() != muted and n1 == n0
+
+
+@pytest.mark.parametrize("jump,expect", [("f5", ("step", 5)), ("f25", ("step", 25)), ("ms500", ("seek", 0.5))])
+def test_v03_big_jump_button_equals_keyboard(win, media_dir, monkeypatch, jump, expect):
+    from PySide6.QtCore import Qt
+    w, app, _ = win
+    _video(w, app, media_dir)
+    w.goto_frame(30)
+    _pump(app, 20)
+    w.settings.setValue("nav/jump", jump)
+    seen = []
+    monkeypatch.setattr(w, "step", lambda d: seen.append(("step", d)))
+    t0 = w._target_time()
+    monkeypatch.setattr(w, "seek_abs", lambda t: seen.append(("seek", round(t - t0, 3))))
+    fwd = w.big_fwd_btn
+    back = w.big_back_btn
+    fwd.click()
+    _keys(w, app, Qt.Key_Right, Qt.ShiftModifier)
+    back.click()
+    _keys(w, app, Qt.Key_Left, Qt.ShiftModifier)
+    kind, n = expect
+    assert seen == [(kind, n), (kind, n), (kind, -n), (kind, -n)]
+    assert ("25 fotogramas" if jump == "f25" else "") in fwd.toolTip()
+
+
+def test_v04_loop_needs_a_range(win, media_dir):
+    from PySide6.QtCore import Qt
+    w, app, _ = win
+    _video(w, app, media_dir)
+    w.loop_btn.click()
+    _keys(w, app, Qt.Key_L)
+    assert not w.loop_btn.isChecked() and not w.loop_btn.isEnabled()
+    w.goto_frame(3)
+    _pump(app, 20)
+    w.mark_in()
+    w.goto_frame(9)
+    _pump(app, 20)
+    w.mark_out()
+    assert w.loop_btn.isEnabled()
+    w.loop_btn.click()
+    assert w.loop_btn.isChecked()
+    w.clear_range()
+    assert not w.loop_btn.isChecked() and not w.loop_btn.isEnabled()
+
+
+def test_v05_shuttle_always_returns_to_zero_and_dial_sends_full_delta():
+    from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    from visorpericial.ui.jog import JogShuttle
+    app = QApplication.instance() or QApplication([])
+    j = JogShuttle()
+    j.show()
+    sp, st = [], []
+    j.shuttle.connect(sp.append)
+    j.step.connect(st.append)
+    # clic en el carril (no en el asa): al soltar vuelve a cero
+    s = j.slider
+    QTest.mouseClick(s, Qt.LeftButton, Qt.NoModifier, QPoint(s.width() - 3, s.height() // 2))
+    app.processEvents()
+    assert s.value() == 0 and sp and sp[-1] == 0.0
+    # teclado: Fin
+    sp.clear()
+    s.setFocus()
+    QTest.keyClick(s, Qt.Key_End)
+    app.processEvents()
+    assert s.value() == 0 and sp[-1] == 0.0 and 8.0 in sp
+    # pérdida de foco u ocultación con la lanzadera desplazada
+    s.setValue(60)
+    assert j._speed != 0
+    j.hide()
+    app.processEvents()
+    assert s.value() == 0 and sp[-1] == 0.0
+    # cambio de documento: vuelve al centro
+    s.setValue(-60)
+    j.reset()
+    assert s.value() == 0 and j._speed == 0
+    # dial: de 0 a 5 son 5 fotogramas; el cruce 23→0 es +1
+    j.dial.setValue(5)
+    assert sum(st) == 5
+    st.clear()
+    j.dial.setValue(23)
+    j.dial.setValue(0)
+    assert st == [-6, 1]
+
+
+def test_v06_edit_video_only_with_video(win, media_dir):
+    w, app, tmp = win
+    assert not w.edit_btn.isEnabled()  # bienvenida
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(_photo(tmp)))
+    _pump(app)
+    assert not w.edit_btn.isEnabled()
+    _video(w, app, media_dir)
+    assert w.edit_btn.isEnabled()
+    while w.docs:
+        w.close_doc(0)
+        _pump(app, 5)
+    assert not w.edit_btn.isEnabled()
+
+
+def test_v07_transport_reachable_with_tab(win):
+    from PySide6.QtCore import Qt
+    from PySide6.QtWidgets import QToolButton
+    w, app, _ = win
+    btns = w.transport.findChildren(QToolButton)
+    assert len(btns) >= 10
+    assert all(b.focusPolicy() & Qt.TabFocus for b in btns)
+    assert all(not (b.focusPolicy() & Qt.ClickFocus) for b in btns)  # el clic no roba las flechas del vídeo
+
+
+def test_v08_stamped_preview_without_full_size_canvas_and_says_when_incomplete(editor, monkeypatch):  # noqa: F811
+    from visorpericial import operations as ops
+    from visorpericial.dialogs.annotate_dialog import ExportDialog
+    ed, app, tmp, host = editor
+    ed.stamp_rows = lambda o: [("Archivo", "foto.png"), ("Huella", "a" * 64)]
+    o = dict(ExportDialog(ed).options(), content="todo", protected=False, stamp=True, area="completa")
+    real = ops.stamp_image
+    monkeypatch.setattr(ops, "stamp_image", lambda *a, **k: (_ for _ in ()).throw(AssertionError("disco")))
+    q, size = ed.export_preview(o)
+    assert not ed.preview_incomplete
+    # el tamaño anunciado es el de la salida real
+    full = tmp / "real.png"
+    Image.new("RGB", (400, 300)).save(full)
+    rows, title = ed.stamp_data(o)
+    real(str(full), tmp / "real_s.png", rows, o["stamp_pos"], title)
+    assert size == Image.open(tmp / "real_s.png").size
+    # si el sello falla, se dice
+    monkeypatch.setattr(ops, "stamp_qimage", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("x")))
+    ed._stamp_size_cache = {}
+    q2, size2 = ed.export_preview(o)
+    assert ed.preview_incomplete
+    d = ExportDialog(ed)
+    d.profile.setCurrentIndex(next(i for i in range(d.profile.count()) if d.profile.itemData(i) != "protegido"))
+    d.stamp.setChecked(True)
+    d._update()
+    assert d.options()["stamp"] and "Vista previa incompleta" in d.size_lbl.text()

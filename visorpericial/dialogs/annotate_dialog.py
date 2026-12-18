@@ -1116,7 +1116,10 @@ class ExportDialog(QDialog):
                                                                Qt.SmoothTransformation))
         self.size_lbl.setText(f"Tamaño final: {w} × {h} px · "
                               + ("imagen completa" if o["area"] == "completa" else "solo la zona elegida")
-                              + (" · con los datos impresos (vista previa con el contenido real)" if o["stamp"] else ""))
+                              + (" · con los datos impresos (vista previa con el contenido real)" if o["stamp"] else "")
+                              + (" · ⚠ Vista previa incompleta: no se pudieron dibujar los datos impresos; la "
+                                 "exportación los imprimirá igualmente o avisará del fallo"
+                                 if getattr(self.ed, "preview_incomplete", False) else ""))
         warn = []
         masks = [m for m in self.ed.doc.marks if m.kind in PRIVACY]
         if o["content"] == "limpia":
@@ -1762,34 +1765,35 @@ class MarksEditor(QDialog):
         if s < 1:
             q = q.scaled(int(full.out_w * s) or 1, int(full.out_h * s) or 1, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         size = (int(full.out_w), int(full.out_h))
+        self.preview_incomplete = False
         if o.get("stamp") and self.stamp_rows and not o.get("protected"):
             q, size = self._stamped_preview(q, o, size)
         return q, size
 
     def _stamped_preview(self, q, o: dict, size):
-        """Vista previa con los datos impresos de verdad (mismas filas) y tamaño final real (se calcula
-        sellando una imagen vacía del tamaño de salida)."""
+        """Vista previa con los datos impresos de verdad (mismas filas) y el tamaño final real.
+
+        Todo en memoria (auditoría 0.10.1, V08): el tamaño final sale de las métricas del texto, sin crear ni
+        guardar un lienzo del tamaño de salida, y el sello se dibuja solo sobre la miniatura. Si algo falla, la
+        vista previa queda marcada como incompleta y el diálogo lo dice."""
         from .. import operations as ops
+        self.preview_incomplete = False
         rows, title = self.stamp_data(o)
         key = (size, o["stamp_pos"], tuple(rows), title)
         cache = getattr(self, "_stamp_size_cache", {})
-        tmp_in = self.work / f"{self.sel.session}_prev_in.png"
-        tmp_out = self.work / f"{self.sel.session}_prev_out.png"
+        if len(cache) > 32:
+            cache.clear()
         try:
             if key not in cache:
-                QImage(size[0], size[1], QImage.Format_RGB32).save(str(tmp_in), "PNG")
-                ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], title)
-                cache[key] = QImage(str(tmp_out)).size().toTuple()
+                cache[key] = tuple(ops.stamp_size(size, rows, o["stamp_pos"], title))
                 self._stamp_size_cache = cache
-            q.save(str(tmp_in), "PNG")
-            ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], title)
-            out = QImage(str(tmp_out))
-            return (out if not out.isNull() else q), cache[key]
+            out = ops.stamp_qimage(q, rows, o["stamp_pos"], title)
+            if out is None or out.isNull():
+                raise RuntimeError("sello vacío")
+            return out, cache[key]
         except Exception:
-            return q, size
-        finally:
-            tmp_in.unlink(missing_ok=True)
-            tmp_out.unlink(missing_ok=True)
+            self.preview_incomplete = True
+            return q, cache.get(key, size)
 
     def protected_problem(self, o: dict) -> str | None:
         """Motivo por el que no se puede entregar una copia protegida, o None."""

@@ -1398,12 +1398,29 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
 
     «abajo» / «arriba»: banda negra añadida fuera de la imagen (no tapa ningún píxel), con los datos en
     columnas «ETIQUETA  valor». Esquinas y centros: recuadro negro semitransparente sobre la imagen."""
-    from PySide6.QtCore import QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+    from PySide6.QtGui import QImage
     img = QImage(src_img)
     if img.isNull():
         raise RuntimeError("No se pudo leer la imagen exportada")
-    W, H = img.width(), img.height()
+    res = stamp_qimage(img, rows, position, title, style)
+    if not res.save(str(out)):
+        raise RuntimeError(f"No se pudo guardar {out}")
+    return out
+
+
+def stamp_size(size: tuple[int, int], rows: list[tuple[str, str]], position: str = "abajo", title: str = "",
+               style: dict | None = None) -> tuple[int, int]:
+    """Tamaño final de la copia sellada, calculado solo con las métricas del texto: no crea ningún lienzo del
+    tamaño de salida (auditoría 0.10.1, V08: la vista previa guardaba y releía un PNG de 24-48 MP)."""
+    return stamp_qimage(None, rows, position, title, style, size=size)
+
+
+def stamp_qimage(img, rows: list[tuple[str, str]], position: str = "abajo", title: str = "",
+                 style: dict | None = None, size: tuple[int, int] | None = None):
+    """Sella una QImage en memoria y devuelve la nueva. Con `size` y sin imagen solo devuelve el tamaño final."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+    W, H = (img.width(), img.height()) if img is not None else size
     st = style if style is not None else stamp_style()
     fsc = float(st.get("font_scale", 1.0))
     msc = float(st.get("margin_scale", 1.0))
@@ -1464,6 +1481,8 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
         wide_vw = max(fs * 4.0, avail - lab_w - fs * 0.5)
         wide_lines = [len(_wrap_text(fmv, b, wide_vw)) for _, b in wide]
         box_h = pad * 2 + (per_col + sum(wide_lines)) * line_h + tit_h
+        if img is None:
+            return W, int(H + box_h + 1)
         res = QImage(W, int(H + box_h + 1), QImage.Format_RGB32)
         res.fill(QColor(0, 0, 0))
         p = QPainter(res)
@@ -1482,6 +1501,8 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
         rows = short + wide
     else:
         box_h = pad * 2 + n_lines * line_h + tit_h
+        if img is None:
+            return W, H
         res = img.convertToFormat(QImage.Format_RGB32)
         p = QPainter(res)
         p.setRenderHint(QPainter.Antialiasing)
@@ -1517,9 +1538,7 @@ def stamp_image(src_img: str, out: Path, rows: list[tuple[str, str]], position: 
             p.drawText(QRectF(x + lab_w, yy + k * line_h, vw2 + fs, line_h), Qt.AlignLeft | Qt.AlignVCenter,
                        line)
     p.end()
-    if not res.save(str(out)):
-        raise RuntimeError(f"No se pudo guardar {out}")
-    return out
+    return res
 
 
 def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:

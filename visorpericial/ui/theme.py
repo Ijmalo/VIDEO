@@ -141,6 +141,7 @@ def stylesheet() -> str:
     QToolButton:hover {{ background: {c['hover']}; }}
     QToolButton:pressed, QToolButton:checked {{ background: {c['panel2']}; }}
     QToolButton:disabled {{ color: {c['muted']}; }}
+    QToolButton:focus {{ border: 2px solid {c['accent']}; }}
     QToolButton::menu-indicator {{ image: none; width: 0; }}
     QToolButton[popupMode="1"] {{ padding-right: 20px; }}
     QToolButton::menu-button {{ border: none; width: 16px; border-left: 1px solid {c['border']}; }}
@@ -153,6 +154,7 @@ def stylesheet() -> str:
                        border-radius: {PLAY // 2}px; background: {c['accent']}; padding: 0; }}
     QToolButton#play:hover {{ background: {c['accent_hover']}; }}
     QToolButton#play:disabled {{ background: {c['panel2']}; }}
+    QToolButton#play:focus, QToolButton#primary:focus {{ border: 2px solid {c['text']}; }}
     QToolButton#small {{ min-height: {SMALL}px; max-height: {SMALL}px; min-width: {SMALL}px; padding: 0 4px;
                         border-radius: 4px; }}
     QToolBar QToolButton:checked {{ background: {c['panel2']}; border: 1px solid {c['accent']}; }}
