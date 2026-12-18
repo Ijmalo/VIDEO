@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -299,14 +300,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.marks_editor = None  # editor «Añadir marcas» abierto (uno a la vez)
         self._marks_sha: dict[str, str | None] = {}
 
-        self.view = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
-        self.view.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.view.customContextMenuRequested.connect(self._view_menu)
+        # Un reproductor por pestaña (0.11): al volver a una pestaña su archivo ya está cargado, en el mismo
+        # fotograma, zoom y ajustes, y el cambio es inmediato. `self.view` y `self.p` son siempre los de la
+        # pestaña visible. Por memoria se mantienen como mucho MAX_PLAYERS; el menos usado recientemente se
+        # libera y su pestaña vuelve a cargar el archivo al visitarla.
+        from PySide6.QtWidgets import QStackedWidget
+        self.view_stack = QStackedWidget()
+        self._views: list[MpvWidget] = []
+        self.view = self._new_view()
         self.p = self.view.player
-        self.view.fileDropped.connect(self._drop_one)
-        self.view.swipeStep.connect(self._swipe_step)
-        self.view.zoomChanged.connect(self._zoom_changed)
-        self.view.cursorVideoPos.connect(self._cursor_pos)
+        self.view_stack.addWidget(self.view)
 
         self._build_central()
         self._build_toolbar()
@@ -358,6 +361,97 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if initial:
             QTimer.singleShot(200, lambda: self._open_many([initial]))
 
+    # ================================================================== reproductores (uno por pestaña)
+    MAX_PLAYERS = 8
+
+    def _new_view(self) -> MpvWidget:
+        """Crea un reproductor. Sus señales solo cuentan mientras es el visible."""
+        v = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
+        v.loaded_path = None  # lo último que se le mandó cargar (para saber si al volver ya está listo)
+        v.last_used = time.monotonic()
+        v.setContextMenuPolicy(Qt.CustomContextMenu)
+
+        def only_visible(slot):
+            return lambda *a: slot(*a) if self.view is v else None
+        v.customContextMenuRequested.connect(only_visible(self._view_menu))
+        v.fileDropped.connect(only_visible(self._drop_one))
+        v.swipeStep.connect(only_visible(self._swipe_step))
+        v.zoomChanged.connect(only_visible(self._zoom_changed))
+        v.cursorVideoPos.connect(only_visible(self._cursor_pos))
+        v.seekSettled.connect(only_visible(self._seek_settled), Qt.QueuedConnection)
+        v.magnifierChanged.connect(only_visible(lambda on: self._mag_changed(on)))
+        self._views.append(v)
+        return v
+
+    def _use_view(self, v: MpvWidget):
+        """Pasa a mostrar el reproductor `v` (el de la pestaña elegida). El anterior se pausa y conserva su
+        archivo, posición y zoom; los ajustes globales (volumen, silencio, velocidad) pasan al nuevo."""
+        if v is self.view:
+            return
+        old = self.view
+        try:
+            old.player.pause = True
+            if getattr(self, "compare_file", None):
+                old.player["lavfi-complex"] = ""  # la comparación es de la pestaña que se deja
+        except Exception:
+            pass
+        old.set_magnifier(False)
+        if self.view_stack.indexOf(v) < 0:
+            self.view_stack.addWidget(v)
+        self.view = v
+        self.p = v.player
+        v.last_used = time.monotonic()
+        self.view_stack.setCurrentWidget(v)
+        self.hud.setParent(v)
+        self.hud.move(12, 12)
+        try:
+            self.p.volume = self.vol.value()
+            self.p.mute = self.mute_btn.isChecked()
+            self.p.speed = self.speed.currentData() or 1.0
+        except Exception:
+            pass
+        if self.mag_btn.isChecked():
+            v.set_magnifier(True)
+
+    def _drop_view(self, v: MpvWidget | None):
+        """Libera un reproductor (pestaña cerrada o expulsado por el límite de memoria)."""
+        if v is None or v is self.view or v not in self._views:
+            return
+        self._views.remove(v)
+        for d in self.docs:
+            if d.get("view") is v:
+                d["view"] = None
+        self.view_stack.removeWidget(v)
+        v.shutdown()
+        v.deleteLater()
+
+    def _view_for_doc(self, i: int) -> MpvWidget:
+        """Reproductor de la pestaña `i`: el suyo si lo tiene; si no, uno nuevo (o el visible si la pestaña
+        actual se queda sin él). Respeta MAX_PLAYERS liberando el menos usado."""
+        d = self.docs[i]
+        v = d.get("view")
+        if v is not None and v in self._views:
+            return v
+        used = {id(x.get("view")) for x in self.docs if x.get("view") is not None}
+        free = [x for x in self._views if id(x) not in used]
+        if free:
+            v = free[0]
+        else:
+            if len(self._views) >= self.MAX_PLAYERS:
+                victims = sorted((x for x in self._views if x is not self.view), key=lambda x: x.last_used)
+                if victims:
+                    self._drop_view(victims[0])
+            v = self._new_view()
+            self.view_stack.addWidget(v)
+        v.loaded_path = None
+        d["view"] = v
+        return v
+
+    def _loadfile(self, path: str, **kw):
+        """loadfile en el reproductor visible, anotando qué tiene cargado."""
+        self.view.loaded_path = path
+        self.p.loadfile(path, **kw)
+
     # ================================================================== construcción
     def _build_central(self):
         central = QWidget()
@@ -371,7 +465,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.video_area.setAttribute(Qt.WA_StyledBackground, True)
         grid = QGridLayout(self.video_area)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.addWidget(self.view, 0, 0)
+        grid.addWidget(self.view_stack, 0, 0)
         self.welcome = self._build_welcome()
         grid.addWidget(self.welcome, 0, 0)
         self.hud = QLabel(self.view)
@@ -436,7 +530,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._step_poll = QTimer(self)
         self._step_poll.setInterval(4)
         self._step_poll.timeout.connect(self._step_check)
-        self.view.seekSettled.connect(self._seek_settled, Qt.QueuedConnection)
         self.timeline.seekRequested.connect(self.seek_now)
         self.timeline.scrubRequested.connect(self._scrub)
         self.timeline.rangeEdited.connect(self._range_dragged)
@@ -896,6 +989,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         """Ancho mínimo del panel derecho = lo que necesita su contenido ya con el tema y la densidad
         aplicados (antes se medía al construirlo, sin estilo, y con un máximo de 400 px: los botones y los
         textos largos quedaban cortados). Sin máximo: el usuario puede ensancharlo arrastrando el borde."""
+        for page in getattr(self, "_side_pages", []):
+            # una lista desplegable con una opción larga ensanchaba todo el panel: ahora se recorta con «…»
+            for cb in page.findChildren(QComboBox):
+                cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+                cb.setMinimumContentsLength(8)
         need = max((p.minimumSizeHint().width() for p in getattr(self, "_side_pages", [])), default=0)
         need += self.style().pixelMetric(QStyle.PM_ScrollBarExtent) + 4
         # mínimo moderado (no obliga a la ventana a ser más ancha que la pantalla); si el panel queda más
@@ -1254,19 +1352,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         lay.addSpacing(12)
         lay.addWidget(_section("Zoom"))
         zr = QHBoxLayout()
-        zr.addWidget(_tb(icon="zoom-out", tip="Reducir (−)", slot=self.view.zoom_out))
+        zr.addWidget(_tb(icon="zoom-out", tip="Reducir (−)", slot=lambda: self.view.zoom_out()))
         self.zoom_val = QLabel("100 %")
         self.zoom_val.setAlignment(Qt.AlignCenter)
         self.zoom_val.setFont(theme.mono_font())
         zr.addWidget(self.zoom_val, 1)
-        zr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=self.view.zoom_in))
-        zr.addWidget(_tb(icon="scan", tip="Ver la imagen completa (0)", slot=self.view.reset_view))
+        zr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=lambda: self.view.zoom_in()))
+        zr.addWidget(_tb(icon="scan", tip="Ver la imagen completa (0)", slot=lambda: self.view.reset_view()))
         lay.addLayout(zr)
         mr = QHBoxLayout()
         self.mag_btn = _tb("Lupa", icon="search", tip="Lupa: muestra los píxeles reales del fotograma bajo el "
                                                       "puntero, con su posición y color (Z)", checkable=True)
-        self.mag_btn.toggled.connect(self.view.set_magnifier)
-        self.view.magnifierChanged.connect(self._mag_changed)
+        self.mag_btn.toggled.connect(lambda on: self.view.set_magnifier(on))
         mr.addWidget(self.mag_btn, 1)
         self.mag_power = QComboBox()
         for k in (2, 4, 8, 16, 32):
@@ -1652,13 +1749,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         v.addAction("Fotograma clave anterior", lambda: self.goto_key(-1), "Ctrl+Left")
         v.addAction("Fotograma clave siguiente", lambda: self.goto_key(1), "Ctrl+Right")
         v.addSeparator()
-        v.addAction("Ampliar", self.view.zoom_in, "+")
-        v.addAction("Reducir", self.view.zoom_out, "-")
-        v.addAction("Ver la imagen completa", self.view.reset_view, "0")
+        v.addAction("Ampliar", lambda: self.view.zoom_in(), "+")
+        v.addAction("Reducir", lambda: self.view.zoom_out(), "-")
+        v.addAction("Ver la imagen completa", lambda: self.view.reset_view(), "0")
         v.addAction("Línea de tiempo completa", self.timeline.reset_zoom)
         self.mag_act = QAction("Lupa de píxeles reales", self, checkable=True)
         self.mag_act.setShortcut("Z")
-        self.mag_act.toggled.connect(self.view.set_magnifier)
+        self.mag_act.toggled.connect(lambda on: self.view.set_magnifier(on))
         v.addAction(self.mag_act)
         v.addSeparator()
         v.addAction("Comparar con otro vídeo…", self.compare_with)
@@ -2032,10 +2129,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.doc_tabs.setCurrentIndex(i)
             self._switching = False
             self._cur_doc = i
+            self._use_view(self._view_for_doc(i))  # la pestaña nueva tiene su propio reproductor
         else:
             i = self._cur_doc
             self._remember_pos()
-            self.docs[i] = {"path": p, "explore": self.docs[i].get("explore", False), "start_t": start_t}
+            self.docs[i] = {"path": p, "explore": self.docs[i].get("explore", False), "start_t": start_t,
+                            "view": self.docs[i].get("view")}
             self.doc_tabs.setTabText(i, Path(p).name)
             self.doc_tabs.setTabToolTip(i, p)
             self.doc_tabs.setTabIcon(i, theme.icon("file-image" if media.is_image(p) else "file-video", size=16))
@@ -2064,7 +2163,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         st = self.state
         self.docs[i] = {
-            "path": st.path, "explore": self.docs[i].get("explore", False),
+            "path": st.path, "explore": self.docs[i].get("explore", False), "view": self.docs[i].get("view"),
             "state": {k: getattr(st, k) for k in self._STATE_KEYS},
             "ui": {"in_f": self.in_f, "out_f": self.out_f, "segments": list(self.segments),
                    "scenes": list(self.scenes), "events": list(self.events), "meas": dict(self.meas),
@@ -2078,6 +2177,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._remember_pos()
         self._save_doc()
         self._cur_doc = i
+        self._use_view(self._view_for_doc(i))
         self._load(self.docs[i]["path"], self.docs[i])
 
     def _doc_moved(self, a: int, b: int):
@@ -2105,14 +2205,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.tabs_hint.setVisible(not self.docs)
         if not self.docs:
             self._cur_doc = -1
+            for v in list(self._views):
+                self._drop_view(v)  # todos menos el visible, que se queda vacío
             self._unload()
             return
         if i == self._cur_doc:
             self._cur_doc = -1
             j = self.doc_tabs.currentIndex()
             self._cur_doc = j
+            self._use_view(self._view_for_doc(j))
+            self._drop_view(gone.get("view"))
             self._load(self.docs[j]["path"], self.docs[j])
         else:
+            self._drop_view(gone.get("view"))
             self._cur_doc = self.doc_tabs.currentIndex()
 
     def _unload(self):
@@ -2148,6 +2253,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         for j in self._jobs:
             j.cancel()
         self._jobs = []
+        # Vuelta a una pestaña cuyo reproductor ya tiene cargado su archivo: no se vuelve a abrir, se
+        # conservan fotograma, zoom y encuadre tal como estaban (cambio inmediato).
+        saved0 = (restore or {}).get("state") or {}
+        warm = bool(saved0.get("view_path")) and self.view.loaded_path == saved0.get("view_path")
         self._reverse_off()
         self.state.reset()
         self.state.path = str(Path(path).resolve())
@@ -2179,7 +2288,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.timeline.set_keyframes([])
         self.timeline.set_marks([])
         self._update_range()
-        self.view.reset_view()
+        if not warm:
+            self.view.reset_view()
         view_path = self.state.path
         saved = (restore or {}).get("state")
         if saved and saved.get("view_path") and Path(saved["view_path"]).is_file():
@@ -2203,19 +2313,21 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.state.view_path = view_path
         self.p.pause = True
         ui = (restore or {}).get("ui") or {}
-        if view_path is None:
+        if warm:
+            pass  # ya cargado en su reproductor, en el mismo punto
+        elif view_path is None:
             try:
                 self.p.command("stop")
             except Exception:
                 pass
         elif ui.get("t"):
-            self.p.loadfile(view_path, start=f"{ui['t']:.6f}")
+            self._loadfile(view_path, start=f"{ui['t']:.6f}")
         elif (restore or {}).get("start_t") is not None and not self.state.is_image:
             st0 = restore["start_t"]
             self._pending_start = st0
-            self.p.loadfile(view_path, start=st0 if isinstance(st0, str) else f"{float(st0):.6f}")
+            self._loadfile(view_path, start=st0 if isinstance(st0, str) else f"{float(st0):.6f}")
         else:
-            self.p.loadfile(view_path)
+            self._loadfile(view_path)
         self._playing_intent = False
         if getattr(self, "_autoplay", False) and not self.state.is_image and view_path:
             self._autoplay = False
@@ -2238,7 +2350,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
         self._update_status_chips()
         if saved:
-            self._restore_doc(saved, ui)
+            self._restore_doc(saved, ui, warm)
+            if warm:
+                self._zoom_changed(self.view.zoom_factor())
             return
         # Solo lo imprescindible para ver y navegar: la ficha básica (ffprobe). La huella, el índice de
         # paquetes, los metadatos ampliados, la tira de miniaturas y el análisis esperan a que el usuario
@@ -2262,7 +2376,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self.state.view_path = view_path
         self.state.view_full = full
-        self.p.loadfile(view_path)
+        self._loadfile(view_path)
         QTimer.singleShot(200, self._photo_bar_update)
         if full:
             toast(self, f"Foto de {full[0] * full[1] / 1e6:.0f} MP: vista reducida para ir fluido",
@@ -2299,7 +2413,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return False
         return True
 
-    def _restore_doc(self, saved: dict, ui: dict):
+    def _restore_doc(self, saved: dict, ui: dict, warm: bool = False):
         """Vuelve a una pestaña: recupera huella, análisis, tramos y vista sin recalcular nada
         (lo que no hubiera terminado se calcula ahora)."""
         st = self.state
@@ -2335,7 +2449,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.meas = dict(ui.get("meas") or {"a": None, "b": None})
         self._update_measure()
         self.rot.setCurrentIndex(ui.get("rot") or 0)
-        if ui.get("zoom"):
+        if ui.get("zoom") and not warm:
             def view():
                 self.view._zoom, self.view._pan = ui["zoom"], list(ui.get("pan") or [0.0, 0.0])
                 self.view._apply_view()
@@ -4573,7 +4687,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self._save_doc()
             gone = self.docs[ex]
             self.strips.drop(gone.get("path", ""))
-            self.docs[ex] = {"path": p, "explore": not pin, "start_t": start}
+            self.docs[ex] = {"path": p, "explore": not pin, "start_t": start, "view": gone.get("view")}
             self.doc_tabs.setTabText(ex, Path(p).name)
             self.doc_tabs.setTabToolTip(ex, p)
             self.doc_tabs.setCurrentIndex(ex)
@@ -5415,7 +5529,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.compare_file = f
         try:
             self.p["lavfi-complex"] = graph
-            self.p.loadfile(self.state.view_path, external_files=f, start=str(t))
+            self._loadfile(self.state.view_path, external_files=f, start=str(t))
             self.p.pause = True
         except Exception as e:  # noqa: BLE001
             self.compare_file = None
@@ -5432,7 +5546,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         t = self._time() or 0.0
         self.compare_file = None
         self.p["lavfi-complex"] = ""
-        self.p.loadfile(self.state.view_path, start=str(t))
+        self._loadfile(self.state.view_path, start=str(t))
         self.p.pause = True
 
     # ------------------------------------------------------------------ medir
@@ -5716,7 +5830,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.settings.setValue("windowState", self.saveState(self.LAYOUT_VERSION))
         jobs.cancel_all()
         self.timer.stop()
-        self.view.shutdown()
+        for v in list(self._views):
+            v.shutdown()
         shutil.rmtree(self.tmp, ignore_errors=True)
         super().closeEvent(e)
 

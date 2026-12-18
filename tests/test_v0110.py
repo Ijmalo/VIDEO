@@ -200,3 +200,166 @@ def test_sanitize_check_is_shared(app_qt=None):
         assert not a.isChecked() and not b.isChecked()
     finally:
         ops.SANITIZE = prev
+
+
+# ------------------------------------------------------------------ ventana: modos, paneles, pestañas
+@pytest.fixture()
+def win(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    try:
+        from visorpericial.mainwindow import MainWindow
+    except Exception as e:  # pragma: no cover - sin libmpv
+        pytest.skip(str(e))
+    w = MainWindow()
+    w.resize(1500, 900)
+    w.show()
+    app.processEvents()
+    yield w, app, tmp_path
+    w.close()
+    app.processEvents()
+
+
+def _photos(tmp_path, n=3):
+    out = []
+    for i in range(n):
+        f = tmp_path / f"foto_{i}.png"
+        Image.new("RGB", (64, 48), (40 * i, 80, 120)).save(f)
+        out.append(str(f))
+    return out
+
+
+def test_modes_show_and_hide(win):
+    w, app, _tmp = win
+    assert w.ui_mode == "ver"  # la primera vez se empieza en Ver
+    w.set_ui_mode("ver", quiet=True)
+    app.processEvents()
+    assert not w.dock.isVisible()
+    assert not w.case_btn.isVisibleTo(w) and not w.info_btn.isVisibleTo(w) and not w.batch_btn.isVisibleTo(w)
+    assert not w.left_tabs.isTabVisible(1)  # Marcadores
+    caso = [a for a in w.menuBar().actions() if a.text().replace("&", "") == "Caso"][0]
+    assert not caso.isVisible()
+    import visorpericial.operations as ops
+    assert ops.MODE == "rapido" and w.modality == "vista"
+    w.set_ui_mode("pericial", quiet=True)
+    app.processEvents()
+    assert w.dock.isVisible() and w.case_btn.isVisibleTo(w) and w.info_btn.isVisibleTo(w)
+    assert w.left_tabs.isTabVisible(1) and caso.isVisible()
+    assert ops.MODE == "pericial" and w.modality == "analisis"
+    assert w.settings.value("ui/mode") == "pericial"
+
+
+def test_left_panel_hides_whole(win):
+    """El botón ocultaba solo «Archivos» y dejaba «Marcadores» a la vista."""
+    w, app, _tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.set_files_visible(True)
+    w.show_markers()
+    app.processEvents()
+    assert w.files_dock.isVisible() and w.left_tabs.currentWidget() is w.markers_panel
+    w.files_btn.click()
+    app.processEvents()
+    assert not w.files_dock.isVisible()
+    assert not w.markers_panel.isVisible()
+    assert w.files_dock is w.markers_dock
+
+
+def test_layout_of_old_versions_is_discarded(win):
+    w, _app, _tmp = win
+    assert not w.restoreState(w.saveState(0), w.LAYOUT_VERSION)  # versión anterior: rechazada
+    assert w.restoreState(w.saveState(w.LAYOUT_VERSION), w.LAYOUT_VERSION)
+
+
+def test_status_readouts_have_fixed_width(win):
+    """La barra inferior temblaba: x/y y el zoom cambiaban de ancho y movían todo lo demás."""
+    w, app, _tmp = win
+    a = w.video_pix.width()
+    w._cursor_pos((1, 2))
+    app.processEvents()
+    w._cursor_pos((12345, 54321))
+    app.processEvents()
+    assert w.video_pix.width() == a == w.video_pix.minimumWidth() == w.video_pix.maximumWidth()
+    assert w.photo_zoom.minimumWidth() == w.photo_zoom.maximumWidth()
+    assert not hasattr(w, "pix_lbl") and not hasattr(w, "zoom_lbl")
+
+
+def test_long_names_wrap_and_copy(win):
+    from visorpericial.mainwindow import WrapLabel
+    lab = WrapLabel("CleanShot_2026-12-14_at_15.45.18@2x_anotado_muy_largo.png")
+    assert lab.text() == "CleanShot_2026-12-14_at_15.45.18@2x_anotado_muy_largo.png"
+    assert WrapLabel.ZWSP in QLabel_text(lab)
+    h = WrapLabel("a" * 64, group=8)
+    assert QLabel_text(h).count(" ") == 7 and h.raw() == "a" * 64
+
+
+def QLabel_text(lab):
+    from PySide6.QtWidgets import QLabel
+    return QLabel.text(lab)
+
+
+def test_info_button_toggles(win):
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(_photos(tmp, 1)[0])
+    app.processEvents()
+    w.info_btn.click()
+    app.processEvents()
+    assert w._info_dlg is not None and w._info_dlg.isVisible() and w.info_btn.isChecked()
+    w.info_btn.click()
+    app.processEvents()
+    assert not w._info_dlg.isVisible() and not w.info_btn.isChecked()
+    w.show_info()
+    w._info_dlg.close()  # cerrarla con su propio botón también desmarca el de la barra
+    app.processEvents()
+    assert not w.info_btn.isChecked()
+
+
+def test_marker_button_says_n(win):
+    w, _app, _tmp = win
+    assert "(N)" in w.markers_panel.add_btn.text()
+
+
+def test_one_player_per_tab(win):
+    w, app, tmp = win
+    a, b, c = _photos(tmp, 3)
+    w.open_file(a)
+    w.open_file(b, new_tab=True)
+    app.processEvents()
+    va, vb = w.docs[0]["view"], w.docs[1]["view"]
+    assert va is not None and vb is not None and va is not vb
+    assert w.view is vb and w.p is vb.player
+    w.doc_tabs.setCurrentIndex(0)
+    app.processEvents()
+    assert w.view is va and w.view_stack.currentWidget() is va
+    assert va.loaded_path and Path_name(va.loaded_path) == "foto_0.png"  # no se volvió a cargar: ya estaba
+    calls = []
+    real = va.player.loadfile
+    va.player.loadfile = lambda *x, **k: (calls.append(x), real(*x, **k))
+    w.doc_tabs.setCurrentIndex(1)
+    w.doc_tabs.setCurrentIndex(0)
+    app.processEvents()
+    assert calls == []  # volver a una pestaña no recarga el archivo
+    w.close_doc(1)
+    app.processEvents()
+    assert vb not in w._views and len(w._views) == 1
+
+
+def Path_name(p):
+    from pathlib import Path
+    return Path(p).name
+
+
+def test_player_limit_frees_least_used(win, monkeypatch):
+    w, app, tmp = win
+    monkeypatch.setattr(type(w), "MAX_PLAYERS", 2)
+    fs = _photos(tmp, 3)
+    for f in fs:
+        w.open_file(f, new_tab=True)
+        app.processEvents()
+    assert len(w._views) == 2
+    assert w.docs[0].get("view") is None  # la menos usada perdió su reproductor
+    w.doc_tabs.setCurrentIndex(0)
+    app.processEvents()
+    assert w.docs[0].get("view") is w.view and len(w._views) == 2
