@@ -369,3 +369,22 @@ Solo se usa material sintético.
 Pruebas automatizadas: 322 pytest correctas. **Recomendación del informe:** si ya se compartieron vídeos de lote
 con la limpieza activada, conviene comprobar sus etiquetas. Si se entregó un JPG de marcas con ficha y limpieza,
 conviene recalcular su SHA-256 y compararlo con la ficha.
+
+## 0.11.0: auditoría de rendimiento (18-12-2026) ✓
+
+Revisión hecha sobre `37d66a7`. El P0 se ha confirmado y corregido. Las propuestas de rendimiento se han medido con
+`scripts/bench/list_bench.py` y `scripts/bench/guard_bench.py` (Linux, 4 CPU, plataforma Qt fuera de pantalla). Las
+pruebas están en `tests/test_v0110_rendimiento.py`: 18 casos; las de integridad y comportamiento fallan en `37d66a7`.
+
+| Apartado | Antes (comprobado) | Cambio | Después | Limitaciones |
+|---|---|---|---|---|
+| 1 · P0 publicación | **Cierto.** FFmpeg escribía directamente en el destino y se limpiaba después. Si la limpieza fallaba, quedaba la copia con GPS y el destino anterior se había perdido | `_run_ffmpeg` escribe en un temporal exclusivo junto al destino. Con «Limpiar metadatos», lo limpia y comprueba antes de que ocupe el destino. Si falla o se cancela, el destino anterior sigue intacto. Los lotes separan los errores de limpieza, de huella y de retirada, y cada original guarda la huella de la versión procesada | Lo que llega al destino ya está limpio, comprobado en el instante de publicarlo. Si falla el segundo de tres, el primero y el tercero se publican limpios y del segundo no queda nada | Las imágenes que no escribe FFmpeg (fotogramas con datos impresos, hojas) se siguen limpiando justo después de escribirlas. No llevan metadatos del original |
+| 2 · Lista | **Cierto.** 5.000 archivos: 8,7 s con la ventana parada; quitar una fila, 656 ms | Claves de orden calculadas una vez por archivo, comparación sin QVariant, altas por tramos con `beginInsertRows` (sin reiniciar el modelo), bajas por rangos de abajo arriba, lotes en turnos de 6 ms y lotes atrasados descartados | 5.000: apertura en 0,38 s, primera fila en 44 ms, pausa máxima de 40 ms; quitar 1 o 100 filas, 8 ms. 1.000: apertura en 0,07 s | Archivos sintéticos (enlaces a dos archivos) en un disco local con caché. Falta probarlo con disco frío y con 20.000 |
+| 3a · Forma de onda | **Cierto.** Seis cambios rápidos daban seis peticiones | Un temporizador que se reinicia, sin peticiones duplicadas mientras hay una en curso, caché de 8 por versión del archivo, y un resultado antiguo nunca sustituye al actual | Una petición, la del último. Ninguna si se desmarca antes | — |
+| 3b · Avance rápido | **Cierto.** Un ffprobe por cada archivo por el que se pasaba | Si llega otra carga en menos de 150 ms, la ficha espera 120 ms y se cancela si se sigue avanzando. Un clic aislado la pide al momento | 5 pasos rápidos: 2 lecturas (la del primer paso y la del final), antes 6 | No se ha medido el tiempo hasta la primera imagen en un equipo modesto |
+| 4 · Comprobación de destino | **Cierto.** Con 5.000 originales, 104 ms por comprobación aquí (316 ms en el informe) | Destino existente: se compara su identidad en disco con la de cada original. Destino nuevo: se compara la ruta, y solo se resuelven los candidatos con el mismo nombre o los enlaces. Mismo criterio: enlaces simbólicos, físicos y carpetas alias | 7 ms con un destino nuevo y 4 ms con uno existente | Una unidad que no da identidad de archivo usa la comparación completa de antes |
+| 5 · Reproducción | Medido por el auditor: sin descartes en 1080p60 ni 4K30 | Diagnóstico opcional y anónimo en Ayuda: tiempo hasta la primera imagen, descartes, desfase A/V, decodificador y memoria, sin rutas. Reproductores por pestaña según el perfil (3, 6 u 8) y menos caché hacia atrás en las pestañas que no se ven | Datos para medir en el equipo real antes de tocar mpv | No se cambia `hwdec` ni la sincronía. Falta medir en Windows con 8 GB y en el Mac |
+| 6 · Exportación | 26 de 26 salidas válidas según el auditor | Gracias al P0, ya no hay una segunda escritura del destino después de publicar | — | **No se ha hecho** la limpieza en la misma pasada de FFmpeg: ahorraría unos 0,2 s por archivo, pero con riesgo para la orientación y las pistas. Se deja para cuando haya mediciones |
+| Acerca de | La versión no decía qué commit era | La compilación de GitHub anota el commit y «Acerca de» lo muestra | — | — |
+
+Pruebas automatizadas: 340 pytest correctas (Linux, offscreen).
