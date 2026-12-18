@@ -47,13 +47,34 @@ class MediaEntry:
     meta: dict = field(default_factory=dict)  # duración, dimensiones, cámara… (solo si se conocen)
     missing: bool = False
 
+    # nombre, tipo y claves de orden se calculan UNA vez por ruta (auditoría de rendimiento 0.11.0: ordenar
+    # 5.000 filas recalculaba la clave natural con expresiones regulares en cada comparación)
+    def _c(self):
+        c = self.__dict__.get("_cache")
+        if c is None or c[0] != self.path:
+            pp = Path(self.path)
+            nk = natural_key(pp.name)
+            c = (self.path, pp.name, "foto" if media.is_image(self.path) else "video", nk,
+                 (natural_key(str(pp.parent)), nk))
+            self.__dict__["_cache"] = c
+        return c
+
     @property
     def name(self) -> str:
-        return Path(self.path).name
+        return self._c()[1]
 
     @property
     def kind(self) -> str:
-        return "foto" if media.is_image(self.path) else "video"
+        return self._c()[2]
+
+    @property
+    def name_key(self):
+        return self._c()[3]
+
+    @property
+    def sort_key(self):
+        """Carpeta y nombre en orden natural (el orden de la lista)."""
+        return self._c()[4]
 
     def refresh_stat(self) -> None:
         try:
@@ -108,8 +129,7 @@ class MediaListModel(QAbstractTableModel):
         if role == self.EntryRole:
             return e
         if role == self.SortRole:
-            return [natural_key(e.name), natural_key(e.kind), e.meta.get("duration") or 0, e.meta.get("size") or 0,
-                    e.meta.get("mtime") or 0, e.status][c] if not self.manual_order else index.row()
+            return _sort_value(e, c) if not self.manual_order else index.row()
         if role == Qt.DisplayRole:
             if c == 0:
                 return ("★ " if e.favorite else "") + e.name + ("  ⚠ no disponible" if e.missing else "")
@@ -166,20 +186,17 @@ class MediaListModel(QAbstractTableModel):
                 self._by_id[e.id] = e
             out.append(e)
         if manual is not None:
+            was = self.manual_order
             self.manual_order = manual
+            if was and not manual:
+                self.resort()
         if new:
             if not self.manual_order:
                 # inserción en su sitio por orden natural (la vista también ordena, pero así «siguiente»
                 # funciona igual aunque no haya vista)
                 # las existentes ya están en orden natural: solo se ordenan las nuevas y se intercalan (lineal),
                 # en vez de reordenar toda la lista en cada lote de una carpeta grande
-                import heapq
-                key = lambda e: (natural_key(str(Path(e.path).parent)), natural_key(e.name))  # noqa: E731
-                new.sort(key=key)
-                allv = list(heapq.merge(self.entries, new, key=key))
-                self.beginResetModel()
-                self.entries = allv
-                self.endResetModel()
+                self._insert_sorted(new)
             else:
                 n = len(self.entries)
                 self.beginInsertRows(QModelIndex(), n, n + len(new) - 1)
@@ -188,11 +205,51 @@ class MediaListModel(QAbstractTableModel):
             self.changedEntries.emit()
         return out
 
+    def resort(self):
+        """La lista vuelve al orden natural (la lista interna, no solo la vista)."""
+        self.layoutAboutToBeChanged.emit()
+        self.entries.sort(key=lambda e: e.sort_key)
+        self._rows = None
+        self.layoutChanged.emit()
+
+    def _insert_sorted(self, new: list[MediaEntry]):
+        """Intercala las nuevas (ya ordenadas aquí) en su sitio con inserciones por tramos, sin reiniciar el
+        modelo: las vistas y el filtro solo procesan lo nuevo. Si las nuevas van todas al final (lo normal al leer
+        una carpeta por lotes ordenados), es una sola inserción."""
+        import bisect
+        new.sort(key=lambda e: e.sort_key)
+        keys = [e.sort_key for e in self.entries]
+        runs: list[tuple[int, list[MediaEntry]]] = []  # (posición en la lista ACTUAL, tramo)
+        for e in new:
+            pos = bisect.bisect_right(keys, e.sort_key)
+            if runs and runs[-1][0] == pos:
+                runs[-1][1].append(e)
+            else:
+                runs.append((pos, [e]))
+        if len(runs) > 64:  # muy intercaladas: un reinicio sale más barato que cientos de avisos
+            import heapq
+            allv = list(heapq.merge(self.entries, new, key=lambda e: e.sort_key))
+            self.beginResetModel()
+            self.entries = allv
+            self.endResetModel()
+            return
+        shift = 0
+        for pos, run in runs:
+            at = pos + shift
+            self.beginInsertRows(QModelIndex(), at, at + len(run) - 1)
+            self.entries[at:at] = run
+            self.endInsertRows()
+            shift += len(run)
+
     def remove_ids(self, ids: set[int]) -> int:
-        """Quita de la LISTA (nunca del disco)."""
-        keep = [e for e in self.entries if e.id not in ids]
-        n = len(self.entries) - len(keep)
-        if n:
+        """Quita de la LISTA (nunca del disco). Por tramos contiguos, de abajo arriba, sin reiniciar el modelo:
+        la selección y las miniaturas del resto se conservan y quitar una fila no rehace la vista entera."""
+        rows = sorted((self.row_of(i) for i in ids if i in self._by_id), reverse=True)
+        rows = [r for r in rows if r >= 0]
+        if not rows:
+            return 0
+        if len(rows) > 2000:
+            keep = [e for e in self.entries if e.id not in ids]
             self.beginResetModel()
             for e in self.entries:
                 if e.id in ids:
@@ -200,8 +257,23 @@ class MediaListModel(QAbstractTableModel):
                     self._by_path.pop(e.path, None)
             self.entries = keep
             self.endResetModel()
-            self.changedEntries.emit()
-        return n
+        else:
+            i = 0
+            while i < len(rows):
+                hi = lo = rows[i]
+                while i + 1 < len(rows) and rows[i + 1] == lo - 1:
+                    i += 1
+                    lo = rows[i]
+                self.beginRemoveRows(QModelIndex(), lo, hi)
+                for e in self.entries[lo:hi + 1]:
+                    self._by_id.pop(e.id, None)
+                    self._by_path.pop(e.path, None)
+                del self.entries[lo:hi + 1]
+                self.endRemoveRows()
+                i += 1
+        self._rows = None
+        self.changedEntries.emit()
+        return len(rows)
 
     def clear(self):
         self.beginResetModel()
@@ -360,6 +432,20 @@ class MediaListModel(QAbstractTableModel):
         return sel, filt, warn
 
 
+def _sort_value(e: MediaEntry, c: int):
+    if c == 0:
+        return e.name_key
+    if c == 1:
+        return e.kind
+    if c == 2:
+        return e.meta.get("duration") or 0
+    if c == 3:
+        return e.meta.get("size") or 0
+    if c == 4:
+        return e.meta.get("mtime") or 0
+    return e.status
+
+
 class MediaFilterProxy(QSortFilterProxyModel):
     """Búsqueda por nombre + filtro por tipo/estado. Un dato desconocido no excluye el archivo."""
 
@@ -419,12 +505,12 @@ class MediaFilterProxy(QSortFilterProxyModel):
         m = self.sourceModel()
         if m.manual_order:
             return a.row() < b.row()
-        ka, kb = m.data(a, MediaListModel.SortRole), m.data(b, MediaListModel.SortRole)
+        # directamente sobre las entradas (sin pasar por QVariant en cada comparación) y con claves ya calculadas
+        ea, eb = m.entries[a.row()], m.entries[b.row()]
+        c = a.column()
+        ka, kb = _sort_value(ea, c), _sort_value(eb, c)
         if ka == kb:
-            # desempate estable: carpeta y nombre naturales
-            ea, eb = m.entries[a.row()], m.entries[b.row()]
-            return (natural_key(str(Path(ea.path).parent)), natural_key(ea.name)) < \
-                (natural_key(str(Path(eb.path).parent)), natural_key(eb.name))
+            return ea.sort_key < eb.sort_key  # desempate estable: carpeta y nombre naturales
         try:
             return ka < kb
         except TypeError:

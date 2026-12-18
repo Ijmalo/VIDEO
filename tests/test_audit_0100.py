@@ -622,6 +622,8 @@ def test_19_stale_scan_batches_are_discarded(tmp_path):
     panel._add_batch([old_gen, old_tok, [str(p) for p in a]])  # lote atrasado de A
     panel._scan_done({"found": 3}, old_gen, old_tok)
     panel._add_batch([panel._list_gen, next(iter(panel._scans)), [str(p) for p in b]])
+    while panel.batches_pending():  # 0.11.0: los lotes se incorporan en turnos cortos de la interfaz
+        panel._drain_batches()
     assert sorted(e.name for e in panel.model.entries) == ["b0.mp4", "b1.mp4"]
     # añadir otra carpeta no cancela la exploración en curso
     n = len(panel._scans)

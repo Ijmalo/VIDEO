@@ -278,17 +278,48 @@ class FilesPanel(QWidget):
         self._scans.clear()
         self._scan_ticket = None
 
+    BATCH_BUDGET_S = 0.006  # tiempo máximo de la interfaz por turno para incorporar filas
+    BATCH_CHUNK = 200
+
     def _add_batch(self, payload):
+        """Los lotes de la exploración se encolan y se incorporan en turnos cortos (≤ 6 ms), devolviendo el
+        control a Qt entre uno y otro: abrir una carpeta grande no congela la ventana (auditoría de rendimiento
+        0.11.0: 5.000 archivos la paraban 4,8 s)."""
         if isinstance(payload, list) and len(payload) == 3 and not isinstance(payload[0], str):
             gen, tok, paths = payload
             if gen != self._list_gen or tok not in self._scans:
                 return  # lote de una exploración cancelada o de una lista anterior
         else:
-            paths = payload
-        self.model.add_paths(paths)
-        if self._pending_select:
-            self.set_current_path(self._pending_select)
-        self.listChanged.emit()
+            gen, paths = self._list_gen, payload
+        pend = self.__dict__.setdefault("_pending_batches", [])
+        for i in range(0, len(paths), self.BATCH_CHUNK):
+            pend.append((gen, paths[i:i + self.BATCH_CHUNK]))
+        if not getattr(self, "_batch_timer_on", False):
+            self._batch_timer_on = True
+            QTimer.singleShot(0, self._drain_batches)
+
+    def _drain_batches(self):
+        import time
+        t0 = time.perf_counter()
+        pend = self.__dict__.get("_pending_batches") or []
+        added = False
+        while pend and time.perf_counter() - t0 < self.BATCH_BUDGET_S:
+            gen, paths = pend.pop(0)
+            if gen != self._list_gen:
+                continue  # de una carpeta anterior: nunca reaparece
+            self.model.add_paths(paths)
+            added = True
+        if added:
+            if self._pending_select:
+                self.set_current_path(self._pending_select)
+            self.listChanged.emit()
+        if pend:
+            QTimer.singleShot(0, self._drain_batches)
+        else:
+            self._batch_timer_on = False
+
+    def batches_pending(self) -> bool:
+        return bool(self.__dict__.get("_pending_batches"))
 
     def _scan_done(self, res: dict, gen=None, tok=None):
         if gen is not None and (gen != self._list_gen or tok not in self._scans):
@@ -338,8 +369,9 @@ class FilesPanel(QWidget):
         self._update_pos()
 
     def sort_natural(self):
-        self.model.manual_order = False
-        self.model.add_paths([])
+        if self.model.manual_order:
+            self.model.manual_order = False
+            self.model.resort()
         self.table.sortByColumn(0, Qt.AscendingOrder)
         self.proxy.invalidate()
         self._update_pos()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -122,3 +123,95 @@ def test_p0_batch_second_fails_first_and_third_published_clean(monkeypatch, tmp_
     assert [n for n, _t in published] == ["a.mp4", "c.mp4"]
     assert all("title" not in t and "location" not in t for _n, t in published)
     assert all(r.sanitized for _f, r in done)
+
+
+# Lista: altas por tramos y bajas por rangos, sin reiniciar el modelo y con el orden natural de siempre
+def _model():
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from visorpericial.library.media_list import MediaListModel
+    m = MediaListModel()
+    resets = []
+    m.modelReset.connect(lambda: resets.append(1))
+    return m, resets
+
+
+def test_list_incremental_insert_keeps_natural_order(tmp_path):
+    from visorpericial.library.media_list import natural_key
+    m, resets = _model()
+    names = [f"cam_{i}.jpg" for i in (10, 2, 33, 1, 100, 7)]
+    m.add_paths([str(tmp_path / n) for n in names[:3]], manual=False)
+    m.add_paths([str(tmp_path / n) for n in names[3:]])
+    m.add_paths([str(tmp_path / "sub" / "cam_5.jpg"), str(tmp_path / "cam_3.jpg")])
+    got = [e.path for e in m.entries]
+    assert got == sorted(got, key=lambda p: (natural_key(str(Path(p).parent)), natural_key(Path(p).name)))
+    assert resets == []
+    m.add_paths([str(tmp_path / "cam_2.jpg")])  # repetida: no se duplica
+    assert len(m.entries) == 8
+
+
+def test_list_remove_ranges_without_reset(tmp_path):
+    m, resets = _model()
+    m.add_paths([str(tmp_path / f"f{i:03d}.jpg") for i in range(50)], manual=False)
+    ids = {e.id for e in m.entries[5:15]} | {e.id for e in m.entries[30:31]} | {m.entries[49].id}
+    keep = [e.path for e in m.entries if e.id not in ids]
+    removed = []
+    m.rowsRemoved.connect(lambda _p, a, b: removed.append((a, b)))
+    assert m.remove_ids(ids) == 12
+    assert [e.path for e in m.entries] == keep and resets == []
+    assert removed == [(49, 49), (30, 30), (5, 14)]  # de abajo arriba, por tramos
+    assert all(m.by_id(i) is None for i in ids)
+    assert [m.row_of(e.id) for e in m.entries] == list(range(len(m.entries)))
+
+
+def test_list_manual_then_natural_resorts(tmp_path):
+    m, _ = _model()
+    m.add_paths([str(tmp_path / n) for n in ("c.jpg", "a.jpg", "b.jpg")], manual=True)
+    assert [e.name for e in m.entries] == ["c.jpg", "a.jpg", "b.jpg"]
+    m.add_paths([str(tmp_path / "aa.jpg")], manual=False)
+    assert [e.name for e in m.entries] == ["a.jpg", "aa.jpg", "b.jpg", "c.jpg"]
+
+
+def test_list_scan_in_short_turns_and_stale_batches_dropped(tmp_path):
+    import time
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication
+    from visorpericial.library.panel import FilesPanel
+    from visorpericial.services.scheduler import Scheduler
+    app = QApplication.instance() or QApplication([])
+    a, b = tmp_path / "a", tmp_path / "b"
+    for d, n in ((a, 1200), (b, 3)):
+        d.mkdir()
+        src = d / "_s.jpg"
+        Image.new("RGB", (8, 8)).save(src)
+        for i in range(n):
+            os.link(src, d / f"x_{i:05d}.jpg")
+        src.unlink()
+    p = FilesPanel(Scheduler(), QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    resets = []
+    p.model.modelReset.connect(lambda: resets.append(1))
+    turns = []
+    real = p.model.add_paths
+
+    def timed(*args, **kw):
+        t = time.perf_counter()
+        r = real(*args, **kw)
+        turns.append(time.perf_counter() - t)
+        return r
+    p.model.add_paths = timed
+    p.start_scan(str(a), False, replace=True)
+    t0 = time.perf_counter()
+    while (p._scans or p.batches_pending()) and time.perf_counter() - t0 < 30:
+        app.processEvents()
+    assert p.model.rowCount() == 1200 and len(resets) == 1  # solo el «vaciar» del principio
+    assert max(turns) < 0.25  # cada turno es un lote pequeño (límite holgado: máquinas lentas)
+    # cambiar de carpeta a mitad: nunca reaparecen filas de la anterior
+    p.start_scan(str(a), False, replace=True)
+    app.processEvents()
+    p.start_scan(str(b), False, replace=True)
+    t0 = time.perf_counter()
+    while (p._scans or p.batches_pending()) and time.perf_counter() - t0 < 30:
+        app.processEvents()
+    for _ in range(20):
+        app.processEvents()
+    assert sorted(e.name for e in p.model.entries) == ["x_00000.jpg", "x_00001.jpg", "x_00002.jpg"]
