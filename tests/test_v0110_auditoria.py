@@ -80,3 +80,280 @@ def test_a01_verifier_is_independent_of_the_painter(editor, monkeypatch):  # noq
     with pytest.raises(RuntimeError, match="comprobación"):
         ed._export_job(o, out)()
     assert not out.exists()
+
+
+# ---------------------------------------------------------------- ventana principal (fixture compartida)
+@pytest.fixture()
+def win(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    try:
+        from visorpericial.mainwindow import MainWindow
+    except Exception as e:  # pragma: no cover - sin libmpv
+        pytest.skip(str(e))
+    w = MainWindow()
+    w.resize(1280, 720)
+    w.show()
+    app.processEvents()
+    yield w, app, tmp_path
+    w.close()
+    app.processEvents()
+
+
+def _pump(app, n=30):
+    import time
+    for _ in range(n):
+        app.processEvents()
+        time.sleep(0.005)
+
+
+def _photo(tmp, name="foto.png", size=(320, 240), color=(30, 120, 90)):
+    p = tmp / name
+    Image.new("RGB", size, color).save(p)
+    return p
+
+
+class _FakeEditor:
+    def __init__(self, sel, changes=False):
+        self.sel, self._changes = sel, changes
+        self.raised = self.closed = False
+
+    def raise_(self):
+        self.raised = True
+
+    def activateWindow(self):
+        pass
+
+    def has_changes(self):
+        return self._changes
+
+    def close(self):
+        self.closed = True
+
+
+# A02 · P1: el editor del caso A no se reactiva desde el caso B
+def test_a02_editor_of_other_case_is_not_reused(win):
+    from visorpericial.services.capture import Selection
+    w, app, tmp = win
+    p = _photo(tmp)
+    w.open_file(str(p))
+    _pump(app)
+    sel = Selection("photo", str(p), w.state.file_sig, None, str(w.case.root))
+    fake = _FakeEditor(sel)
+    w.marks_editor = fake
+    assert w._release_marks_editor() is False and fake.raised  # mismo caso y archivo: se trae al frente
+    other = tmp / "casoB"
+    other.mkdir()
+    w._set_case(str(other))
+    fake2 = _FakeEditor(sel)
+    w.marks_editor = fake2
+    assert w._release_marks_editor() is True  # otro caso: no se reutiliza
+    assert fake2.closed and not fake2.raised
+
+
+def test_a02_editor_of_changed_file_is_not_reused(win):
+    from visorpericial.services.capture import Selection
+    w, app, tmp = win
+    p = _photo(tmp)
+    w.open_file(str(p))
+    _pump(app)
+    sel = Selection("photo", str(p), "otra-version", None, str(w.case.root))
+    fake = _FakeEditor(sel)
+    w.marks_editor = fake
+    assert w._release_marks_editor() is True and fake.closed
+
+
+# A03 · P1: una copia limpia con banda de datos no puede decir «imagen con marcas»
+@pytest.mark.parametrize("content,marks,expect", [
+    ("limpia", True, "copia derivada sin marcas"),
+    ("todo", False, "copia derivada sin marcas"),
+    ("todo", True, "imagen con marcas"),
+])
+def test_a03_stamp_title_follows_effective_content(editor, monkeypatch, content, marks, expect):  # noqa: F811
+    from visorpericial import operations as ops
+    from visorpericial.annotations.model import Mark
+    from visorpericial.dialogs.annotate_dialog import ExportDialog
+    ed, app, tmp, host = editor
+    ed.stamp_rows = lambda o: [("Archivo", "foto.png"), ("Contenido", "imagen con marcas (derivada)")]
+    ed.doc.marks = [Mark("arrow", [[.1, .1], [.4, .4]])] if marks else []
+    seen = []
+    real = ops.stamp_image
+
+    def spy(src, dst, rows, pos, title, *a, **k):
+        seen.append((rows, title))
+        return real(src, dst, rows, pos, title, *a, **k)
+    monkeypatch.setattr(ops, "stamp_image", spy)
+    o = dict(ExportDialog(ed).options(), content=content, protected=False, stamp=True, area="completa")
+    ed._export_job(o, tmp / "sellada.png")()
+    rows, title = seen[-1]
+    assert title == "Visor Pericial · " + expect
+    contenido = dict(rows)["Contenido"]
+    assert ("con marcas" in contenido) == (expect == "imagen con marcas")
+
+
+# A04 · P1: el servicio de manifiestos no puede sustituir un original protegido, ni llamado directamente
+def test_a04_manifest_refuses_protected_original(tmp_path):
+    from visorpericial.custody import CaseFolder
+    from visorpericial.services import guard, manifest
+    case = CaseFolder(tmp_path / "caso")
+    orig = _photo(tmp_path, "original.png")
+    before = orig.read_bytes()
+    guard.register(str(orig))
+    try:
+        with pytest.raises(guard.ProtectedDestination):
+            manifest.build(case, orig)
+        link = tmp_path / "enlace.json"
+        link.symlink_to(orig)
+        with pytest.raises(guard.ProtectedDestination):
+            manifest.build(case, link)
+    finally:
+        guard._extra.discard(str(orig))
+    assert orig.read_bytes() == before
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_a04_manifest_rechecks_before_publishing(tmp_path, monkeypatch):
+    """El destino pasa a estar protegido mientras se prepara: no se publica y no queda temporal."""
+    from visorpericial.custody import CaseFolder
+    from visorpericial.services import guard, manifest
+    case = CaseFolder(tmp_path / "caso")
+    out = tmp_path / "manifiesto.json"
+    out.write_text("previo")
+    real_entries = case.entries
+
+    def entries():
+        guard.register(str(out))  # aparece como original durante la preparación
+        return real_entries()
+    monkeypatch.setattr(case, "entries", entries)
+    try:
+        with pytest.raises(guard.ProtectedDestination):
+            manifest.build(case, out)
+    finally:
+        guard._extra.discard(str(out))
+    assert out.read_text() == "previo"
+    assert not list(tmp_path.glob(".manifiesto.json.*"))
+
+
+# A05 · P1: cancelar una hoja de varias páginas no deja páginas publicadas sin asiento
+@pytest.mark.parametrize("fmt", ["PNG", "PDF"])
+def test_a05_cancelled_sheet_publishes_nothing(tmp_path, fmt):
+    from visorpericial.services import contact_sheet as CS
+    src = _photo(tmp_path, "m.png", (90, 60))
+    out_dir = tmp_path / "salida"
+    out_dir.mkdir()
+    samples = [CS.Sample(str(src), None, f"m{i}") for i in range(600)]
+    calls = {"n": 0}
+
+    def cancelled():
+        calls["n"] += 1
+        return calls["n"] > 350
+    with pytest.raises(RuntimeError, match="cancelada"):
+        CS.build(samples, out_dir / ("hoja." + fmt.lower()), cols=3, fmt=fmt, thumb_w=90, cancelled=cancelled)
+    assert list(out_dir.iterdir()) == []  # ni páginas sueltas ni temporales
+
+
+def test_a05_cancel_after_last_page_publishes_nothing(tmp_path):
+    """La cancelación se comprueba también justo antes de publicar."""
+    from visorpericial.services import contact_sheet as CS
+    src = _photo(tmp_path, "m.png", (90, 60))
+    out_dir = tmp_path / "salida"
+    out_dir.mkdir()
+    samples = [CS.Sample(str(src), None, f"m{i}") for i in range(600)]
+    calls = {"n": 0}
+
+    def cancelled():
+        calls["n"] += 1
+        return calls["n"] > 600  # todas las miniaturas ya hechas
+    with pytest.raises(RuntimeError, match="cancelada"):
+        CS.build(samples, out_dir / "hoja.png", cols=3, fmt="PNG", thumb_w=90, cancelled=cancelled)
+    assert list(out_dir.iterdir()) == []
+
+
+def test_a05_interrupted_publish_restores_previous_file(tmp_path, monkeypatch):
+    """Interrupción entre apartar el archivo anterior y poner el nuevo (simulada): al abrir el caso,
+    el anterior vuelve a su nombre; si el nuevo sí llegó, la copia anterior no se borra."""
+    import os as _os
+    from visorpericial.services import export_bundle as EB
+    out = tmp_path / "derivado.png"
+    Image.new("RGB", (10, 10), (1, 2, 3)).save(out)
+    before = out.read_bytes()
+    real = _os.replace
+    calls = {"n": 0}
+
+    def crash(a, b):
+        calls["n"] += 1
+        real(a, b)
+        if calls["n"] == 1:  # tras apartar el anterior: «se va la luz»
+            raise KeyboardInterrupt
+    monkeypatch.setattr(EB.os, "replace", crash)
+    monkeypatch.setattr(EB.Path, "unlink", lambda self, missing_ok=False: None)  # el proceso muere: nada limpia
+    with pytest.raises(KeyboardInterrupt):
+        EB.publish(Image.new("RGB", (10, 10), (9, 9, 9)), out)
+    monkeypatch.undo()
+    # el «except» intentó restaurar; para simular la muerte del proceso se vuelve a apartar a mano
+    if out.exists():
+        real(out, out.with_name(EB.BACKUP_PREFIX + "x__" + out.name))
+    assert not out.exists()
+    assert EB.recover(tmp_path) == [str(out)]
+    assert out.read_bytes() == before
+    # destino presente + copia anterior: no se toca nada
+    bk = out.with_name(EB.BACKUP_PREFIX + "y__" + out.name)
+    bk.write_bytes(b"anterior")
+    assert EB.recover(tmp_path) == []
+    assert bk.exists() and out.read_bytes() == before
+
+
+# A06 · P1: las fuentes de una hoja hecha con la lista llevan la huella de la versión leída
+def _sheet_from_list(w, app, tmp, monkeypatch, paths, mutate=None):
+    from visorpericial.dialogs import f5_dialogs as F5
+    w.files.add_paths([str(p) for p in paths], manual=True)
+    t0 = __import__("time").time()
+    while len(w.files.visible()) < len(paths) and __import__("time").time() - t0 < 10:
+        _pump(app, 5)
+    got = {}
+    monkeypatch.setattr(F5, "ask_file", lambda *a, **k: tmp / "hoja.png")
+    if mutate:
+        real_build = F5.CS.build
+
+        def build(*a, **k):
+            r = real_build(*a, **k)
+            mutate()
+            return r
+        monkeypatch.setattr(F5.CS, "build", build)
+    monkeypatch.setattr(F5, "run_with_progress", lambda win, title, job, on_done=None, **k: on_done(job()))
+    monkeypatch.setattr(F5, "finish", lambda win, case, ref, action, res, det: got.update(det=det, res=res))
+    d = F5.ContactSheetDialog(w)
+    d.src.setCurrentIndex(d.src.findData("lista"))
+    d.go()
+    return got
+
+
+def test_a06_list_sheet_sources_have_sha(win, monkeypatch):
+    import hashlib
+    w, app, tmp = win
+    folder = tmp / "nueva"
+    folder.mkdir()
+    a, b = _photo(folder, "a.png"), _photo(folder, "b.png", color=(200, 10, 10))
+    got = _sheet_from_list(w, app, tmp, monkeypatch, [a, b])
+    ents = {e["archivo"]: e for e in got["det"]["entradas"]}
+    for p in (a, b):
+        assert ents[str(p)]["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest()
+        assert ents[str(p)]["identidad_verificada"] is True
+
+
+def test_a06_source_changed_during_sheet_is_marked_unverified(win, monkeypatch):
+    import os
+    w, app, tmp = win
+    folder = tmp / "nueva"
+    folder.mkdir()
+    a = _photo(folder, "a.png")
+
+    def mutate():
+        Image.new("RGB", (50, 50), (0, 0, 0)).save(a)
+        os.utime(a, ns=(1, 1))
+    got = _sheet_from_list(w, app, tmp, monkeypatch, [a], mutate)
+    e = got["det"]["entradas"][0]
+    assert e["sha256"] is None and e["identidad_verificada"] is False
+    assert "SIN VERIFICAR" in got["res"].notes

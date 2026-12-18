@@ -1113,7 +1113,7 @@ class MarksEditor(QDialog):
         self.host, self.sel, self.cap, self.work = host, sel, cap, Path(work_dir)
         self.stamp_rows = stamp_rows
         self.case = host.case  # el registro va siempre al caso en que se empezó
-        self.setWindowTitle(f"Añadir marcas — {sel.label()}")
+        self.setWindowTitle(f"Añadir marcas — {sel.label()} · caso «{Path(sel.case_root).name}»")
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         self.settings = host.settings
@@ -1727,19 +1727,19 @@ class MarksEditor(QDialog):
         """Vista previa con los datos impresos de verdad (mismas filas) y tamaño final real (se calcula
         sellando una imagen vacía del tamaño de salida)."""
         from .. import operations as ops
-        rows = self.stamp_rows(o)
-        key = (size, o["stamp_pos"], tuple(rows))
+        rows, title = self.stamp_data(o)
+        key = (size, o["stamp_pos"], tuple(rows), title)
         cache = getattr(self, "_stamp_size_cache", {})
         tmp_in = self.work / f"{self.sel.session}_prev_in.png"
         tmp_out = self.work / f"{self.sel.session}_prev_out.png"
         try:
             if key not in cache:
                 QImage(size[0], size[1], QImage.Format_RGB32).save(str(tmp_in), "PNG")
-                ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], "Visor Pericial · imagen con marcas")
+                ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], title)
                 cache[key] = QImage(str(tmp_out)).size().toTuple()
                 self._stamp_size_cache = cache
             q.save(str(tmp_in), "PNG")
-            ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], "Visor Pericial · imagen con marcas")
+            ops.stamp_image(str(tmp_in), tmp_out, rows, o["stamp_pos"], title)
             out = QImage(str(tmp_out))
             return (out if not out.isNull() else q), cache[key]
         except Exception:
@@ -1816,6 +1816,25 @@ class MarksEditor(QDialog):
                 "ajustes_editor": (dict(image) or "ninguno") if edit else "no aplicados",
                 "descripcion": kind}
 
+    def stamp_data(self, o: dict, eff: dict | None = None) -> tuple[list, str]:
+        """Filas y título de los datos impresos DERIVADOS de lo que lleva de verdad la salida (`effective`), para
+        que la banda nunca diga «con marcas» en una copia limpia (auditoría 0.10.1, A03). Lo usan la vista
+        previa y la exportación."""
+        eff = eff or self.effective(o)
+        desc = eff["descripcion"]
+        n_marks = sum(v for k, v in eff["marcas"].items() if k not in PRIVACY)
+        if n_marks and eff["ocultaciones"]:
+            title = "imagen con marcas y ocultaciones"
+        elif n_marks:
+            title = "imagen con marcas"
+        elif eff["ocultaciones"]:
+            title = "imagen con ocultaciones"
+        else:
+            title = "copia derivada sin marcas"
+        rows = [r for r in (self.stamp_rows(o) if self.stamp_rows else []) if r[0] != "Contenido"]
+        rows.append(("Contenido", desc[0].lower() + desc[1:] if desc.startswith("COPIA") else desc))
+        return rows, "Visor Pericial · " + title
+
     def suggested_name(self, o: dict) -> str:
         stem = Path(self.sel.src).stem
         tag = {"todo": "_ajustada_marcas" if (self.sel.filters or R.has_adjust(self.doc.image)) else "_marcas",
@@ -1872,10 +1891,10 @@ class MarksEditor(QDialog):
         image = dict(self.doc.image)
         corr, edit, with_marks, priv = self._render_opts(o)
         mp = self.export_map(o["area"])
-        stamp_rows = self.stamp_rows(o) if (o["stamp"] and self.stamp_rows) else None
         work = self.work
         doc_snapshot = self.doc.to_dict()
         eff = self.effective(o, marks, image)
+        stamp_rows, stamp_title = self.stamp_data(o, eff) if (o["stamp"] and self.stamp_rows) else (None, "")
         regions = self.protected_regions(o, marks, mp) if o["protected"] else []
         if o["protected"]:
             why = self.protected_problem(o)
@@ -1913,7 +1932,7 @@ class MarksEditor(QDialog):
                 tmp = work / f"{sel.session}_sello_in.png"
                 tmp2 = work / f"{sel.session}_sello_out.png"
                 img.save(tmp, "PNG")
-                ops.stamp_image(str(tmp), tmp2, stamp_rows, o["stamp_pos"], "Visor Pericial · imagen con marcas")
+                ops.stamp_image(str(tmp), tmp2, stamp_rows, o["stamp_pos"], stamp_title)
                 img = Image.open(tmp2).convert("RGB")
                 tmp.unlink(missing_ok=True)
                 tmp2.unlink(missing_ok=True)

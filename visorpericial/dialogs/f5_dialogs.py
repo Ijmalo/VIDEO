@@ -163,6 +163,33 @@ class ContactSheetDialog(QDialog):
         else:
             src_ref, fixed, entries = win.state.source(), self.samples(), None
         info = {}
+        # huellas ya conocidas (y la versión del archivo a la que corresponden), leídas aquí, en la interfaz
+        from ..hashing import file_sig, sha256_stable
+        paths = [e[0] for e in entries] if entries is not None else [win.state.path]
+        known = {p: (win.sha_of(p), file_sig(p)) for p in paths if p}
+
+        def identify(srcs, sig0, cancelled):
+            """Identidad de cada fuente LEÍDA para la hoja (A06): la versión no cambió durante el muestreo y su
+            SHA-256 se toma de lo ya calculado para esa misma versión o se calcula aquí, en segundo plano."""
+            ident = {}
+            for p in srcs:
+                if file_sig(p) != sig0.get(p):
+                    ident[p] = {"sha256": None, "verificada": False,
+                                "motivo": "el archivo cambió mientras se hacía la hoja"}
+                    continue
+                sha, ksig = known.get(p, (None, None))
+                if not sha or ksig != sig0.get(p):
+                    try:
+                        sha = sha256_stable(p, cancelled=cancelled)
+                    except RuntimeError as e:
+                        if "cancelada" in str(e):
+                            raise
+                        ident[p] = {"sha256": None, "verificada": False, "motivo": str(e)}
+                        continue
+                ident[p] = {"sha256": sha, "verificada": file_sig(p) == sig0.get(p)}
+                if not ident[p]["verificada"]:
+                    ident[p].update(sha256=None, motivo="el archivo cambió mientras se calculaba su huella")
+            return ident
 
         def job(progress=None, cancelled=None):
             omitted = []
@@ -170,13 +197,26 @@ class ContactSheetDialog(QDialog):
             if not smp:
                 raise RuntimeError("No hay muestras para la hoja de contactos.")
             info["n"], info["omitidos"] = len(smp), omitted
+            srcs = sorted({x.src for x in smp})
+            sig0 = {p: file_sig(p) for p in srcs}  # versión de cada fuente ANTES de leerla
             title = f"Hoja de contactos · {stem} · muestras cada {step:g} s · {len(smp)} muestras"
-            return CS.build(smp, out, cols, fmt, title=title, note=note, progress=progress, cancelled=cancelled)
+            res = CS.build(smp, out, cols, fmt, title=title, note=note, progress=progress, cancelled=cancelled)
+            info["ident"] = identify(srcs, sig0, cancelled)
+            return res
 
         def done(res):
             det = {"muestras": info.get("n"), "intervalo_s": step, "columnas": cols, "formato": fmt,
                    "origen": origin}
-            ents = [dict(x, sha256=win.sha_of(x["archivo"])) for x in getattr(res, "sources", [])]
+            ident = info.get("ident") or {}
+            ents = []
+            for x in getattr(res, "sources", []):
+                i = ident.get(x["archivo"]) or {"sha256": None, "verificada": False, "motivo": "sin identificar"}
+                ents.append(dict(x, sha256=i["sha256"], identidad_verificada=i["verificada"],
+                                 **({"motivo": i["motivo"]} if i.get("motivo") else {})))
+            bad = [e for e in ents if not e["identidad_verificada"]]
+            if bad:
+                res.notes = ((res.notes + " ") if res.notes else "") + \
+                    f"{len(bad)} fuente(s) SIN VERIFICAR (sin huella de la versión leída); ver el registro."
             if kind == "lista":
                 # las fuentes reales de la hoja (no el documento activo) y las que se omitieron
                 det["entradas"] = ents
@@ -187,6 +227,7 @@ class ContactSheetDialog(QDialog):
                 ref = _ListSource()
             else:
                 det["pista"] = (ents[0] if ents else {}).get("pista")
+                det["identidad_verificada"] = bool(ents) and not bad
                 ref = src_ref
             finish(win, case, ref, "Hoja de contactos", res, det)
         self.accept()

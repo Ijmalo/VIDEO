@@ -1964,6 +1964,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         pending = list(old.pending) if old is not None else []
         self.case = CaseFolder(d)
         self.case.on_error = self._case_error
+        try:  # publicaciones interrumpidas en una sesión anterior: el archivo previo vuelve a su sitio (A05)
+            from .services.export_bundle import recover
+            back = recover(self.case.root)
+            if back:
+                QTimer.singleShot(0, lambda n=len(back): toast(
+                    self, "Caso", f"Se han restaurado {n} archivo(s) que una exportación interrumpida dejó "
+                                  "apartados.", level="warn"))
+        except Exception:
+            pass
         self._reload_markers()
         if pending:
             # Solo con permiso: anotaciones de OTRO caso no deben mezclarse sin que el perito lo decida.
@@ -3749,7 +3758,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         except RuntimeError:
             self.marks_editor = None
             return True
-        same = sel.src == self.state.path
+        same_case = str(sel.case_root) == str(self.case.root)
+        # misma imagen = mismo caso, mismo archivo Y la misma versión del archivo (firma), y en vídeo la
+        # misma pista y fotograma (auditoría 0.10.1, A02: el editor del caso A se reactivaba desde el caso B)
+        same = same_case and sel.src == self.state.path and (
+            not sel.sig or not self.state.file_sig or sel.sig == self.state.file_sig)
         if same and sel.kind == "video":
             vs = (media.main_video_stream(self.state.info or {}) or {}).get("index")
             same = sel.ordinal == self.current_frame() and sel.stream_index == vs
@@ -3758,11 +3771,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             ed.activateWindow()
             return False
         if ed.has_changes():
+            where = (f"{Path(sel.src).name}" + (f", fotograma {sel.ordinal}" if sel.kind == "video" else ""))
+            if not same_case:
+                where += f", del caso «{Path(sel.case_root).name}»"
             box = QMessageBox(QMessageBox.Question, "Añadir marcas",
-                              "El editor de marcas abierto tiene cambios en otra imagen "
-                              f"({Path(sel.src).name}" + (f", fotograma {sel.ordinal}" if sel.kind == "video" else "")
-                              + "). ¿Qué desea hacer?", parent=self)
-            b_save = box.addButton("Guardar borrador y marcar esta", QMessageBox.AcceptRole)
+                              f"El editor de marcas abierto tiene cambios en otra imagen ({where}). "
+                              + ("Esos cambios pertenecen a OTRO caso y no se pasarán a este. " if not same_case
+                                 else "") + "¿Qué desea hacer?", parent=self)
+            b_save = box.addButton("Guardar borrador y marcar esta" if same_case
+                                   else "Guardar borrador en su caso y marcar esta", QMessageBox.AcceptRole)
             b_back = box.addButton("Volver al editor", QMessageBox.RejectRole)
             box.addButton(QMessageBox.Cancel)
             box.exec()
@@ -3862,10 +3879,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             if sel.kind == "video":
                 ctx = dict(st_ctx, sha=self._marks_sha.get(sel.session) or sel.sha)
                 keys = ["fotograma", "tiempo", "pts", "archivo", "sha", "resolucion", "exportado", "caso"]
-                return self._stamp_rows(ctx, keys, sel.ordinal) + [("Contenido", "imagen con marcas (derivada)")]
+                return self._stamp_rows(ctx, keys, sel.ordinal)  # «Contenido» lo pone el editor según la salida
             return [("Archivo", Path(sel.src).name), ("SHA-256", self._marks_sha.get(sel.session) or sel.sha or "—"),
                     ("Exportado", datetime.now().astimezone().strftime("%d/%m/%Y %H:%M:%S %z")),
-                    ("Caso", Path(sel.case_root).name), ("Contenido", "imagen con marcas (derivada)")]
+                    ("Caso", Path(sel.case_root).name)]  # «Contenido» lo pone el editor según la salida
 
         req = self._annot_token()
         self._annot_req = req

@@ -9,6 +9,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 FORMATS = {"PNG": ".png", "TIFF": ".tiff", "JPG": ".jpg"}
+BACKUP_PREFIX = ".vp_anterior_"
+
+
+def recover(folder, recursive: bool = True) -> list[str]:
+    """Recupera lo que dejó una publicación interrumpida (cierre forzado, corte de luz) entre apartar el archivo
+    anterior y poner el nuevo en su sitio: si el destino falta, el anterior vuelve a su nombre. Si el destino
+    existe, la copia anterior se deja como está (nunca se borra nada). Se llama al abrir un caso, cuando no
+    hay trabajos en marcha. Devuelve los archivos restaurados."""
+    restored = []
+    folder = Path(folder)
+    if not folder.is_dir():
+        return restored
+    it = folder.rglob(BACKUP_PREFIX + "*") if recursive else folder.glob(BACKUP_PREFIX + "*")
+    for b in it:
+        name = b.name[len(BACKUP_PREFIX):]
+        if "__" not in name:
+            continue
+        target = b.with_name(name.split("__", 1)[1])
+        if not target.exists():
+            try:
+                os.replace(b, target)
+                restored.append(str(target))
+            except OSError:
+                pass
+    return restored
 
 
 @dataclass
@@ -80,7 +105,9 @@ def publish(img, out: Path, fmt: str = "PNG", quality: int = 95, protect: list[s
             before_commit()
         guard.check_dest(out, protect or [])
         if out.exists():
-            backup = out.with_name(f".vp_anterior_{tok}{out.suffix}")
+            # el nombre de la copia lleva el destino: si el programa se interrumpe entre los dos cambios de nombre,
+            # `recover` sabe a qué archivo devolverla (A05)
+            backup = out.with_name(f"{BACKUP_PREFIX}{tok}__{out.name}")
             os.replace(out, backup)
         os.replace(tmp, out)
         committed = True

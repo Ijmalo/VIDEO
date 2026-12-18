@@ -26,8 +26,11 @@ def _rel(p: Path, root: Path) -> str | None:
 
 
 def build(case, out: Path) -> dict:
+    from . import guard
     root = Path(case.root).resolve()
     out = Path(out)
+    # la misma barrera que el resto de salidas, también si se llama sin pasar por el diálogo (A04)
+    guard.check_dest(out)
     try:
         out_res = out.resolve()
     except OSError:
@@ -69,9 +72,19 @@ def build(case, out: Path) -> dict:
             "sin_huella": no_hash, "registro_danado": damaged,
             "nota": "Huellas tomadas del registro de custodia (última versión registrada de cada archivo). Rutas "
                     "relativas a la carpeta del caso. Verificar con «Caso ▸ Verificar manifiesto…»."}
-    tmp = out.with_name(f".{out.name}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    os.replace(tmp, out)
+    # temporal exclusivo (no pisa otro temporal ni sigue enlaces) y destino comprobado de nuevo justo antes
+    # de publicar: pudo pasar a estar protegido mientras se preparaba
+    import tempfile
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{out.name}.", suffix=".tmp", dir=str(out.parent))
+    tmp = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(data, ensure_ascii=False, indent=1))
+        guard.check_dest(out)
+        os.replace(tmp, out)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return data
 
 

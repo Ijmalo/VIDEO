@@ -92,6 +92,7 @@ def build(samples: list[Sample], out: Path, cols: int = 4, fmt: str = "PNG", thu
     out = Path(out)
     tmp = out.with_name(f".vp_{uuid.uuid4().hex[:8]}{out.suffix}")
     outs, temps, missing, per_src = [], [], 0, {}
+    ready: list[tuple[Path, Path]] = []
     npages = math.ceil(len(samples) / per_page)
     try:
         for pn, p0 in enumerate(range(0, len(samples), per_page), 1):
@@ -143,14 +144,22 @@ def build(samples: list[Sample], out: Path, cols: int = 4, fmt: str = "PNG", thu
                     page.save(t2, "JPEG", quality=90)
                 else:
                     page.save(t2, "PNG")
-                guard.check_dest(dest, sources)
-                os.replace(t2, dest)
-                outs.append(str(dest))
+                ready.append((t2, dest))  # se publica al final, todas juntas (A05)
             page.close()
+        # Nada se publica hasta tener TODAS las páginas: si se cancela antes, no queda ninguna página suelta
+        # sin su asiento en el registro (auditoría 0.10.1, A05).
+        if cancelled and cancelled():
+            raise RuntimeError("Operación cancelada")
         if fmt == "PDF":
             guard.check_dest(out, sources)
             os.replace(tmp, out)
             outs = [str(out)]
+        else:
+            for t2, dest in ready:
+                guard.check_dest(dest, sources)
+            for t2, dest in ready:
+                os.replace(t2, dest)
+                outs.append(str(dest))
     finally:
         tmp.unlink(missing_ok=True)
         for t2 in temps:
