@@ -170,7 +170,15 @@ def verify_cover(img_path: str, boxes: list[tuple[int, int, int, int]], colors: 
                 r, g, b = ImageChops.difference(im, ref).split()
                 d = ImageChops.lighter(ImageChops.lighter(r, g), b)
                 out = Image.new("L", im.size, 255)
-                out.paste(d.crop(boxes[j]), boxes[j][:2])
+                if shapes[j] is None:
+                    out.paste(d.crop(boxes[j]), boxes[j][:2])
+                else:
+                    # la cubierta j solo explica los píxeles de SU forma (revisión 0.11.0, R06: el color de una
+                    # elipse se aceptaba en las esquinas de su caja, fuera de la elipse). Se admite 1 px de borde
+                    # para el suavizado del trazo; fuera de eso, 255
+                    from PIL import ImageFilter
+                    m = shapes[j].convert("L").point(lambda v: 255 if v > 127 else 0).filter(ImageFilter.MaxFilter(3))
+                    out.paste(d.crop(boxes[j]), boxes[j][:2], m)
                 refs[j] = out
             return refs[j]
 

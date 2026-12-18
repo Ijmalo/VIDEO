@@ -269,3 +269,25 @@ def test_r05_cancel_during_identification_logs_unverified(win, monkeypatch):
     got = _sheet_from_list(w, app, tmp, monkeypatch, [p])
     e = got["det"]["entradas"][0]
     assert e["identidad_verificada"] is False and "cancelada" in e["motivo"]
+
+
+# R06 · P1: el verificador no acepta el color de una elipse posterior fuera de su forma
+def test_r06_overlap_must_respect_ellipse(tmp_path):
+    from PIL import ImageDraw
+    from visorpericial.services.export_bundle import verify_cover
+    p = tmp_path / "test.png"
+    im = Image.new("RGB", (100, 100), "black")
+    ImageDraw.Draw(im).ellipse((20, 20, 79, 79), fill="white")
+    m = Image.new("L", (60, 60), 0)
+    ImageDraw.Draw(m).ellipse((0, 0, 59, 59), fill=255)
+    assert m.getpixel((1, 1)) == 0
+    im.putpixel((21, 21), (255, 255, 255))
+    im.save(p)
+    bad = verify_cover(str(p), [(0, 0, 100, 100), (20, 20, 80, 80)],
+                       [(0, 0, 0), (255, 255, 255)], shapes=[None, m])
+    assert 0 in bad
+    # control: sin la alteración, la misma composición pasa
+    im.putpixel((21, 21), (0, 0, 0))
+    im.save(p)
+    assert verify_cover(str(p), [(0, 0, 100, 100), (20, 20, 80, 80)],
+                        [(0, 0, 0), (255, 255, 255)], shapes=[None, m]) == []
