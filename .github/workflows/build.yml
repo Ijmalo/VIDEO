@@ -65,12 +65,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # Solo Apple Silicon: la versión para Mac Intel se descartó (decisión de Lucas, 0.11.0)
           - runner: macos-15
             arch: AppleSilicon
-          - runner: macos-15-intel
-            arch: Intel
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.arch == 'Intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
