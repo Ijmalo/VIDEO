@@ -86,7 +86,8 @@ def test_palette_and_window(app, tmp_path, monkeypatch):
         assert w.label_accessibility() >= 0
         names = [b.accessibleName() for b in w.findChildren(type(w.play_btn)) if b.icon() and not b.text()]
         assert names and all(names)
-        w.apply_workspace("reproduccion")
-        assert not w.dock.isVisible() and not w.files_dock.isVisible()
+        # 0.11: los espacios de trabajo se sustituyen por el modo Ver | Pericial
+        w.set_ui_mode("ver")
+        assert not w.dock.isVisible() and not w.case_btn.isVisibleTo(w)
     finally:
         w.close()

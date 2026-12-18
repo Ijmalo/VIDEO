@@ -10,7 +10,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QKeySequence
-from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
+from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
                                QDoubleSpinBox,
                                QFileDialog, QFrame, QListWidget,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QCombo
 from . import APP_NAME, APP_VERSION, geo, jobs, media, operations as ops, tools
 from .custody import CaseFolder
 from .f6_mixin import F6Mixin
-from .f7_mixin import DENSITIES, WORKSPACES, F7Mixin
+from .f7_mixin import DENSITIES, F7Mixin
 from .dialogs.save import ask_dir, ask_file
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
@@ -168,6 +168,89 @@ class _Transport(QWidget):
         super().resizeEvent(e)
 
 
+class WrapLabel(QLabel):
+    """Etiqueta para textos sin espacios (nombres de archivo, rutas, huellas): se parten en varias líneas en
+    lugar de salirse del panel y quedar cortados. QLabel solo parte por los espacios, así que se intercalan
+    puntos de corte invisibles para mostrarlo; `raw()` devuelve siempre el texto original, que es lo que se
+    copia con el botón «Copiar» (al seleccionar a mano se copiarían también los puntos de corte)."""
+    ZWSP = "\u200b"
+
+    def __init__(self, text: str = "", group: int = 0, parent=None):
+        super().__init__(parent)
+        self._group = group  # >0: huella en bloques de `group` caracteres separados por espacios
+        self._raw = ""
+        self.setWordWrap(True)
+        self.setTextFormat(Qt.PlainText)
+        self.setMinimumWidth(1)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.setText(text)
+
+    def setText(self, text: str):  # noqa: N802 (API de Qt)
+        self._raw = text or ""
+        t = self._raw
+        if self._group and t and all(c in "0123456789abcdefABCDEF" for c in t):
+            t = " ".join(t[i:i + self._group] for i in range(0, len(t), self._group))
+        elif t:
+            out, run = [], 0
+            for ch in t:
+                out.append(ch)
+                run = 0 if ch.isspace() else run + 1
+                if ch in "/\\_-.@ ·" or run >= 12:
+                    out.append(self.ZWSP)
+                    run = 0
+            t = "".join(out)
+        super().setText(t)
+
+    def raw(self) -> str:
+        return self._raw
+
+    def text(self) -> str:  # noqa: D401 (como QLabel.text, sin los puntos de corte ni los bloques)
+        return self._raw
+
+
+def _copy_btn(tip: str, getter) -> QToolButton:
+    b = _tb(icon="copy", tip=tip, name="small")
+    b.setIconSize(QSize(14, 14))
+    b.clicked.connect(lambda: (QApplication.clipboard().setText(getter() or ""), toast(
+        b.window(), "Copiado", (getter() or "")[:80])))
+    return b
+
+
+def _section_row(text: str, *widgets) -> QHBoxLayout:
+    row = QHBoxLayout()
+    row.setContentsMargins(0, 0, 0, 0)
+    row.addWidget(_section(text))
+    row.addStretch(1)
+    for w in widgets:
+        row.addWidget(w)
+    return row
+
+
+class _PhotoBar(QWidget):
+    """Barra inferior de las fotos. Las lecturas opcionales (tamaño, posición del puntero) se muestran solo
+    si caben: en una ventana estrecha se ocultan en lugar de obligar a la ventana a ser más ancha."""
+
+    def __init__(self):
+        super().__init__()
+        self.optional: list[tuple[QWidget, object]] = []  # (lectura, función «¿permitida ahora?»)
+
+    def relayout(self):
+        lay = self.layout()
+        if lay is None:
+            return
+        for w, _ok in self.optional:
+            w.setVisible(False)
+        used = lay.minimumSize().width()
+        for w, ok in self.optional:
+            if ok() and used + w.width() + lay.spacing() <= self.width():
+                w.setVisible(True)
+                used += w.width() + lay.spacing()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.relayout()
+
+
 def _section(text: str) -> QLabel:
     lab = QLabel(text)
     lab.setObjectName("section")
@@ -184,13 +267,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"
         ops.SANITIZE = str(self.settings.value("export/sanitize", "false")).lower() in ("true", "1")
-        # Modalidad de trabajo (qué tareas se lanzan al abrir) y perfil de rendimiento (cuántas a la vez).
-        # Son independientes de «Procesamiento» rápido/pericial, que decide la aceleración por hardware.
+        # Modo de la interfaz (0.11): «ver» o «pericial». Decide lo que se ve, lo que se calcula al abrir
+        # (modalidad) y cómo se procesa (ops.MODE). Se empieza en el último usado; la primera vez, en Ver.
+        # (Antes «workspace/last» lo escribían a la vez la modalidad y los espacios de trabajo, y el programa
+        # podía arrancar en un modo que no se había elegido.)
         from .services import cache as idx_cache, perf, scheduler as sched_mod
-        _start = str(self.settings.value("workspace/start", "vista"))
-        if _start == "ultima":
-            _start = str(self.settings.value("workspace/last", "vista"))
-        self.modality = "analisis" if _start == "analisis" else "vista"
+        self.ui_mode = "pericial" if str(self.settings.value("ui/mode", "ver")) == "pericial" else "ver"
+        self.modality = "analisis" if self.ui_mode == "pericial" else "vista"
+        ops.MODE = "pericial" if self.ui_mode == "pericial" else "rapido"
         self.perf_key = str(self.settings.value("perf/profile", "auto") or "auto")
         idx_cache.ENABLED = str(self.settings.value("cache/persist", "true")).lower() not in ("false", "0")
         self.sched = sched_mod.Scheduler(limit=lambda: perf.resolve(self.perf_key).secondary_jobs, parent=self)
@@ -244,7 +328,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.resize(1440, 900)
         st = self.settings.value("windowState")
         if st is not None:
-            self.restoreState(st)
+            # versión 2 = paneles de la 0.11; las distribuciones guardadas por versiones anteriores
+            # (paneles sueltos, apilados o movidos) se descartan
+            self.restoreState(st, self.LAYOUT_VERSION)
         self.ensure_on_screen()
         QTimer.singleShot(0, self.label_accessibility)
         # originales conocidos (pestañas, lista y el visible): ninguna salida puede escribir encima
@@ -260,21 +346,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                     + [e.path for e in w.files.model.entries])
         self._guard_provider = _originals
         guard.add_provider(_originals)
-        # El panel lateral se abre siempre visible a la derecha. (Antes se leía dock.isVisible() con la
-        # ventana aún sin mostrar, que siempre da False: al segundo arranque el panel salía oculto y
-        # quedaba así guardado.)
-        self.dock.show()
-        self.panel_act.setChecked(True)
-        # Panel de archivos: en Visualización se prioriza a la izquierda; en pantallas estrechas no se abren
-        # los dos laterales a la vez salvo que el usuario lo haya elegido.
-        fv = str(self.settings.value("files/visible", "auto"))
-        narrow = (self.screen().availableGeometry().width() if self.screen() else 1600) < 1280
-        show_files = fv == "true" or (fv == "auto" and self.modality == "vista" and not narrow)
-        if show_files and narrow:
-            self.dock.hide()
-            self.panel_act.setChecked(False)
-        self.files_dock.setVisible(show_files)
-        self.files_btn.setChecked(show_files)
+        # Paneles según el modo (ver _apply_ui_mode). En Pericial el panel derecho se abre siempre visible
+        # (0.8.9.1: se leía dock.isVisible() con la ventana sin mostrar y al segundo arranque salía oculto).
+        self.set_ui_mode(self.ui_mode, quiet=True, startup=True)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -429,14 +503,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tr.addSpacing(8)
         self.snap_btn = _tb(icon="camera", tip=f"Exportar el fotograma actual ({MOD}+E)", slot=self.export_frame)
         tr.addWidget(self.snap_btn)
-        self.marks_btn = _tb(icon="pen-line", tip=f"Añadir marcas sobre este fotograma ({MOD}+Mayús+E)",
-                             slot=self.annotate)
-        tr.addWidget(self.marks_btn)
 
         # controles de la derecha
         rt = QHBoxLayout(self.transport.rt_w)
         rt.setContentsMargins(0, 0, 0, 0)
         rt.setSpacing(4)
+        self.video_pix = self._readout("", "Posición del puntero en píxeles del vídeo", "x=00000  y=00000")
+        rt.addWidget(self.video_pix)
         self.speed = QComboBox()
         for s in SPEEDS:
             self.speed.addItem(f"{s:g}×", s)
@@ -469,30 +542,26 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.setCentralWidget(central)
 
     def _build_photo_bar(self) -> QWidget:
-        """Barra inferior en modo foto: navegar por las fotos de la carpeta, zoom y giro."""
-        bar = QWidget()
+        """Barra inferior en modo foto: posición en la lista, tamaño, zoom, giro y lupa. Las lecturas tienen
+        ancho fijo (antes cambiaban de ancho con el zoom y movían todos los botones). Pasar de foto se hace
+        con la barra superior o con ← →; exportar y marcar, también desde la barra superior."""
+        bar = _PhotoBar()
         bar.setObjectName("transport")
         h = QHBoxLayout(bar)
         h.setContentsMargins(12, 8, 12, 8)
         h.setSpacing(8)
-        self.photo_pos = self._chip("—", "Posición de esta foto entre las de su carpeta (← / → para cambiar)")
-        self.photo_size = self._chip("—", "Tamaño de la foto en píxeles y megapíxeles")
-        self.photo_zoom = self._chip("Ajustada", "Escala actual de la vista")
-        for c in (self.photo_pos, self.photo_size, self.photo_zoom):
+        self.photo_pos = self._readout("—", "Posición de esta foto en la lista (← / → para cambiar)", "0000 de 0000")
+        self.photo_size = self._readout("—", "Tamaño de la foto en píxeles y megapíxeles", "00000×00000 · 000.0 MP")
+        for c in (self.photo_pos, self.photo_size):
             h.addWidget(c)
         h.addStretch(1)
         tr = QHBoxLayout()
         tr.setSpacing(4)
-        tr.addWidget(_tb(icon="chevron-first", tip="Primera foto de la carpeta (Inicio)", slot=lambda: self.photo_go(0)))
-        tr.addWidget(_tb(icon="chevron-left", tip="Foto anterior de la carpeta (←)", slot=lambda: self.photo_step(-1)))
-        tr.addWidget(_tb(icon="chevron-right", tip="Foto siguiente de la carpeta (→)", slot=lambda: self.photo_step(1)))
-        tr.addWidget(_tb(icon="chevron-last", tip="Última foto de la carpeta (Fin)", slot=lambda: self.photo_go(-1)))
-        tr.addSpacing(12)
-        tr.addWidget(_tb(icon="zoom-out", tip="Reducir (−)", slot=self.view.zoom_out))
-        tr.addWidget(_tb(icon="expand", tip="Ajustar a la ventana (doble clic)", slot=self.view.reset_view))
+        tr.addWidget(_tb(icon="zoom-out", tip="Reducir (−)", slot=lambda: self.view.zoom_out()))
+        tr.addWidget(_tb(icon="expand", tip="Ajustar a la ventana (doble clic)", slot=lambda: self.view.reset_view()))
         b11 = _tb("1:1", None, "Píxeles reales: un píxel de la foto = un píxel de la pantalla", self.photo_actual_size)
         tr.addWidget(b11)
-        tr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=self.view.zoom_in))
+        tr.addWidget(_tb(icon="zoom-in", tip="Ampliar (+)", slot=lambda: self.view.zoom_in()))
         tr.addSpacing(12)
         tr.addWidget(_tb(icon="rotate-ccw", tip="Girar la vista a la izquierda (no cambia el archivo)",
                          slot=lambda: self.photo_rotate(-90)))
@@ -502,16 +571,35 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                          slot=lambda: self.view.set_magnifier(not self.view.magnifier_on())))
         h.addLayout(tr)
         h.addStretch(1)
-        rt = QHBoxLayout()
-        rt.setSpacing(4)
-        rt.addWidget(_tb("Convertir…", "camera", "Convertir esta foto a JPG, PNG, TIFF, WebP o JPEG XL "
-                                                 "conservando los metadatos", self.photos))
-        rt.addWidget(_tb("Añadir marcas…", "pen-line", f"Flechas, textos, ocultaciones y medidas sobre la foto "
-                                                      f"({MOD}+Mayús+E)", self.annotate))
+        self.photo_zoom = self._readout("—", "Escala actual: píxeles de pantalla por cada 100 píxeles de la foto",
+                                        "Ajustada · 00000 %")
+        self.photo_pix = self._readout("", "Posición del puntero en píxeles de la foto", "x=00000  y=00000")
+        h.addWidget(self.photo_zoom)
+        h.addWidget(self.photo_pix)
+        per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
+        for w in (self.photo_size, self.photo_pix):
+            sp = w.sizePolicy()
+            sp.setRetainSizeWhenHidden(False)
+            w.setSizePolicy(sp)
+            bar.optional.append((w, per))
         self.photo_fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
-        rt.addWidget(self.photo_fs_btn)
-        h.addLayout(rt)
+        h.addWidget(self.photo_fs_btn)
         return bar
+
+    def _readout(self, text: str, tip: str, longest: str) -> QLabel:
+        """Lectura de ancho FIJO (el de su texto más largo posible), alineada a la derecha: al cambiar el
+        valor no se mueve nada de lo que la rodea."""
+        c = QLabel(text)
+        c.setObjectName("readout")
+        c.setFont(theme.mono_font(theme.FONT_S))
+        c.setToolTip(tip)
+        c.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        c.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        c.setFixedWidth(QFontMetrics(c.font()).horizontalAdvance(longest) + 20)
+        sp = c.sizePolicy()
+        sp.setRetainSizeWhenHidden(True)
+        c.setSizePolicy(sp)
+        return c
 
     def _chip(self, text: str, tip: str) -> QLabel:
         c = QLabel(text)
@@ -592,27 +680,68 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.welcome_case.setText(str(self.case.root))
 
     def _build_toolbar(self):
+        """Barra superior en el orden del trabajo, de izquierda a derecha: modo → abrir y moverse entre
+        archivos → examinar → modificar y sacar copias → caso → paneles y atajos. Cada botón aparece una
+        sola vez. En modo Ver solo quedan el modo, Abrir, archivo anterior y siguiente, el panel de
+        archivos y los atajos (ver _apply_ui_mode)."""
         tb = self.addToolBar("Principal")
         tb.setObjectName("toolbar")
         tb.setMovable(False)
         tb.setIconSize(theme.icon_size())
         self.toolbar = tb
+        self._pericial_tb: list[QAction] = []  # acciones de la barra que solo se ven en modo Pericial
 
+        # 1 · modo
+        seg = QWidget()
+        seg.setObjectName("modeSeg")
+        sl = QHBoxLayout(seg)
+        sl.setContentsMargins(1, 1, 1, 1)
+        sl.setSpacing(0)
+        self.mode_group = QButtonGroup(self)
+        self.mode_group.setExclusive(True)
+        self.mode_btns: dict[str, QToolButton] = {}
+        for key, text, icon, tip in (
+                ("ver", "Ver", "eye", "Modo Ver: abrir, recorrer, ampliar y reproducir, sin nada más en pantalla. "
+                                      f"No se calcula nada en segundo plano ({MOD}+1)"),
+                ("pericial", "Pericial", "scale", "Modo Pericial: huella, índice exacto, procesamiento exacto "
+                                                  f"por procesador y todas las herramientas del caso ({MOD}+2)")):
+            b = _tb(text, icon, tip, name="modeBtn", checkable=True)
+            b.clicked.connect(lambda _=False, k=key: self.set_ui_mode(k))
+            self.mode_group.addButton(b)
+            self.mode_btns[key] = b
+            sl.addWidget(b)
+        self.mode_seg = seg
+        tb.addWidget(seg)
+        tb.addSeparator()
+
+        # 2 · abrir y moverse entre archivos
         self.open_btn = _tb("Abrir", "folder-open", f"Abrir vídeo o fotografía ({MOD}+O)", self.choose_file)
         self.recent_menu = QMenu(self)
         self.recent_menu.aboutToShow.connect(self._fill_recent_menu)
         self.open_btn.setMenu(self.recent_menu)
         self.open_btn.setPopupMode(QToolButton.MenuButtonPopup)
         tb.addWidget(self.open_btn)
-        tb.addSeparator()
+        self.prev_file_btn = _tb(icon="chevron-left", tip=f"Archivo anterior de la lista (Re Pág · {MOD}+Mayús+←)",
+                                 slot=lambda: self.file_step(-1))
+        self.next_file_btn = _tb(icon="chevron-right", tip=f"Archivo siguiente de la lista (Av Pág · {MOD}+Mayús+→)",
+                                 slot=lambda: self.file_step(1))
+        tb.addWidget(self.prev_file_btn)
+        tb.addWidget(self.next_file_btn)
+        self._pericial_tb.append(tb.addSeparator())
+
+        # 3 · examinar
         self.info_btn = _tb("Ficha técnica", "info",
-                            f"Formato, códec, frecuencia real, CFR/VFR, repetidos, EXIF y huella ({MOD}+I)",
-                            name="primary", checkable=True)
+                            f"Formato, códec, frecuencia real, CFR/VFR, repetidos, EXIF y huella. "
+                            f"Pulse otra vez para cerrarla ({MOD}+I)", checkable=True)
         # Conmutador: pulsar abre la ficha y volver a pulsar la cierra
         self.info_btn.clicked.connect(lambda on: self.show_info() if on else self.hide_info())
-        tb.addWidget(self.info_btn)
-        tb.addSeparator()
+        self._pericial_tb.append(tb.addWidget(self.info_btn))
+        self.mark_btn = _tb("Marcar", "pen-line", "Flechas, textos, ocultaciones y medidas sobre la foto o el "
+                                                  f"fotograma actual ({MOD}+Mayús+E)", self.annotate)
+        self._pericial_tb.append(tb.addWidget(self.mark_btn))
+        self._pericial_tb.append(tb.addSeparator())
 
+        # 4 · modificar y sacar copias
         # «Limpiar metadatos»: una sola preferencia, en todos los menús de exportación y en sus ventanas
         from .dialogs.ops_dialogs import set_sanitize
         self.sanitize_act = QAction("Limpiar metadatos de las copias (EXIF, GPS, XMP, fechas, cámara…)", self,
@@ -621,29 +750,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.sanitize_act.setToolTip("Todo lo que se exporte o se haga en lote sale sin metadatos. El original no "
                                      "se toca y el registro de custodia lo anota.")
         self.sanitize_act.toggled.connect(set_sanitize)
-
-        m_exp = QMenu(self)
-        m_exp.setToolTipsVisible(True)
-        m_exp.addAction(self.sanitize_act)
-        m_exp.addSeparator()
-        self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
-        self.a_frame.setShortcut("Ctrl+E")
-        self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
-                                     self.export_sequence)
-        self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
-        m_exp.addAction(theme.icon("images"), "Hoja de contactos (vídeo, tramo o lista)…", self.contact_sheet)
-        self.a_annot = m_exp.addAction(theme.icon("pen-line"), "Añadir marcas (fotograma o foto)…", self.annotate)
-        self.a_annot.setShortcut("Ctrl+Shift+E")
-        m_exp.addSeparator()
-        m_exp.addAction(theme.icon("volume-2"), "Extraer audio…", self.extract_audio)
-        m_exp.addAction(theme.icon("list-video"), "Extraer subtítulos", self.extract_subs)
-        m_exp.addAction(theme.icon("list-video"), "Extraer todas las pistas por separado", self.extract_all)
-        m_exp.addSeparator()
-        self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
-        self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas, audio, pistas o la ficha técnica")
-        self.exp_btn.setMenu(m_exp)
-        self.exp_btn.setPopupMode(QToolButton.InstantPopup)
-        self._exp_act = tb.addWidget(self.exp_btn)
 
         m_ed = QMenu(self)
         m_ed.addAction(self.sanitize_act)
@@ -658,7 +764,34 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.edit_btn = _tb("Editar vídeo  ▾", "film", "Recortar, cambiar de contenedor o recodificar")
         self.edit_btn.setMenu(m_ed)
         self.edit_btn.setPopupMode(QToolButton.InstantPopup)
-        self._video_tb = [self._exp_act, tb.addWidget(self.edit_btn)]
+        edit_act = tb.addWidget(self.edit_btn)
+
+        m_exp = QMenu(self)
+        m_exp.setToolTipsVisible(True)
+        m_exp.addAction(self.sanitize_act)
+        m_exp.addSeparator()
+        self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
+        self.a_frame.setShortcut("Ctrl+E")
+        self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
+                                     self.export_sequence)
+        self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
+        m_exp.addAction(theme.icon("images"), "Hoja de contactos (vídeo, tramo o lista)…", self.contact_sheet)
+        m_exp.addSeparator()
+        m_exp.addAction(theme.icon("volume-2"), "Extraer audio…", self.extract_audio)
+        m_exp.addAction(theme.icon("list-video"), "Extraer subtítulos", self.extract_subs)
+        m_exp.addAction(theme.icon("list-video"), "Extraer todas las pistas por separado", self.extract_all)
+        m_exp.addSeparator()
+        self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
+        self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas, audio, pistas o la ficha técnica")
+        self.exp_btn.setMenu(m_exp)
+        self.exp_btn.setPopupMode(QToolButton.InstantPopup)
+        self._exp_act = tb.addWidget(self.exp_btn)
+        self._video_tb = [edit_act, self._exp_act]
+        # «Marcar» (barra) y Ctrl+Mayús+E abren el editor de marcas; la acción del atajo vive en la ventana
+        self.a_annot = QAction("Marcar foto o fotograma…", self)
+        self.a_annot.setShortcut("Ctrl+Shift+E")
+        self.a_annot.triggered.connect(self.annotate)
+        self.addAction(self.a_annot)
 
         m_ph = QMenu(self)
         m_ph.addAction(self.sanitize_act)
@@ -669,7 +802,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_ph.addAction(theme.icon("expand"), "Solo la zona ampliada (recorte)…",
                        lambda: self.export_photo_view(zone=True))
         m_ph.addAction(theme.icon("camera"), "Copia en otro formato (JPG, PNG, TIFF, WebP, JPEG XL…)…", self.photos)
-        m_ph.addAction(theme.icon("pen-line"), "Añadir marcas…", self.annotate)
         m_ph.addSeparator()
         m_ph.addAction(theme.icon("map-pin"), "Copia sin la ubicación GPS (imagen idéntica)…",
                        lambda: self.strip_photo_meta(True))
@@ -679,7 +811,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_ph.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
         m_ph.addAction(theme.icon("map-pin"), "Ver dónde se tomó (mapa)", self.open_map)
         self.photo_btn = _tb("Exportar  ▾", "download", "Exportar la foto: tal como se ve, recortada, en otro "
-                             "formato, anotada o sin metadatos; ficha técnica y mapa")
+                             "formato o sin metadatos; ficha técnica y mapa")
         self.photo_btn.setMenu(m_ph)
         self.photo_btn.setPopupMode(QToolButton.InstantPopup)
         self._photo_tb = [tb.addWidget(self.photo_btn)]
@@ -697,9 +829,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.batch_btn = _tb("En lote  ▾", "layers", "Convertir o recodificar muchas fotos o vídeos a la vez")
         self.batch_btn.setMenu(m_batch)
         self.batch_btn.setPopupMode(QToolButton.InstantPopup)
-        tb.addWidget(self.batch_btn)
-        tb.addSeparator()
+        self._pericial_tb.append(tb.addWidget(self.batch_btn))
+        self._pericial_tb.append(tb.addSeparator())
 
+        # 5 · caso
         m_case = QMenu(self)
         m_case.addAction(theme.icon("clipboard-list"), "Registro de custodia…", self.show_log)
         m_case.addAction(theme.icon("shield-check"), "Verificar integridad del original", self.verify_hash)
@@ -708,28 +841,23 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                          lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         m_case.addAction("Nuevo caso…", self.new_case)
         m_case.addAction("Abrir carpeta de caso…", self.choose_case)
-        case_btn = _tb("Caso  ▾", "folder-cog", "Carpeta del caso y registro de cadena de custodia")
-        case_btn.setMenu(m_case)
-        case_btn.setPopupMode(QToolButton.InstantPopup)
-        tb.addWidget(case_btn)
+        self.case_btn = _tb("Caso  ▾", "folder-cog", "Carpeta del caso y registro de cadena de custodia")
+        self.case_btn.setMenu(m_case)
+        self.case_btn.setPopupMode(QToolButton.InstantPopup)
+        self._pericial_tb.append(tb.addWidget(self.case_btn))
 
+        # paneles y atajos
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
-        self.prev_file_btn = _tb(icon="chevron-first", tip=f"Archivo anterior de la lista (Re Pág · {MOD}+Mayús+←)",
-                                 slot=lambda: self.file_step(-1))
-        self.next_file_btn = _tb(icon="chevron-last", tip=f"Archivo siguiente de la lista (Av Pág · {MOD}+Mayús+→)",
-                                 slot=lambda: self.file_step(1))
-        tb.addWidget(self.prev_file_btn)
-        tb.addWidget(self.next_file_btn)
-        tb.addSeparator()
-        tb.addWidget(_tb(icon="keyboard", tip="Atajos de teclado (?)", slot=self.show_keys))
-        self.files_btn = _tb(icon="panel-left", tip=f"Mostrar u ocultar el panel de archivos ({MOD}+B)", checkable=True)
+        self.files_btn = _tb(icon="panel-left", tip=f"Mostrar u ocultar el panel izquierdo entero: archivos y "
+                                                    f"marcadores ({MOD}+B)", checkable=True)
         tb.addWidget(self.files_btn)
-        # acceso rápido al panel lateral (Imagen, Archivo, Tramo, Medir): siempre visible al arrancar
-        self.panel_btn = _tb(icon="panel-right", tip="Mostrar u ocultar el panel lateral (P)", checkable=True)
+        self.panel_btn = _tb(icon="panel-right", tip="Mostrar u ocultar el panel derecho: imagen, archivo, tramo y "
+                                                     "medir (P)", checkable=True)
         self.panel_btn.setChecked(True)
-        tb.addWidget(self.panel_btn)
+        self._pericial_tb.append(tb.addWidget(self.panel_btn))
+        tb.addWidget(_tb(icon="keyboard", tip="Atajos de teclado (?)", slot=self.show_keys))
 
     def _build_side_panel(self):
         dock = QDockWidget("", self)
@@ -738,15 +866,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
         self.tabs = QTabWidget()
         self.tabs.setDocumentMode(True)
-        need = 0
+        self._side_pages = []
         for page, name in ((self._tab_image(), "Imagen"), (self._tab_file(), "Archivo"),
                            (self._tab_range(), "Tramo"), (self._tab_measure(), "Medir")):
-            need = max(need, page.minimumSizeHint().width())
-            # en pantallas bajas el contenido se desplaza en vez de quedar cortado
+            self._side_pages.append(page)
+            # en pantallas bajas el contenido se desplaza en vez de quedar cortado; y si el panel se estrecha
+            # por debajo de lo que necesita, aparece la barra horizontal en lugar de cortar el texto
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             sc.setFrameShape(QFrame.NoFrame)
-            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+            sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             sc.viewport().setAutoFillBackground(False)
             page.setAutoFillBackground(False)
             sc.setStyleSheet("QScrollArea{background:transparent}")
@@ -759,47 +888,74 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         pl.setContentsMargins(0, 4, 0, 0)
         pl.addWidget(self.tabs)
         dock.setWidget(panel)
-        # ancho suficiente para el contenido más la barra de desplazamiento (nada queda cortado)
-        need += self.style().pixelMetric(QStyle.PM_ScrollBarExtent) + 4
-        dock.setMinimumWidth(max(330, need))
-        dock.setMaximumWidth(max(400, need + 40))
         self.dock = dock
         self.addDockWidget(Qt.RightDockWidgetArea, dock)
+        self._fit_side_panel()
+
+    def _fit_side_panel(self):
+        """Ancho mínimo del panel derecho = lo que necesita su contenido ya con el tema y la densidad
+        aplicados (antes se medía al construirlo, sin estilo, y con un máximo de 400 px: los botones y los
+        textos largos quedaban cortados). Sin máximo: el usuario puede ensancharlo arrastrando el borde."""
+        need = max((p.minimumSizeHint().width() for p in getattr(self, "_side_pages", [])), default=0)
+        need += self.style().pixelMetric(QStyle.PM_ScrollBarExtent) + 4
+        # mínimo moderado (no obliga a la ventana a ser más ancha que la pantalla); si el panel queda más
+        # estrecho que su contenido aparece la barra horizontal, nunca se corta
+        self.dock.setMinimumWidth(min(max(300, need), 320))
+        self.dock.setMaximumWidth(16777215)
+        if self.dock.isVisible() and self.dock.width() < need:
+            free = self.centralWidget().width() - self.centralWidget().minimumSizeHint().width()
+            if free > 0:
+                self.resizeDocks([self.dock], [min(need, self.dock.width() + free)], Qt.Horizontal)
 
     def _build_files_panel(self):
-        """Panel izquierdo «Archivos» (F2): lista común de fotos y vídeos."""
+        """Panel izquierdo ÚNICO con pestañas «Archivos» y «Marcadores». Un solo botón (y Ctrl+B) lo oculta
+        entero; antes eran dos paneles sueltos y el botón solo ocultaba el de archivos. No se puede soltar
+        ni mover: así no quedan distribuciones a medias guardadas de una versión a otra."""
+        from .library.markers_panel import MarkersPanel
         from .library.panel import FilesPanel
-        dock = QDockWidget("Archivos", self)
-        dock.setObjectName("files_dock")
-        dock.setFeatures(QDockWidget.DockWidgetClosable)
+        dock = QDockWidget("", self)
+        dock.setObjectName("left_dock")
+        dock.setTitleBarWidget(QWidget())
+        dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
         icons = {"foto": theme.icon("file-image", size=16), "video": theme.icon("file-video", size=16)}
         self.files = FilesPanel(self.sched, self.settings, self, icon_fn=lambda e: icons.get(e.kind))
         self.files.openRequested.connect(self.open_entry)
-        dock.setWidget(self.files)
-        dock.setMinimumWidth(240)
-        self.files_dock = dock
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
-        dock.visibilityChanged.connect(lambda on: self.files_btn.setChecked(dock.isVisible()))
-        self.files_btn.toggled.connect(lambda on: self.set_files_visible(on))
-
-    def _build_markers_panel(self):
-        """Panel «Marcadores» (F5), en pestaña junto a «Archivos»."""
-        from .library.markers import MarkerStore
-        from .library.markers_panel import MarkersPanel
-        dock = QDockWidget("Marcadores", self)
-        dock.setObjectName("markers_dock")
-        dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
         self.markers_panel = MarkersPanel(self)
         self.markers_panel.addRequested.connect(self.add_marker)
         self.markers_panel.openRequested.connect(self.go_marker)
         self.markers_panel.backRequested.connect(self.marker_back)
         self.markers_panel.chronologyRequested.connect(self.show_chronology)
         self.markers_panel.changed.connect(self._markers_changed)
-        dock.setWidget(self.markers_panel)
-        self.markers_dock = dock
+        self.left_tabs = QTabWidget()
+        self.left_tabs.setDocumentMode(True)
+        self.left_tabs.addTab(self.files, "Archivos")
+        self.left_tabs.addTab(self.markers_panel, "Marcadores")
+        panel = QWidget()
+        panel.setObjectName("panel")
+        panel.setAttribute(Qt.WA_StyledBackground, True)
+        pl = QVBoxLayout(panel)
+        pl.setContentsMargins(0, 4, 0, 0)
+        pl.addWidget(self.left_tabs)
+        panel.setMinimumWidth(240)  # mínimo explícito: el contenido no obliga a ensanchar la ventana
+        dock.setWidget(panel)
+        dock.setMinimumWidth(240)
+        self.files_dock = dock
+        self.markers_dock = dock  # el mismo panel (pestaña «Marcadores»)
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
-        self.tabifyDockWidget(self.files_dock, dock)
-        self.files_dock.raise_()
+        dock.visibilityChanged.connect(lambda _on: self.files_btn.setChecked(dock.isVisible()))
+        self.files_btn.clicked.connect(lambda on: self.set_files_visible(on))
+
+    def show_markers(self):
+        """Muestra el panel izquierdo en la pestaña «Marcadores» (solo en modo Pericial)."""
+        if self.ui_mode != "pericial":
+            self.set_ui_mode("pericial")
+        self.set_files_visible(True)
+        self.left_tabs.setCurrentWidget(self.markers_panel)
+
+    def _build_markers_panel(self):
+        """Marcadores (F5): el almacén y el estado del caso. Su lista va en la pestaña «Marcadores» del
+        panel izquierdo (ver _build_files_panel)."""
+        from .library.markers import MarkerStore
         self.marker_store = MarkerStore(self.case.root)
         self.markers_panel.set_store(self.marker_store)
         self._marker_back: list[tuple[str, float]] = []
@@ -975,10 +1131,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         ContactSheetDialog(self).exec()
 
     def set_files_visible(self, on: bool):
+        """Panel izquierdo entero (Archivos y Marcadores). Se recuerda por separado en cada modo."""
+        self.files_btn.setChecked(on)
         if on == self.files_dock.isVisible():
             return
         self.files_dock.setVisible(on)
-        self.settings.setValue("files/visible", "true" if on else "false")
+        self.settings.setValue(self._left_key(), "true" if on else "false")
 
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
         w = QWidget()
@@ -1129,16 +1287,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _tab_file(self) -> QWidget:
         w, lay = self._page()
-        lay.addWidget(_section("Archivo"))
-        self.file_name = QLabel("Ningún archivo abierto")
-        self.file_name.setWordWrap(True)
+        lay.addLayout(_section_row("Archivo", _copy_btn("Copiar la ruta completa del archivo",
+                                                        lambda: self.state.path or "")))
+        self.file_name = WrapLabel("Ningún archivo abierto")
         self.file_name.setStyleSheet(f"font-size:{theme.FONT_L}pt;font-weight:600")
-        self.file_name.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.file_name)
-        self.file_dir = QLabel("")
+        self.file_dir = WrapLabel("")
         self.file_dir.setObjectName("muted")
-        self.file_dir.setWordWrap(True)
-        self.file_dir.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.file_dir)
         self.file_meta = QLabel("")
         self.file_meta.setWordWrap(True)
@@ -1152,11 +1307,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.gps_lbl.hide()
         lay.addWidget(self.gps_lbl)
         lay.addSpacing(8)
-        lay.addWidget(_section("Huella SHA-256"))
-        self.hash_lbl = QLabel("—")
+        self.hash_lbl = WrapLabel("—", group=8)
         self.hash_lbl.setFont(theme.mono_font(theme.FONT_S - 1))
-        self.hash_lbl.setWordWrap(True)
-        self.hash_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        lay.addLayout(_section_row("Huella SHA-256", _copy_btn("Copiar la huella SHA-256",
+                                                               lambda: self.state.sha256 or "")))
         lay.addWidget(self.hash_lbl)
         self.hash_bar = QProgressBar()
         self.hash_bar.hide()
@@ -1171,12 +1325,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.ana_bar.hide()
         lay.addWidget(self.ana_bar)
         lay.addSpacing(8)
-        b = QPushButton("  Ficha técnica completa")
-        b.setObjectName("primary")
-        b.setIcon(theme.icon("info", "#ffffff"))
-        b.setProperty("iconName", "info")
-        b.clicked.connect(self.toggle_info)
-        lay.addWidget(b)
         b2 = QPushButton("  Verificar integridad del original")
         b2.setIcon(theme.icon("shield-check"))
         b2.setProperty("iconName", "shield-check")
@@ -1412,11 +1560,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.jog_act.setCheckable(True)
         self.jog_act.setChecked(self.jog.isVisible())
         self.jog_act.toggled.connect(self.set_jog_visible)
-        wsm = v.addMenu("Espacio de trabajo")
-        for key, text in WORKSPACES + [("personalizado", "Personalizado")]:
-            wsm.addAction(text, lambda k=key: self.apply_workspace(k))
-        wsm.addSeparator()
-        wsm.addAction("Guardar el actual como personalizado", self.save_custom_workspace)
+        # Un solo interruptor de modo (barra superior): sustituye a «Modalidad», «Procesamiento» y
+        # «Espacio de trabajo», que eran tres ideas parecidas y ninguna cambiaba lo que se ve.
+        um = v.addMenu("Modo")
+        self.ui_mode_acts = {}
+        g_ui = QActionGroup(self)
+        for key, text, sc in (("ver", "Ver: solo mirar, sin análisis ni herramientas del caso", "Ctrl+1"),
+                              ("pericial", "Pericial: análisis, huella y todas las herramientas", "Ctrl+2")):
+            a = um.addAction(text, lambda k=key: self.set_ui_mode(k), sc)
+            a.setCheckable(True)
+            g_ui.addAction(a)
+            self.ui_mode_acts[key] = a
+        um.addSeparator()
+        um.addAction("¿Qué cambia entre los dos modos?", self.show_mode_help)
+        um.addAction("Restablecer la distribución de los paneles", self.reset_layout)
         dm = v.addMenu("Densidad de la interfaz")
         g9 = QActionGroup(self)
         for key, text in DENSITIES:
@@ -1430,7 +1587,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         mk.addAction("Marcador siguiente", lambda: self.marker_step(1), ".")
         mk.addAction("Marcador anterior", lambda: self.marker_step(-1), ",")
         mk.addAction("Volver al punto anterior", self.marker_back, "Backspace")
-        mk.addAction("Mostrar el panel de marcadores", lambda: (self.markers_dock.show(), self.markers_dock.raise_()))
+        mk.addAction("Mostrar el panel de marcadores", self.show_markers)
         mk.addAction("Cronología del archivo actual…", self.show_chronology)
         self.ord_act = v.addAction("Línea de tiempo por fotograma (escala uniforme)")
         self.ord_act.setCheckable(True)
@@ -1466,30 +1623,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a.setChecked(str(self.settings.value("nav/jump", "f10")) == key)
             g8.addAction(a)
         nvm.addAction("Cámara lenta mientras se mantiene pulsada S").setEnabled(False)
-        # Modalidad de trabajo: qué se calcula al abrir cada archivo (independiente de «Procesamiento»)
-        mo = v.addMenu("Modalidad")
-        g2 = QActionGroup(self)
-        self.modality_acts = {}
-        for key, text in (("vista", "Visualización: abrir y recorrer deprisa (análisis bajo demanda)"),
-                          ("analisis", "Análisis: huella, índice exacto y cadencia de cada archivo")):
-            a = mo.addAction(text, lambda k=key: self.set_modality(k))
-            a.setCheckable(True)
-            a.setChecked(self.modality == key)
-            g2.addAction(a)
-            self.modality_acts[key] = a
-        mo.addSeparator()
-        self.analyze_act = mo.addAction("Analizar archivo", lambda: self.set_modality("analisis"), "Ctrl+Shift+A")
-        mo.addAction("Volver al visor", lambda: self.set_modality("vista"))
-        mo.addSeparator()
-        so = mo.addMenu("Al abrir el programa")
-        g3 = QActionGroup(self)
-        start = str(self.settings.value("workspace/start", "vista"))
-        for key, text in (("vista", "Empezar en Visualización (recomendado)"), ("analisis", "Empezar en Análisis"),
-                          ("ultima", "Volver a la última usada")):
-            a = so.addAction(text, lambda k=key: self.settings.setValue("workspace/start", k))
-            a.setCheckable(True)
-            a.setChecked(start == key)
-            g3.addAction(a)
+        # «Analizar archivo» (Ctrl+Mayús+A): el análisis completo es del modo Pericial
+        self.analyze_act = QAction("Analizar archivo (pasa a modo Pericial)", self)
+        self.analyze_act.setShortcut("Ctrl+Shift+A")
+        self.analyze_act.triggered.connect(lambda: self.set_ui_mode("pericial"))
+        self.addAction(self.analyze_act)
         pm = v.addMenu("Rendimiento")
         g4 = QActionGroup(self)
         from .services import perf as _perf
@@ -1508,18 +1646,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         from .services import cache as _cache
         self.cache_act.setChecked(_cache.ENABLED)
         pm.addAction("Tamaño de la caché y vaciarla…", self.manage_cache)
-        mm = v.addMenu("Procesamiento")
-        grp = QActionGroup(self)
-        self.mode_acts = {}
-        for key, text in (("rapido", "Rápido: tarjeta gráfica en todo lo posible (por defecto)"),
-                          ("pericial", "Pericial: procesador donde la exactitud lo exige")):
-            a = mm.addAction(text, lambda k=key: self.set_work_mode(k))
-            a.setCheckable(True)
-            a.setChecked(ops.MODE == key)
-            grp.addAction(a)
-            self.mode_acts[key] = a
-        mm.addSeparator()
-        mm.addAction("¿Qué cambia entre los dos modos?", self.show_mode_help)
         v.addSeparator()
         v.addAction("Pantalla completa", self.toggle_fullscreen, "F")
         v.addAction("Ir a fotograma…", self.focus_frame_box, "Ctrl+G")
@@ -1626,28 +1752,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         sb = self.statusBar()
         sb.setSizeGripEnabled(False)
         self.case_lbl = QLabel()
-        self.pix_lbl = QLabel("")
-        self.zoom_lbl = QLabel("")
         sb.addWidget(self.case_lbl, 1)
         self.hw_lbl = QLabel("")
         self.hw_lbl.setCursor(Qt.PointingHandCursor)
         self.hw_lbl.mousePressEvent = lambda _e: self.show_hw()
-        self.mode_lbl = QLabel("")
-        self.mode_lbl.setCursor(Qt.PointingHandCursor)
-        self.mode_lbl.mousePressEvent = lambda _e: self._mode_menu()
-        # estado del archivo visible: verificación del índice y si la vista está ajustada
+        # estado del archivo visible: verificación del índice (vídeo) y aviso si la vista tiene ajustes.
+        # El modo ya no va aquí (está en la barra superior) ni la posición del puntero o el zoom, que
+        # cambiaban de ancho con cada movimiento y hacían temblar toda la barra (ahora en la barra inferior,
+        # con ancho fijo).
         self.idx_chip = QLabel("")
         self.idx_chip.setObjectName("chip")
         self.adj_chip = QLabel("")
         self.adj_chip.setObjectName("chip")
-        self.modality_lbl = QLabel("")
-        self.modality_lbl.setCursor(Qt.PointingHandCursor)
-        self.modality_lbl.mousePressEvent = lambda _e: self.set_modality(
-            "vista" if self.modality == "analisis" else "analisis")
         sb.addPermanentWidget(self.idx_chip)
         sb.addPermanentWidget(self.adj_chip)
-        sb.addPermanentWidget(self.modality_lbl)
-        sb.addPermanentWidget(self.mode_lbl)
         self.watch_lbl = QLabel("")
         self.watch_lbl.setCursor(Qt.PointingHandCursor)
         self.watch_lbl.mousePressEvent = lambda _e: self.watch_folder()
@@ -1655,11 +1773,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         sb.addPermanentWidget(self.watch_lbl)
         sb.addPermanentWidget(self.tasks)
         sb.addPermanentWidget(self.hw_lbl)
-        sb.addPermanentWidget(self.pix_lbl)
-        sb.addPermanentWidget(self.zoom_lbl)
         self._update_case_lbl()
-        self._update_mode_lbl()
-        self._update_modality_lbl()
         self._update_status_chips()
 
     # ================================================================== tema y capas
@@ -3399,12 +3513,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _zoom_changed(self, z: float):
         self.zoom_val.setText(f"{z * 100:.0f} %")
-        self.zoom_lbl.setText(f"Zoom {z * 100:.0f} %")
         if self.state.is_image:
             self.photo_zoom.setText(self._photo_scale_text())
 
     def _cursor_pos(self, pos):
-        self.pix_lbl.setText(f"Píxel x={pos[0]}  y={pos[1]}" if pos else "")
+        t = f"x={pos[0]:>5}  y={pos[1]:>5}" if pos else ""
+        (self.photo_pix if self.state.is_image else self.video_pix).setText(t)
 
     # ================================================================== operaciones
     def _need_video(self) -> bool:
@@ -4621,31 +4735,150 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                                   self.state.path and self._advance_auto(wrap))
             return
 
-    # ------------------------------------------------------------------ modo de trabajo
+    # ------------------------------------------------------------------ modo Ver | Pericial (0.11)
+    LAYOUT_VERSION = 2  # distribución de paneles de la 0.11 (saveState/restoreState)
     MODE_HELP = (
-        "<b>Modo rápido</b> (por defecto): la tarjeta gráfica decodifica y codifica al recodificar, recodificar "
-        "varios, unir y crear GIF, con los perfiles «por hardware». Es mucho más rápido con vídeos "
-        "pesados.<br><br>"
-        "<b>Modo pericial</b>: decodifica y codifica el procesador, con perfiles de software: más lento, pero la "
-        "copia es reproducible en cualquier equipo. Recomendado para copias que vayan a ser prueba.<br><br>"
-        "Siempre por procesador, en los dos modos, porque así es igual de rápido o más y el resultado es exacto: "
-        "el análisis de fotogramas, la exportación de fotogramas, las huellas SHA-256, el corte inteligente, los "
-        "perfiles sin pérdida y los filtros que no existen para la gráfica (estabilizar, reducir ruido, invertir)."
-        "<br><br>Cada anotación del registro de custodia indica el modo en que se hizo. En Procesar vídeo y en "
-        "Recodificar varios, «Usar modo pericial aquí» lo aplica solo a esa función.")
+        "<b>Ver</b>: para mirar fotos y vídeos sin distracciones. Solo se ven la lista de archivos, la imagen y "
+        "la barra de reproducción o de la foto. Al abrir un archivo no se calcula nada en segundo plano y la "
+        "tarjeta gráfica decodifica y codifica (más rápido).<br><br>"
+        "<b>Pericial</b>: el trabajo de caso. Al abrir cada archivo se calculan la huella SHA-256, el índice "
+        "exacto de fotogramas y la cadencia; se ven el panel derecho (Imagen, Archivo, Tramo, Medir), los "
+        "marcadores, la ficha técnica, el editor de marcas, las exportaciones, el trabajo en lote y el caso. "
+        "Las copias se decodifican y codifican por procesador, con resultado reproducible en cualquier "
+        "equipo.<br><br>"
+        "Siempre por procesador, en los dos modos: el análisis de fotogramas, la exportación de fotogramas, las "
+        "huellas, el corte inteligente, los perfiles sin pérdida y los filtros que no existen para la gráfica."
+        "<br><br>Cambiar de modo no recarga nada: se conservan archivo, posición, zoom, ajustes y tramos. Cada "
+        "anotación del registro de custodia indica el modo en que se hizo.")
 
-    # ================================================================== modalidad y rendimiento (F1)
+    # Menús y acciones que solo existen en modo Pericial (por su texto; los submenús por su título)
+    _PERICIAL_MENUS = {"Caso", "Marcadores temporales", "Subtítulos"}
+    _PERICIAL_ACTIONS = {
+        "Ficha técnica", "Verificar integridad del original", "Comparar cámaras sincronizadas…",
+        "Línea de tiempo por fotograma (escala uniforme)", "Comparar original y ajustada…", "Histograma",
+        "Congelación siguiente", "Congelación anterior", "Discontinuidad (salto de tiempo) siguiente",
+        "Discontinuidad anterior", "Comparar con otro vídeo…", "Terminar comparación",
+        "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
+        "Detectar imagen negra", "Detectar imagen congelada", "Lista de eventos detectados…",
+        "Mostrar datos sobre el vídeo", "Avisar de fotogramas repetidos (en pausa)", "Mostrar panel lateral",
+        "Guardar copia con el desfase de audio aplicado…", "Sustituir o añadir audio (copia)…",
+        "Normalizar sonoridad (copia para escuchar)…", "Detectar silencios", "Mostrar forma de onda en la línea de tiempo",
+        "Desfase de audio…", "Desfase de subtítulos…", "Deshacer cambio de ajustes", "Rehacer cambio de ajustes",
+    }
+
+    def set_ui_mode(self, mode: str, quiet: bool = False, startup: bool = False):
+        """Ver ⇄ Pericial sin recargar nada. El modo decide lo que se ve (_apply_ui_mode), lo que se calcula
+        al abrir cada archivo (modalidad) y cómo se procesa (tarjeta gráfica o procesador)."""
+        if mode not in ("ver", "pericial"):
+            return
+        changed = mode != getattr(self, "ui_mode", None) or startup
+        self.ui_mode = mode
+        self.settings.setValue("ui/mode", mode)
+        per = mode == "pericial"
+        for k, b in getattr(self, "mode_btns", {}).items():
+            if b.isChecked() != (k == mode):
+                b.setChecked(k == mode)
+        for k, a in getattr(self, "ui_mode_acts", {}).items():
+            a.setChecked(k == mode)
+        self.set_work_mode("pericial" if per else "rapido")
+        self.set_modality("analisis" if per else "vista")
+        self._apply_ui_mode(startup=startup)
+        if changed and not quiet:
+            toast(self, "Modo Pericial" if per else "Modo Ver",
+                  "Huella, índice exacto, procesamiento por procesador y todas las herramientas del caso."
+                  if per else "Solo mirar: sin análisis en segundo plano ni herramientas del caso. "
+                              f"{MOD}+2 vuelve a Pericial.")
+
+    def _left_key(self) -> str:
+        return f"ui/{self.ui_mode}/left"
+
+    def _apply_ui_mode(self, startup: bool = False):
+        """Lo que se ve en cada modo. Ver: barra superior mínima, solo la lista de archivos a la izquierda,
+        sin panel derecho, sin marcadores ni caso. Pericial: todo."""
+        if not hasattr(self, "files_dock"):
+            return
+        per = self.ui_mode == "pericial"
+        # barra superior
+        for a in self._pericial_tb:
+            a.setVisible(per)
+        self._apply_mode()  # botones de vídeo o de foto según lo abierto (y el modo)
+        # panel izquierdo: Archivos siempre; Marcadores solo en Pericial
+        self.left_tabs.setTabVisible(1, per)
+        if not per:
+            self.left_tabs.setCurrentIndex(0)
+        narrow = (self.screen().availableGeometry().width() if self.screen() else 1600) < 1280
+        lv = str(self.settings.value(self._left_key(), "auto"))
+        show_left = lv == "true" or (lv == "auto" and not (narrow and per))
+        self.files_dock.setVisible(show_left)
+        self.files_btn.setChecked(show_left)
+        # panel derecho: en Pericial siempre visible al entrar; en Ver nunca
+        self.panel_act.setEnabled(per)
+        if per:
+            self.dock.show()
+            self.panel_act.setChecked(True)
+            QTimer.singleShot(0, self._fit_side_panel)
+        else:
+            self.dock.hide()
+            self.panel_act.setChecked(False)
+            if getattr(self, "histogram_dock", None) is not None:
+                self.histogram_dock.hide()
+            if getattr(self, "_info_dlg", None) is not None:
+                self._info_dlg.hide()
+        # barras inferiores y de estado
+        for w in (self.case_lbl, self.idx_chip, self.hw_lbl):
+            w.setVisible(per)
+        self._update_status_chips()
+        if hasattr(self, "photo_bar"):
+            self.photo_bar.relayout()
+        for w in (getattr(self, "video_pix", None), getattr(self, "snap_btn", None),
+                  getattr(self, "delta_chip", None), getattr(self, "type_chip", None)):
+            if w is not None:
+                w.setVisible(per)
+        if not per and hasattr(self, "dup_chip"):
+            self.dup_chip.hide()
+        # menús: lo pericial se oculta (y sus atajos dejan de funcionar)
+        mb = self.menuBar()
+        for top in mb.actions():
+            self._mode_menu_visibility(top, per)
+        self._menu_state()
+
+    def _mode_menu_visibility(self, act: QAction, per: bool):
+        text = act.text().replace("&", "")
+        menu = act.menu()
+        if menu is not None:
+            hide = text in self._PERICIAL_MENUS and not per
+            act.setVisible(not hide)
+            for sub in menu.actions():
+                if hide:
+                    sub.setVisible(False)
+                    if sub.menu() is not None:
+                        for x in sub.menu().actions():
+                            x.setVisible(False)
+                else:
+                    self._mode_menu_visibility(sub, per)
+            return
+        if text in self._PERICIAL_ACTIONS:
+            act.setVisible(per)
+        elif not act.isSeparator():
+            act.setVisible(True)
+
+    def reset_layout(self):
+        """Vuelve a la distribución de paneles de fábrica en los dos modos."""
+        for k in ("windowState", "ui/ver/left", "ui/pericial/left", "files/visible"):
+            self.settings.remove(k)
+        if getattr(self, "histogram_dock", None) is not None:
+            self.histogram_dock.hide()
+        self.resizeDocks([self.files_dock, self.dock], [260, 360], Qt.Horizontal)
+        self._apply_ui_mode()
+        toast(self, "Distribución", "Paneles en su sitio de fábrica.")
+
     def set_modality(self, m: str):
-        """Visualización ⇄ Análisis sin recargar nada: se conservan archivo, posición, pausa, velocidad,
-        zoom, ajustes, tramos y mediciones. Al pasar a Análisis se lanza lo que falte del archivo visible."""
+        """Qué se calcula al abrir cada archivo: «vista» (nada en segundo plano) o «analisis» (huella,
+        índice exacto y cadencia). Lo decide el modo (set_ui_mode). Al pasar a análisis se lanza lo que
+        falte del archivo visible, sin recargar nada."""
         if m not in ("vista", "analisis"):
             return
-        changed = m != self.modality
         self.modality = m
-        self.settings.setValue("workspace/last", m)
-        for k, a in getattr(self, "modality_acts", {}).items():
-            a.setChecked(k == m)
-        self._update_modality_lbl()
         if m == "analisis":
             st = self.state
             if st.path:
@@ -4655,23 +4888,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                         self.request_analysis(quiet=True)
                     else:
                         self.ensure_index()
-            if self.dock.isHidden():
-                self.dock.show()
-                self.panel_act.setChecked(True)
-        if changed:
-            toast(self, "Modalidad", "Análisis: se calcula la huella, el índice exacto y la cadencia del archivo."
-                  if m == "analisis" else "Visualización: los archivos se abren sin analizarlos. Use «Analizar "
-                                          "archivo» (Ctrl+Mayús+A) cuando lo necesite.")
         self._update_status_chips()
-
-    def _update_modality_lbl(self):
-        if not hasattr(self, "modality_lbl"):
-            return
-        a = self.modality == "analisis"
-        self.modality_lbl.setText("🔬 Análisis" if a else "👁 Visualización")
-        self.modality_lbl.setToolTip(("Modalidad Análisis: cada archivo se verifica al abrirlo." if a else
-                                      "Modalidad Visualización: abrir y recorrer deprisa; el análisis completo "
-                                      "se hace al pedirlo.") + "\nClic para cambiar")
 
     def set_perf_profile(self, key: str):
         from .services import perf
@@ -4750,31 +4967,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return False
 
     def show_mode_help(self):
-        QMessageBox.information(self, "Procesamiento", self.MODE_HELP)
+        QMessageBox.information(self, "Modos Ver y Pericial", self.MODE_HELP)
 
     def set_work_mode(self, mode: str):
+        """Cómo se procesa: «rapido» (tarjeta gráfica) o «pericial» (procesador). Va con el modo."""
         ops.MODE = mode
         self.settings.setValue("work_mode", mode)
-        for k, a in getattr(self, "mode_acts", {}).items():
-            a.setChecked(k == mode)
-        self._update_mode_lbl()
-        toast(self, "Procesamiento", ops.MODE_NAMES[mode])
-
-    def _update_mode_lbl(self):
-        fast = ops.MODE == "rapido"
-        self.mode_lbl.setText("⚡ Rápido" if fast else "⚖ Pericial")
-        self.mode_lbl.setToolTip(("Procesamiento rápido: tarjeta gráfica en todo lo posible." if fast else
-                                  "Procesamiento pericial: procesador donde la exactitud lo exige.")
-                                 + "\nClic para cambiar")
-
-    def _mode_menu(self):
-        from PySide6.QtWidgets import QMenu
-        m = QMenu(self)
-        for k, a in self.mode_acts.items():
-            m.addAction(a)
-        m.addSeparator()
-        m.addAction("¿Qué cambia entre los dos modos?", self.show_mode_help)
-        m.exec(self.mode_lbl.mapToGlobal(self.mode_lbl.rect().topLeft()))
 
     def set_watch_indicator(self, folder):
         if folder:
@@ -4809,10 +5007,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.timeline.setVisible(not img)
         self.transport.setVisible(not img)
         self.photo_bar.setVisible(img)
+        per = getattr(self, "ui_mode", "pericial") == "pericial"
         for a in self._video_tb:
-            a.setVisible(not img)
+            a.setVisible(per and not img)
         for a in self._photo_tb:
-            a.setVisible(img)
+            a.setVisible(per and img)
         for i in (2, 3):  # Tramo y Medir solo tienen sentido en vídeo
             self.tabs.setTabVisible(i, not img)
         if img and self.tabs.currentIndex() in (2, 3):
@@ -4869,15 +5068,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _photo_bar_update(self):
         if not self.state.is_image:
             return
-        files = self._photo_folder()
-        try:
-            self.photo_pos.setText(f"Foto {files.index(self.state.path) + 1} de {len(files)}")
-        except ValueError:
-            self.photo_pos.setText("Foto")
+        # la misma cuenta que la lista de archivos («3 de 11»): antes se contaban solo las fotos de la
+        # carpeta y no coincidía con la lista
+        pos = self.files.position_of(self.state.path) if hasattr(self, "files") else None
+        if pos is None:
+            files = self._photo_folder()
+            pos = (files.index(self.state.path) + 1, len(files)) if self.state.path in files else None
+        self.photo_pos.setText(f"{pos[0]} de {pos[1]}" if pos else "—")
         vs = self.state.view_full or self.view._video_size()
         if vs:
-            self.photo_size.setText(f"{vs[0]} × {vs[1]} px · {vs[0] * vs[1] / 1e6:.1f} MP"
-                                    + (" (vista reducida)" if self.state.view_full else ""))
+            self.photo_size.setText(f"{vs[0]}×{vs[1]} · {vs[0] * vs[1] / 1e6:.1f} MP")
+            self.photo_size.setToolTip(f"{vs[0]} × {vs[1]} píxeles, {vs[0] * vs[1] / 1e6:.1f} megapíxeles"
+                                       + (" (la vista está reducida; exportaciones, ficha y huella usan el "
+                                          "original)" if self.state.view_full else ""))
         self.photo_zoom.setText(self._photo_scale_text())
 
     def _fit_scale(self) -> float | None:
@@ -5510,7 +5713,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         from .services import guard
         guard.remove_provider(getattr(self, "_guard_provider", None))
         self.settings.setValue("geometry", self.saveGeometry())
-        self.settings.setValue("windowState", self.saveState())
+        self.settings.setValue("windowState", self.saveState(self.LAYOUT_VERSION))
         jobs.cancel_all()
         self.timer.stop()
         self.view.shutdown()

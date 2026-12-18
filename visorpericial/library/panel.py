@@ -515,6 +515,11 @@ class FilesPanel(QWidget):
     def contains(self, path: str | None) -> bool:
         return self.model.by_path(path) is not None
 
+    def position_of(self, path: str | None) -> tuple[int, int] | None:
+        """(posición, total) del archivo en el orden filtrado de la lista, como «3 de 11»; None si no está."""
+        r = self._vis_row(self.model.by_path(path))
+        return (r + 1, self.proxy.rowCount()) if r >= 0 else None
+
     def _update_pos(self):
         nv = self.proxy.rowCount()  # sin construir la lista de visibles
         n_all = len(self.model.entries)

@@ -155,6 +155,11 @@ def stylesheet() -> str:
     QToolButton#play:disabled {{ background: {c['panel2']}; }}
     QToolButton#small {{ min-height: {SMALL}px; max-height: {SMALL}px; min-width: {SMALL}px; padding: 0 4px;
                         border-radius: 4px; }}
+    QToolBar QToolButton:checked {{ background: {c['panel2']}; border: 1px solid {c['accent']}; }}
+    QWidget#modeSeg {{ border: 1px solid {c['border']}; border-radius: 8px; }}
+    QToolButton#modeBtn {{ border: none; border-radius: 7px; padding: 0 12px; }}
+    QToolButton#modeBtn:checked {{ background: {c['accent']}; color: white; font-weight: 600; border: none; }}
+    QLabel#readout {{ background: {c['panel2']}; border-radius: 5px; padding: 2px 8px; }}
     QPushButton {{ min-height: {CTRL}px; padding: 0 12px; border: 1px solid {c['border']}; border-radius: 6px;
                   background: {c['panel2']}; }}
     QPushButton:hover {{ background: {c['hover']}; }}

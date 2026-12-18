@@ -91,6 +91,7 @@ def test_side_panel_visible_on_every_start(app, tmp_path, monkeypatch):
     from visorpericial.mainwindow import MainWindow
     for _ in range(2):
         w = MainWindow()
+        w.set_ui_mode("pericial", quiet=True)  # 0.11: el panel derecho es del modo Pericial
         w.show()
         app.processEvents()
         assert w.dock.isVisible() and w.panel_act.isChecked() and w.panel_btn.isChecked()

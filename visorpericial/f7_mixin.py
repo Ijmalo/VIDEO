@@ -10,13 +10,6 @@ from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox
 
 from .ui.feedback import toast
 
-WORKSPACES = [
-    ("reproduccion", "Reproducción (solo el vídeo)"),
-    ("analisis", "Análisis (archivos y ficha)"),
-    ("imagen", "Imagen (ajustes e histograma)"),
-    ("medicion", "Medición (Medir y marcadores)"),
-    ("exportacion", "Exportación (tramo)"),
-]
 DENSITIES = [("compacta", "Compacta"), ("normal", "Normal"), ("ampliada", "Ampliada")]
 
 
@@ -98,37 +91,6 @@ class F7Mixin:
             self._reverse_off()
 
     # ================================================================== espacios de trabajo
-    def apply_workspace(self, key: str):
-        docks = {"panel": self.dock, "files": self.files_dock, "markers": self.markers_dock,
-                 "hist": self.histogram_dock}
-        if key == "personalizado":
-            st = self.settings.value("workspace/custom")
-            if st is None:
-                QMessageBox.information(self, "Espacios de trabajo", "Aún no hay un espacio personalizado. Coloque los "
-                                                                     "paneles a su gusto y use «Guardar el actual como "
-                                                                     "personalizado».")
-                return
-            self.restoreState(st)
-            self.panel_act.setChecked(self.dock.isVisible())
-            self.ensure_on_screen()
-            return
-        show = {"reproduccion": set(), "analisis": {"panel", "files"}, "imagen": {"panel", "hist"},
-                "medicion": {"panel", "markers"}, "exportacion": {"panel", "files"}}[key]
-        for k, d in docks.items():
-            d.setVisible(k in show)
-        self.panel_act.setChecked("panel" in show)
-        tab = {"analisis": 1, "imagen": 0, "medicion": 3, "exportacion": 2}.get(key)
-        if tab is not None and not self.state.is_image:
-            self.tabs.setCurrentIndex(tab)
-        if key == "medicion":
-            self.markers_dock.raise_()
-        self.settings.setValue("workspace/last", key)
-        self.statusBar().showMessage(f"Espacio de trabajo: {dict(WORKSPACES)[key]}", 3000)
-
-    def save_custom_workspace(self):
-        self.settings.setValue("workspace/custom", self.saveState())
-        toast(self, "Espacio de trabajo", "Guardada la distribución actual como «Personalizado».")
-
     def ensure_on_screen(self):
         """Si la ventana quedó fuera de todos los monitores (p. ej. se desconectó el segundo), se trae al
         principal y se ajusta a su tamaño."""
