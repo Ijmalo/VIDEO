@@ -1949,6 +1949,7 @@ class MarksEditor(QDialog):
                 raise RuntimeError(why)
         details = self._details(o, eff)
         rot = self.rot
+        sanitize = ops.SANITIZE  # la preferencia al lanzar la exportación (R03)
 
         def sidecar_text(digest, checks):
             lines = [f"Imagen: {out.name}", f"SHA-256 imagen: {digest}",
@@ -2012,9 +2013,13 @@ class MarksEditor(QDialog):
 
             pub = EB.publish(img, out, o["fmt"], o["quality"], protect=[sel.src], cancelled=cancelled,
                              verify=verify, before_commit=before_commit,
-                             sidecar=None if o["protected"] else sidecar_text)
+                             sidecar=None if o["protected"] else sidecar_text, sanitize=sanitize)
             outs = [pub.path] + ([pub.sidecar] if pub.sidecar else [])
             res = ops.Result(outs, ["Visor Pericial", "marcas", sel.src])
+            if sanitize:
+                res.sanitized = True  # ya limpia antes de la huella: no se vuelve a tocar después de publicar
+                res.notes = "Metadatos eliminados de la copia (EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios)."
+
             res.hashes = {pub.path: pub.sha256}
             res.published = pub
             res.doc = doc_snapshot

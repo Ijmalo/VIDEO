@@ -118,3 +118,49 @@ def test_r02_ffmpeg_failure_leaves_everything(tmp_path, dirty_mp4, monkeypatch):
         ops.sanitize_output(str(out))
     assert out.read_bytes() == ob
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(["entrada.mp4", "vid.mp4"])
+
+
+# R03 · P1: el JPG de marcas cambiaba (limpieza) después de escribir su ficha y su huella
+from test_f4 import editor  # noqa: E402,F401
+
+
+@pytest.mark.parametrize("fmt", ["JPG", "PNG", "TIFF"])
+@pytest.mark.parametrize("sanitize", [True, False])
+def test_r03_marks_export_hash_matches_sidecar(editor, monkeypatch, fmt, sanitize):  # noqa: F811
+    if sanitize and not shutil.which("exiftool"):
+        pytest.skip("sin ExifTool")
+    from visorpericial import operations as ops
+    from visorpericial.annotations.model import Mark
+    from visorpericial.dialogs.annotate_dialog import ExportDialog
+    from visorpericial.dialogs.ops_dialogs import _hashing
+    from visorpericial.hashing import sha256
+    ed, app, tmp, host = editor
+    monkeypatch.setattr(ops, "SANITIZE", sanitize)
+    ed.doc.marks = [Mark("arrow", [[.1, .1], [.4, .4]])]
+    o = dict(ExportDialog(ed).options(), content="todo", protected=False, stamp=False, area="completa",
+             profile="personalizado", fmt=fmt, quality=90)
+    out = tmp / f"marcas.{fmt.lower()}"
+    res = _hashing(ed._export_job(o, out))()
+    final = sha256(str(out))
+    side = (tmp / (out.name + ".txt")).read_text(encoding="utf-8")
+    assert f"SHA-256 imagen: {final}" in side
+    assert res.published.sha256 == final == res.hashes[str(out)]
+    assert res.sanitized == sanitize
+
+
+def test_r03_failed_sanitize_keeps_previous_file(editor, monkeypatch):  # noqa: F811
+    from visorpericial import operations as ops
+    from visorpericial.dialogs.annotate_dialog import ExportDialog
+    ed, app, tmp, host = editor
+    out = tmp / "marcas.jpg"
+    out.write_bytes(b"anterior")
+    monkeypatch.setattr(ops, "SANITIZE", True)
+
+    def boom(p):
+        raise RuntimeError("exiftool falló")
+    monkeypatch.setattr(ops, "_sanitize_image", boom)
+    o = dict(ExportDialog(ed).options(), content="todo", protected=False, stamp=False, area="completa",
+             profile="personalizado", fmt="JPG", quality=90)
+    with pytest.raises(RuntimeError):
+        ed._export_job(o, out)()
+    assert out.read_bytes() == b"anterior" and not (tmp / "marcas.jpg.txt").exists()

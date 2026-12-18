@@ -43,6 +43,7 @@ class Published:
     size: tuple[int, int]
     checks: list[str] = field(default_factory=list)
     sidecar: str | None = None
+    sanitized: bool = False
 
 
 def save_image(img, tmp: Path, fmt: str, quality: int = 95):
@@ -56,12 +57,15 @@ def save_image(img, tmp: Path, fmt: str, quality: int = 95):
 
 
 def publish(img, out: Path, fmt: str = "PNG", quality: int = 95, protect: list[str] | None = None,
-            cancelled=None, verify=None, before_commit=None, sidecar=None) -> Published:
+            cancelled=None, verify=None, before_commit=None, sidecar=None, sanitize: bool = False) -> Published:
     """Prepara TODO en temporales privados de la misma carpeta y solo publica cuando todo está comprobado.
 
     `verify(tmp_path) -> list[str]`: comprobaciones sobre la copia reabierta (p. ej. cubiertas); lanza si falla.
     `before_commit()`: última comprobación del origen; lanza si cambió.
     `sidecar(digest, checks) -> str`: texto de la ficha .txt que acompaña a la imagen (se publica con ella).
+    `sanitize`: quitar los metadatos de la copia ANTES de comprobarla y de calcular su huella, para que la ficha,
+    el registro y el archivo publicado coincidan (revisión 0.11.0, R03: se limpiaba después de publicar y la
+    huella del JPG ya no era la de la ficha).
     Si el destino ya existía, se conserva aparte hasta terminar y se restaura si algo falla: nunca queda un
     archivo público sin verificar ni se pierde el anterior."""
     from PIL import Image
@@ -79,6 +83,10 @@ def publish(img, out: Path, fmt: str = "PNG", quality: int = 95, protect: list[s
     committed = False
     try:
         save_image(img, tmp, fmt, quality)
+        if sanitize:
+            from ..operations import _sanitize_image
+            _sanitize_image(tmp)
+            checks.append("metadatos eliminados antes de calcular la huella")
         if cancelled and cancelled():
             raise RuntimeError("Operación cancelada")
         with Image.open(tmp) as chk:
@@ -128,6 +136,7 @@ def publish(img, out: Path, fmt: str = "PNG", quality: int = 95, protect: list[s
     if backup is not None:
         backup.unlink(missing_ok=True)
     pub = Published(str(out), digest, img.size, checks)
+    pub.sanitized = bool(sanitize)
     pub.sidecar = str(side_dest) if side_dest is not None else None
     return pub
 
