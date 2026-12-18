@@ -184,7 +184,12 @@ class ContactSheetDialog(QDialog):
             después de muestrear, y solo se da por verificada si coinciden: tamaño y fecha iguales no bastan
             (revisión 0.11.0, R04: una foto sustituida conservando tamaño y fecha recibía la huella guardada de
             la anterior)."""
-            sha1 = read_hashes(srcs, cancelled)
+            try:
+                sha1 = read_hashes(srcs, cancelled)
+            except RuntimeError:
+                # cancelada después de publicar la hoja: queda registrada, pero sin dar ninguna fuente por buena
+                return {p: {"sha256": None, "verificada": False, "motivo": "comprobación de la huella cancelada"}
+                        for p in srcs}
             ident = {}
             for p in srcs:
                 a, b = sha0.get(p), sha1.get(p)

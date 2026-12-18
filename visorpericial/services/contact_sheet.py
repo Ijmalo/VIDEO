@@ -157,9 +157,26 @@ def build(samples: list[Sample], out: Path, cols: int = 4, fmt: str = "PNG", thu
         else:
             for t2, dest in ready:
                 guard.check_dest(dest, sources)
-            for t2, dest in ready:
-                os.replace(t2, dest)
-                outs.append(str(dest))
+            # todas o ninguna (revisión 0.11.0, R05): si falla la publicación de una página, se retiran las ya
+            # publicadas por ESTA operación y vuelven los archivos que había antes con esos nombres
+            published, backups = [], []
+            try:
+                for t2, dest in ready:
+                    if dest.exists():
+                        bk = dest.with_name(f".vp_bk_{uuid.uuid4().hex[:8]}__{dest.name}")
+                        os.replace(dest, bk)
+                        backups.append((bk, dest))
+                    os.replace(t2, dest)
+                    published.append(dest)
+            except BaseException:
+                for d in published:
+                    d.unlink(missing_ok=True)
+                for bk, d in backups:
+                    os.replace(bk, d)
+                raise
+            for bk, _d in backups:
+                bk.unlink(missing_ok=True)
+            outs += [str(d) for _t, d in ready]
     finally:
         tmp.unlink(missing_ok=True)
         for t2 in temps:

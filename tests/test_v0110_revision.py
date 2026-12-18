@@ -199,3 +199,73 @@ def test_r04_sheet_never_uses_stale_hash(win, monkeypatch, when):
 
 
 from test_v0110_auditoria import win  # noqa: E402,F401
+
+
+# R05 · P1: si falla la publicación de una página, no queda ninguna página suelta
+@pytest.mark.parametrize("fmt,ext", [("PNG", ".png"), ("JPEG", ".jpg")])
+def test_r05_failed_page_publish_rolls_back(tmp_path, monkeypatch, fmt, ext):
+    import os
+    from visorpericial.services import contact_sheet as CS
+    src = tmp_path / "f.png"
+    Image.new("RGB", (90, 60), "red").save(src)
+    out = tmp_path / f"batch{ext}"
+    prev = tmp_path / f"otra{ext}"
+    prev.write_bytes(b"ajeno")
+    real = os.replace
+    calls = []
+
+    def flaky(a, b):
+        if str(b).endswith(f"_p2{ext}"):
+            raise OSError("disco lleno")
+        calls.append(b)
+        return real(a, b)
+    monkeypatch.setattr(CS.os, "replace", flaky)
+    with pytest.raises(OSError):
+        CS.build([CS.Sample(str(src), None, "f")] * 600, out, cols=3, fmt=fmt, thumb_w=120)
+    left = sorted(p.name for p in tmp_path.iterdir())
+    assert left == sorted(["f.png", prev.name]) and prev.read_bytes() == b"ajeno"
+    assert calls  # la primera página llegó a publicarse y se retiró
+
+
+def test_r05_single_page_failure_restores_previous(tmp_path, monkeypatch):
+    import os
+    from visorpericial.services import contact_sheet as CS
+    src = tmp_path / "f.png"
+    Image.new("RGB", (90, 60), "red").save(src)
+    out = tmp_path / "hoja.png"
+    out.write_bytes(b"anterior")
+    real = os.replace
+
+    def flaky(a, b):
+        if str(a).startswith(str(tmp_path / ".vp_")) and Path(b) == out and not str(a).startswith(
+                str(tmp_path / ".vp_bk")):
+            raise OSError("fallo al publicar")
+        return real(a, b)
+    from pathlib import Path
+    monkeypatch.setattr(CS.os, "replace", flaky)
+    with pytest.raises(OSError):
+        CS.build([CS.Sample(str(src), None, "f")] * 3, out, cols=3, fmt="PNG", thumb_w=120)
+    assert out.read_bytes() == b"anterior"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["f.png", "hoja.png"]
+
+
+def test_r05_cancel_during_identification_logs_unverified(win, monkeypatch):
+    from visorpericial import hashing
+    from test_v0110_auditoria import _sheet_from_list
+    w, app, tmp = win
+    folder = tmp / "fotos"
+    folder.mkdir()
+    p = folder / "a.png"
+    Image.new("RGB", (90, 60), "red").save(p)
+    real = hashing.sha256_stable
+    n = {"k": 0}
+
+    def once_then_cancel(path, progress=None, cancelled=None):
+        n["k"] += 1
+        if n["k"] > 1:
+            raise RuntimeError("Operación cancelada")
+        return real(path)
+    monkeypatch.setattr(hashing, "sha256_stable", once_then_cancel)
+    got = _sheet_from_list(w, app, tmp, monkeypatch, [p])
+    e = got["det"]["entradas"][0]
+    assert e["identidad_verificada"] is False and "cancelada" in e["motivo"]
