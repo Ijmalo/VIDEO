@@ -37,7 +37,7 @@ En la pestaña **Actions** del repositorio, abra la última ejecución de «Comp
 - `VisorPericial-Windows-portable` (ZIP: descomprimir y abrir `VisorPericial.exe`)
 - `VisorPericial-macOS-AppleSilicon` (solo Apple Silicon; no hay versión para Mac con Intel)
 
-Al publicar una etiqueta `v0.1.0` se crea además una *Release* con los tres archivos.
+Al publicar una etiqueta `v0.1.0` se crea además una *Release* con los dos archivos.
 
 ## Desarrollo
 
