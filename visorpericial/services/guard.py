@@ -65,11 +65,50 @@ def same_file(a, b) -> bool:
         return False
 
 
+def _ident(st) -> tuple[int, int] | None:
+    return (st.st_dev, st.st_ino) if st.st_ino else None  # algunas unidades de red no dan identidad
+
+
 def is_protected(dest, sources: Iterable[str | None] = (), include_known: bool = True) -> bool:
-    cands = [s for s in sources if s]
+    """Mismo criterio que `same_file` contra cada candidato, pero sin resolver miles de rutas cada vez
+    (auditoría de rendimiento 0.11.0: 5.000 originales costaban 316 ms por comprobación):
+    - destino que existe: se compara su identidad en disco (dispositivo e i-nodo, como `samefile`) con la de
+      cada original; si la unidad no da identidad, la comparación completa de siempre;
+    - destino que aún no existe: solo puede coincidir por ruta; se compara la ruta absoluta y solo se resuelven
+      (enlaces, mayúsculas) los candidatos con el mismo nombre o que son enlaces."""
+    cands = [str(s) for s in sources if s]
     if include_known:
         cands += known()
-    return any(same_file(dest, s) for s in cands)
+    if not cands:
+        return False
+    dest = str(dest)
+    try:
+        dst = os.stat(dest)
+    except OSError:
+        dst = None
+    if dst is not None:
+        di = _ident(dst)
+        if di is None:
+            return any(same_file(dest, c) for c in cands)
+        for c in cands:
+            try:
+                st = os.stat(c)
+            except OSError:
+                continue
+            ci = _ident(st)
+            if ci == di or (ci is None and same_file(dest, c)):
+                return True
+        return False
+    d_abs = os.path.normcase(os.path.abspath(dest))
+    d_norm = _norm(dest)
+    names = {os.path.normcase(os.path.basename(d_abs)), os.path.normcase(os.path.basename(d_norm))}
+    for c in cands:
+        if os.path.normcase(os.path.abspath(c)) == d_abs:
+            return True
+        if os.path.normcase(os.path.basename(c)) in names or os.path.islink(c):
+            if _norm(c) == d_norm:
+                return True
+    return False
 
 
 def check_dest(dest, sources: Iterable[str | None] = (), include_known: bool = True) -> None:

@@ -290,3 +290,42 @@ def test_rapid_stepping_probes_only_where_it_stops(win, monkeypatch, audio_clips
     assert w.state.path == str(audio_clips[-1])
     assert seen and seen[-1] == str(audio_clips[-1]) and len(seen) <= 2
     assert w.state.info  # la ficha del archivo final está
+
+
+# Comprobación de destinos: más rápida y con el mismo criterio (alias, enlaces simbólicos y físicos)
+def test_guard_same_protection_with_aliases(tmp_path):
+    from visorpericial.services import guard
+    orig = tmp_path / "caso" / "original.mp4"
+    orig.parent.mkdir()
+    orig.write_bytes(b"x")
+    alias_dir = tmp_path / "alias"
+    alias_dir.symlink_to(orig.parent, target_is_directory=True)
+    hard = tmp_path / "duro.mp4"
+    os.link(orig, hard)
+    soft = tmp_path / "blando.mp4"
+    soft.symlink_to(orig)
+    dangling = tmp_path / "colgante.mp4"
+    dangling.symlink_to(tmp_path / "aun_no.mp4")
+    many = [str(tmp_path / f"otro_{i}.mp4") for i in range(3000)]
+    for dest, protected in ((orig, True), (alias_dir / "original.mp4", True), (hard, True), (soft, True),
+                            (tmp_path / "caso" / ".." / "caso" / "original.mp4", True),
+                            (tmp_path / "nuevo.mp4", False), (tmp_path / "caso" / "nuevo.mp4", False)):
+        assert guard.is_protected(dest, [str(orig)] + many, include_known=False) is protected, dest
+    # un original que es un enlace a un destino que aún no existe: escribir allí lo sustituiría
+    assert guard.is_protected(tmp_path / "aun_no.mp4", [str(dangling)], include_known=False)
+
+
+def test_guard_fast_with_5000_originals(tmp_path):
+    import time
+    from visorpericial.services import guard
+    src = tmp_path / "s.mp4"
+    src.write_bytes(b"x")
+    cands = []
+    for i in range(5000):
+        p = tmp_path / f"f_{i:05d}.mp4"
+        os.link(src, p) if i % 2 else p.write_bytes(b"y")
+        cands.append(str(p))
+    for dest in (tmp_path / "salida.mp4", Path(__file__)):
+        t = time.perf_counter()
+        assert not guard.is_protected(dest, cands, include_known=False)
+        assert time.perf_counter() - t < 0.25  # antes ~0,3 s; ahora ~5 ms (límite holgado)
