@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QKeySequence
+from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
                                QDoubleSpinBox,
                                QFileDialog, QFrame, QListWidget,
@@ -122,51 +122,118 @@ def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name:
 
 
 class _Transport(QWidget):
-    """Barra inferior del vídeo. Si la ventana es estrecha (portátiles de 1280-1366 px con el panel
-    abierto) pasa a dos filas en lugar de obligar a la ventana a ser más ancha que la pantalla."""
+    """Barra inferior del vídeo. Nunca obliga a la ventana a ser más ancha que la pantalla (auditoría 0.10.1,
+    U01): según el ancho disponible va en una fila, en dos (información arriba; botones y controles abajo) o en
+    tres. Las lecturas opcionales (posición del puntero, Δ, tipo de fotograma) se ocultan antes que los
+    botones, y la lanzadera (Jog/Shuttle) va siempre en su propia fila plegable."""
 
     def __init__(self):
         super().__init__()
         self.info_w, self.tr_w, self.rt_w = QWidget(), QWidget(), QWidget()
+        self.jog_w: QWidget | None = None
+        self.optional: list[tuple[QWidget, object]] = []  # (widget, «¿permitido ahora?»), por prioridad
         self.grid = QGridLayout(self)
         self.grid.setContentsMargins(12, 8, 12, 8)
         self.grid.setHorizontalSpacing(8)
         self.grid.setVerticalSpacing(6)
-        self._two = None
+        self._rows = None
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
 
-    def _wide_need(self) -> int:
-        m = self.grid.contentsMargins()
-        return (self.info_w.minimumSizeHint().width() + self.tr_w.minimumSizeHint().width()
-                + self.rt_w.minimumSizeHint().width()
-                + 3 * 8 + m.left() + m.right())
+    def _w(self, w: QWidget) -> int:
+        return w.minimumSizeHint().width()
 
-    def arrange(self, two: bool = False):
-        if two == self._two:
-            return
-        self._two = two
-        for w in (self.info_w, self.tr_w, self.rt_w):
-            self.grid.removeWidget(w)
-        for c in range(5):
-            self.grid.setColumnStretch(c, 0)
-        if two:
-            self.grid.addWidget(self.info_w, 0, 0, 1, 3, Qt.AlignLeft)
-            self.grid.addWidget(self.tr_w, 1, 0, Qt.AlignLeft)
-            self.grid.setColumnStretch(1, 1)
-            self.grid.addWidget(self.rt_w, 1, 2, Qt.AlignRight)
-        else:
-            self.grid.addWidget(self.info_w, 0, 0)
-            self.grid.setColumnStretch(1, 1)
-            self.grid.addWidget(self.tr_w, 0, 2)
-            self.grid.setColumnStretch(3, 1)
-            self.grid.addWidget(self.rt_w, 0, 4)
+    def _core(self, w: QWidget) -> int:
+        """Ancho mínimo de una parte sin sus lecturas opcionales visibles."""
+        n = self._w(w)
+        lay = w.layout()
+        for o, _ok in self.optional:
+            if o.isVisibleTo(self) and o.parentWidget() is w:
+                n -= o.width() + (lay.spacing() if lay else 0)
+        return n
+
+    def _need(self, rows: int, core: bool = False) -> int:
+        f = self._core if core else self._w
         m = self.grid.contentsMargins()
-        narrow = max(self.info_w.minimumSizeHint().width(),
-                     self.tr_w.minimumSizeHint().width() + self.rt_w.minimumSizeHint().width() + 8)
-        self.setMinimumWidth(narrow + m.left() + m.right())
+        sp = self.grid.horizontalSpacing()
+        i, t, r = f(self.info_w), f(self.tr_w), f(self.rt_w)
+        n = {1: i + t + r + 2 * sp, 2: max(i, t + r + sp), 3: max(i, t, r)}[rows]
+        return n + m.left() + m.right()
+
+    def minimumSizeHint(self):  # noqa: N802 (API de Qt)
+        s = super().minimumSizeHint()
+        return QSize(self._need(3, core=True), s.height())
+
+    def set_jog(self, jog: QWidget):
+        self.jog_w = jog
+        self._rows = None
+        self.arrange()
+
+    def arrange(self, rows: int = 1):
+        if rows != self._rows:
+            self._rows = rows
+            for w in (self.info_w, self.tr_w, self.rt_w) + ((self.jog_w,) if self.jog_w else ()):
+                self.grid.removeWidget(w)
+            for c in range(5):
+                self.grid.setColumnStretch(c, 0)
+            if rows == 1:
+                self.grid.addWidget(self.info_w, 0, 0)
+                self.grid.setColumnStretch(1, 1)
+                self.grid.addWidget(self.tr_w, 0, 2)
+                self.grid.setColumnStretch(3, 1)
+                self.grid.addWidget(self.rt_w, 0, 4)
+                last = 1
+            elif rows == 2:
+                self.grid.addWidget(self.info_w, 0, 0, 1, 3, Qt.AlignLeft)
+                self.grid.addWidget(self.tr_w, 1, 0, Qt.AlignLeft)
+                self.grid.setColumnStretch(1, 1)
+                self.grid.addWidget(self.rt_w, 1, 2, Qt.AlignRight)
+                last = 2
+            else:
+                self.grid.addWidget(self.info_w, 0, 0, Qt.AlignLeft)
+                self.grid.addWidget(self.tr_w, 1, 0, Qt.AlignLeft)
+                self.grid.addWidget(self.rt_w, 2, 0, Qt.AlignLeft)
+                self.grid.setColumnStretch(0, 1)
+                last = 3
+            if self.jog_w is not None:
+                self.grid.addWidget(self.jog_w, last, 0, 1, 5, Qt.AlignCenter)
+            self.updateGeometry()
+
+    def _plan(self, width: int) -> tuple[int, list[bool]]:
+        """Filas y lecturas opcionales visibles para un ancho, calculado SIN tocar los widgets (cambiar la
+        visibilidad para medir provocaba un bucle de recolocaciones con escalas de pantalla altas)."""
+        m = self.grid.contentsMargins()
+        sp = self.grid.horizontalSpacing()
+        core = {id(p): self._core(p) for p in (self.info_w, self.tr_w, self.rt_w)}
+        extra = {id(p): 0 for p in (self.info_w, self.tr_w, self.rt_w)}
+
+        def need(rows):
+            i, t, r = (core[id(p)] + extra[id(p)] for p in (self.info_w, self.tr_w, self.rt_w))
+            return {1: i + t + r + 2 * sp, 2: max(i, t + r + sp), 3: max(i, t, r)}[rows] + m.left() + m.right()
+        rows = 1 if width >= need(1) else 2 if width >= need(2) else 3
+        vis = []
+        for o, ok in self.optional:
+            parent = o.parentWidget()
+            add = o.width() + ((parent.layout().spacing() if parent and parent.layout() else 0))
+            if ok() and parent is not None and id(parent) in extra:
+                extra[id(parent)] += add
+                if need(rows) <= width:
+                    vis.append(True)
+                    continue
+                extra[id(parent)] -= add
+            vis.append(False)
+        return rows, vis
+
+    def relayout(self, width: int | None = None):
+        width = self.width() if width is None else width
+        rows, vis = self._plan(width)
+        for (o, _ok), v in zip(self.optional, vis):
+            if o.isVisibleTo(self) != v:
+                o.setVisible(v)
+        self.arrange(rows)
 
     def resizeEvent(self, e):
-        self.arrange(e.size().width() < self._wide_need())
         super().resizeEvent(e)
+        self.relayout(e.size().width())
 
 
 class WrapLabel(QLabel):
@@ -239,13 +306,27 @@ class _PhotoBar(QWidget):
         lay = self.layout()
         if lay is None:
             return
-        for w, _ok in self.optional:
-            w.setVisible(False)
         used = lay.minimumSize().width()
+        for w, _ok in self.optional:
+            if w.isVisibleTo(self):
+                used -= w.width() + lay.spacing()
         for w, ok in self.optional:
-            if ok() and used + w.width() + lay.spacing() <= self.width():
-                w.setVisible(True)
+            v = bool(ok()) and used + w.width() + lay.spacing() <= self.width()
+            if v:
                 used += w.width() + lay.spacing()
+            if w.isVisibleTo(self) != v:  # solo lo que cambia (evita bucles de recolocación)
+                w.setVisible(v)
+
+    def minimumSizeHint(self):  # noqa: N802 (API de Qt)
+        """El mínimo NO cuenta las lecturas opcionales: si no caben se ocultan (antes las contaba y la barra
+        impedía estrechar la ventana: auditoría 0.10.1, U01)."""
+        s = super().minimumSizeHint()
+        lay = self.layout()
+        w = s.width()
+        for o, _ok in self.optional:
+            if o.isVisibleTo(self):
+                w -= o.width() + (lay.spacing() if lay else 0)
+        return QSize(max(0, w), s.height())
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
@@ -287,6 +368,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._jobs: list = []
         self._info_dlg = None
         self._fs_restore: dict = {}
+        self._auto_hidden: set[str] = set()  # paneles ocultados porque no cabían (no es preferencia del usuario)
         self.segments: list[tuple[int, int]] = []
         self.scenes: list[float] = []
         self.events: list[tuple[float, float, str]] = []
@@ -498,7 +580,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tr.addWidget(self.new_tab_btn)
         self.tabs_hint = QLabel("Sin archivos abiertos · pulse + o arrastre aquí fotos y vídeos")
         self.tabs_hint.setObjectName("muted")
-        tr.addWidget(self.tabs_hint)
+        self.tabs_hint.setMinimumWidth(0)  # se recorta en una ventana estrecha (no la ensancha: U01)
+        self.tabs_hint.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        tr.addWidget(self.tabs_hint, 1)
         tr.addStretch(1)
         self.docs: list[dict] = []  # una entrada por pestaña: ruta y estado guardado
         self._cur_doc = -1
@@ -626,7 +710,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         rt.addWidget(self.vol)
         self.fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
         rt.addWidget(self.fs_btn)
-        self._build_jog(rt)
+        self._build_jog(None)
+        self.transport.set_jog(self.jog)
+        per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
+        for wdg in (self.video_pix, self.delta_chip, self.type_chip):
+            sp = wdg.sizePolicy()
+            sp.setRetainSizeWhenHidden(False)
+            wdg.setSizePolicy(sp)
+            self.transport.optional.append((wdg, per))
         self.transport.arrange()
         v.addWidget(self.transport)
         self.photo_bar = self._build_photo_bar()
@@ -710,7 +801,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         outer.addStretch(1)
         card = QFrame()
         card.setObjectName("card")
-        card.setFixedWidth(520)
+        card.setMaximumWidth(520)  # se estrecha en pantallas pequeñas (U01)
+        card.setMinimumWidth(300)
         cl = QVBoxLayout(card)
         cl.setContentsMargins(24, 24, 24, 24)
         cl.setSpacing(12)
@@ -748,7 +840,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         hl.addStretch(1)
         outer.addLayout(hl)
         outer.addStretch(2)
-        return w
+        # con desplazamiento: en pantallas bajas (1366×768 al 125-150 %) la bienvenida obligaba a la ventana
+        # a ser más alta que la pantalla (U01)
+        sa = QScrollArea()
+        sa.setObjectName("welcomeScroll")
+        sa.setFrameShape(QFrame.NoFrame)
+        sa.setWidgetResizable(True)
+        sa.setWidget(w)
+        return sa
 
     def _refresh_welcome(self):
         while self.recent_box.count():
@@ -1231,10 +1330,104 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def set_files_visible(self, on: bool):
         """Panel izquierdo entero (Archivos y Marcadores). Se recuerda por separado en cada modo."""
         self.files_btn.setChecked(on)
+        self._auto_hidden.discard("left")
         if on == self.files_dock.isVisible():
             return
         self.files_dock.setVisible(on)
         self.settings.setValue(self._left_key(), "true" if on else "false")
+        if on:
+            self._panel_pref = "left"
+            QTimer.singleShot(0, lambda: self._fit_to_screen(prefer="left"))
+
+    # ------------------------------------------------------------------ la ventana siempre cabe (U01)
+    def _avail(self):
+        """Área útil de la pantalla de la ventana, descontando el marco del sistema."""
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        av = scr.availableGeometry()
+        fg = self.frameGeometry()
+        fw, fh = max(0, fg.width() - self.width()), max(0, fg.height() - self.height())
+        return av, av.width() - fw, av.height() - fh
+
+    def _min_w(self) -> int:
+        lay = self.layout()
+        if lay is not None:
+            lay.invalidate()  # sin activate(): no se recoloca nada aquí, solo se vuelve a medir
+        return self.minimumSizeHint().width()
+
+    def _set_right_shown(self, on: bool):
+        """Panel derecho sin tocar la preferencia del usuario (lo usa el ajuste automático)."""
+        self.dock.setVisible(on)
+        for w in (self.panel_btn, self.panel_act):
+            w.blockSignals(True)
+            w.setChecked(on)
+            w.blockSignals(False)
+
+    def _fit_to_screen(self, prefer: str | None = None):
+        """La ventana nunca es mayor que la pantalla (auditoría 0.10.1, U01). Si los dos paneles laterales no
+        caben junto al visor, se oculta uno (el que no se acaba de abrir; primero el izquierdo) y se avisa; se
+        vuelve a mostrar solo cuando hay sitio otra vez. Después se ajustan tamaño y posición al área útil."""
+        if getattr(self, "_fitting", False) or self.isFullScreen() or not hasattr(self, "dock"):
+            return
+        self._fitting = True
+        try:
+            av, aw, ah = self._avail()
+            panels = {"left": (self.files_dock, lambda on: (self.files_dock.setVisible(on),
+                                                             self.files_btn.setChecked(on))),
+                      "right": (self.dock, self._set_right_shown)}
+            hidden_now = []
+            # se oculta primero el que el usuario NO acaba de abrir
+            keep = prefer or getattr(self, "_panel_pref", None)
+            for k in (["right", "left"] if keep == "left" else ["left", "right"]):
+                if self._min_w() <= aw:
+                    break
+                dock, setter = panels[k]
+                if dock.isVisible() and k != prefer:
+                    setter(False)
+                    self._auto_hidden.add(k)
+                    hidden_now.append(k)
+            if self._min_w() > aw and prefer and panels[prefer][0].isVisible():
+                panels[prefer][1](False)  # ni solo cabe: se queda cerrado
+                self._auto_hidden.add(prefer)
+                hidden_now.append(prefer)
+            if prefer is None:  # ¿hay sitio para volver a mostrar lo que se ocultó automáticamente?
+                for k in [k for k in ("right", "left") if k in self._auto_hidden]:
+                    if k == "right" and self.ui_mode != "pericial":
+                        self._auto_hidden.discard(k)
+                        continue
+                    dock, setter = panels[k]
+                    # se estima sin mostrarlo (mostrar y volver a ocultar movía la ventana en cada pasada)
+                    extra = max(dock.minimumSizeHint().width(), dock.minimumWidth()) + 8
+                    if self._min_w() + extra <= min(aw, self.width()):
+                        setter(True)
+                        self._auto_hidden.discard(k)
+            if hidden_now and self.isVisible():
+                names = {"left": "izquierdo (archivos)", "right": "derecho (herramientas)"}
+                toast(self, "Paneles", "No caben los dos paneles en esta pantalla: se ha ocultado el panel "
+                                       + " y el ".join(names[k] for k in hidden_now)
+                                       + ". Vuelve a aparecer cuando haya sitio.", level="info")
+            self._clamp_geometry()
+        finally:
+            self._fitting = False
+        # Qt aplica el nuevo mínimo (tras ocultar un panel) un poco después: segunda pasada de tamaño
+        QTimer.singleShot(60, self._clamp_geometry)
+
+    def _clamp_geometry(self):
+        """Tamaño y posición de la ventana dentro del área útil de su pantalla."""
+        if self.isFullScreen() or self.isMaximized() or getattr(self, "_clamping", False):
+            return
+        self._clamping = True
+        try:
+            av, aw, ah = self._avail()
+            w, h = min(self.width(), aw), min(self.height(), ah)
+            if (w, h) != (self.width(), self.height()):
+                self.resize(w, h)
+            fg = self.frameGeometry()
+            x = min(max(fg.x(), av.x()), av.x() + max(0, av.width() - fg.width()))
+            y = min(max(fg.y(), av.y()), av.y() + max(0, av.height() - fg.height()))
+            if (x, y) != (fg.x(), fg.y()):
+                self.move(x, y)
+        finally:
+            self._clamping = False
 
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
         w = QWidget()
@@ -1787,6 +1980,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.panel_act.setShortcut(QKeySequence("P"))
         self.panel_act.setChecked(True)
         self.panel_act.toggled.connect(self.dock.setVisible)
+        # el ajuste va DESPUÉS de que el botón y la acción terminen de sincronizarse (si se hace dentro de la
+        # misma señal, el botón vuelve a marcar la acción y se entra en un bucle)
+        self.panel_act.toggled.connect(lambda on: (self._auto_hidden.discard("right"),
+                                                   on and setattr(self, "_panel_pref", "right"),
+                                                   on and QTimer.singleShot(
+                                                       0, lambda: self._fit_to_screen(prefer="right"))))
         self.panel_act.toggled.connect(self.panel_btn.setChecked)
         self.panel_btn.toggled.connect(self.panel_act.setChecked)
         v.addAction(self.panel_act)
@@ -1898,6 +2097,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         super().resizeEvent(e)
         from .ui.feedback import _relayout
         _relayout(self)
+        too_big = False
+        if not getattr(self, "_fitting", False) and not getattr(self, "_clamping", False) and self.isVisible():
+            _av, aw, ah = self._avail()
+            too_big = e.size().width() > aw or e.size().height() > ah
+        if (self._auto_hidden or too_big) and not getattr(self, "_fitting", False):
+            if not hasattr(self, "_refit_timer"):
+                self._refit_timer = QTimer(self, singleShot=True, interval=300, timeout=self._fit_to_screen)
+            self._refit_timer.start()
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._fit_to_screen)
 
     # ================================================================== caso
     def _load_case(self) -> CaseFolder:
@@ -2878,6 +3089,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.time_chip.setText("Imagen fija")
             for wdg in (self.delta_chip, self.type_chip, self.dup_chip):
                 wdg.hide()
+            self._chips_on = False
             if self.frame_spin.value() != 0 or self.total_lbl.text() != "/ 0":
                 self.frame_spin.blockSignals(True)
                 self.frame_spin.setValue(0)
@@ -2887,8 +3099,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.hud.adjustSize()
             self._photo_bar_update()
             return
-        self.delta_chip.show()
-        self.type_chip.show()
+        if not getattr(self, "_chips_on", False):
+            self._chips_on = True
+            self.transport.relayout()  # Δ y tipo vuelven si caben (y si el modo los muestra)
         st = media.start_time(self.state.info) if self.state.info else 0.0
         self.time_chip.setText(human_time(t))
         self.time_chip.setToolTip(f"t = {t:.6f} s · PTS {t + st:.6f}")
@@ -3758,11 +3971,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         except RuntimeError:
             self.marks_editor = None
             return True
-        same_case = str(sel.case_root) == str(self.case.root)
+        root = getattr(sel, "case_root", None)
+        same_case = root is None or str(root) == str(self.case.root)
         # misma imagen = mismo caso, mismo archivo Y la misma versión del archivo (firma), y en vídeo la
         # misma pista y fotograma (auditoría 0.10.1, A02: el editor del caso A se reactivaba desde el caso B)
         same = same_case and sel.src == self.state.path and (
-            not sel.sig or not self.state.file_sig or sel.sig == self.state.file_sig)
+            not getattr(sel, "sig", None) or not self.state.file_sig or sel.sig == self.state.file_sig)
         if same and sel.kind == "video":
             vs = (media.main_video_stream(self.state.info or {}) or {}).get("index")
             same = sel.ordinal == self.current_frame() and sel.stream_index == vs
@@ -3773,7 +3987,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if ed.has_changes():
             where = (f"{Path(sel.src).name}" + (f", fotograma {sel.ordinal}" if sel.kind == "video" else ""))
             if not same_case:
-                where += f", del caso «{Path(sel.case_root).name}»"
+                where += f", del caso «{Path(root).name}»"
             box = QMessageBox(QMessageBox.Question, "Añadir marcas",
                               f"El editor de marcas abierto tiene cambios en otra imagen ({where}). "
                               + ("Esos cambios pertenecen a OTRO caso y no se pasarán a este. " if not same_case
@@ -4961,10 +5175,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._update_status_chips()
         if hasattr(self, "photo_bar"):
             self.photo_bar.relayout()
-        for w in (getattr(self, "video_pix", None), getattr(self, "snap_btn", None),
-                  getattr(self, "delta_chip", None), getattr(self, "type_chip", None)):
-            if w is not None:
-                w.setVisible(per)
+        if getattr(self, "snap_btn", None) is not None:
+            self.snap_btn.setVisible(per)
+        if hasattr(self, "transport"):
+            self.transport.relayout()  # lecturas opcionales según el modo y el ancho
         if not per and hasattr(self, "dup_chip"):
             self.dup_chip.hide()
         # menús: lo pericial se oculta (y sus atajos dejan de funcionar)
@@ -4972,6 +5186,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         for top in mb.actions():
             self._mode_menu_visibility(top, per)
         self._menu_state()
+        self._auto_hidden.clear()
+        QTimer.singleShot(0, self._fit_to_screen)
 
     def _mode_menu_visibility(self, act: QAction, per: bool):
         text = act.text().replace("&", "")
@@ -5137,6 +5353,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         img = bool(self.state.path) and self.state.is_image
         self.timeline.setVisible(not img)
         self.transport.setVisible(not img)
+        if self.isVisible():
+            QTimer.singleShot(0, self._fit_to_screen)  # bienvenida, foto y vídeo no miden lo mismo
         self.photo_bar.setVisible(img)
         per = getattr(self, "ui_mode", "pericial") == "pericial"
         for a in self._video_tb:

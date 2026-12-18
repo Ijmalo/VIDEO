@@ -357,3 +357,64 @@ def test_a06_source_changed_during_sheet_is_marked_unverified(win, monkeypatch):
     e = got["det"]["entradas"][0]
     assert e["sha256"] is None and e["identidad_verificada"] is False
     assert "SIN VERIFICAR" in got["res"].notes
+
+
+# U01 · P1: la ventana nunca es mayor que el área útil de la pantalla
+def test_u01_window_always_fits_screen(win):
+    """En la pantalla de pruebas (800×600 en la plataforma «offscreen»): vídeo y foto grande, los dos modos,
+    abriendo los dos paneles, con la lanzadera y pidiendo un tamaño enorme. Los bordes quedan dentro y los
+    botones básicos siguen accesibles."""
+    import subprocess
+    from visorpericial import tools
+    w, app, tmp = win
+    av = w.screen().availableGeometry()
+    big = tmp / "grande.jpg"
+    Image.new("RGB", (6000, 4000), (40, 90, 120)).save(big)
+    video = tmp / "v.mp4"
+    subprocess.run([tools.ffmpeg(), "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=d=2:s=640x360:r=25",
+                    "-c:v", "libx264", str(video)], check=True)
+    seen = []
+
+    def check(tag):
+        _pump(app, 60)
+        fg = w.frameGeometry()
+        assert av.contains(fg), f"{tag}: ventana {fg} fuera de {av}"
+        assert w.minimumSizeHint().width() <= av.width(), tag
+        for b in (w.play_btn,) if not w.state.is_image else (w.photo_fs_btn,):
+            assert b.isVisibleTo(w), f"{tag}: falta un botón básico"
+        seen.append(tag)
+    for mode in ("ver", "pericial"):
+        w.set_ui_mode(mode, quiet=True)
+        w.open_file(str(video))
+        check(f"{mode} vídeo")
+        w.set_files_visible(True)
+        check(f"{mode} vídeo con panel izquierdo")
+        if mode == "pericial":
+            w.panel_act.setChecked(False)
+            _pump(app, 5)
+            w.panel_act.setChecked(True)
+            check("pericial vídeo con panel derecho")
+        w.set_jog_visible(True)
+        check(f"{mode} lanzadera")
+        w.set_jog_visible(False)
+        w.open_file(str(big))
+        check(f"{mode} foto grande")
+        w.resize(5000, 5000)
+        check(f"{mode} tamaño enorme")
+    assert len(seen) == 11
+
+
+def test_u01_bars_fold_instead_of_widening(win):
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    t = w.transport
+    w.set_jog_visible(True)
+    _pump(app, 5)
+    # la barra de vídeo cabe en tres filas estrechas; la lanzadera tiene su propia fila
+    assert t.minimumSizeHint().width() <= 680
+    t.relayout(500)
+    assert t._rows == 3
+    t.relayout(3000)
+    assert t._rows == 1
+    assert w.photo_bar.minimumSizeHint().width() <= 720
+    w.set_jog_visible(False)

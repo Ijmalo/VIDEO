@@ -47,7 +47,7 @@ class MpvWidget(QOpenGLWidget):
 
     def __init__(self, parent=None, hwdec: str = "auto-safe"):
         super().__init__(parent)
-        self.setMinimumSize(320, 180)
+        self.setMinimumSize(240, 90)  # 0.11: cabe en portátiles al 150 % (U01)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
         self.setAcceptDrops(True)

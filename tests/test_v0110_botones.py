@@ -184,7 +184,10 @@ def _exercise(w, app, where: str):
     hook = sys.excepthook
     sys.excepthook = lambda t, v, tb: errors.append(f"{where}: {t.__name__}: {v}")
     try:
+        from shiboken6 import isValid
         for b in _own_buttons(w):
+            if not isValid(b) or not b.isVisibleTo(w):  # lo cerró o lo quitó un botón anterior (avisos, listas)
+                continue
             name = _label(b)
             assert _connected(b), f"{where}: el botón «{name}» no tiene nada conectado"
             before = b.isChecked() if b.isCheckable() else None

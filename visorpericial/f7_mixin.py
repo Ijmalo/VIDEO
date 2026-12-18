@@ -4,7 +4,7 @@ Jog/Shuttle e inversa sin recodificar, espacios de trabajo, ventana siempre dent
 densidades de interfaz, nombres accesibles, paleta de comandos, centro de tareas y comparación multicámara."""
 from __future__ import annotations
 
-from PySide6.QtCore import QRect
+from PySide6.QtCore import QRect, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox
 
@@ -21,11 +21,14 @@ class F7Mixin:
         self.jog.step.connect(lambda d: self.state.path and not self.state.is_image and self.step(d))
         self.jog.shuttle.connect(self._on_shuttle)
         self.jog.setVisible(str(self.settings.value("ui/jog", "false")).lower() == "true")
-        layout.insertWidget(0, self.jog)
+        if layout is not None:  # 0.11: la barra de vídeo le da su propia fila (no ensancha la ventana)
+            layout.insertWidget(0, self.jog)
         self._reverse = False
 
     def set_jog_visible(self, on: bool):
         self.jog.setVisible(on)
+        if hasattr(self, "_fit_to_screen"):
+            QTimer.singleShot(0, self._fit_to_screen)
         self.settings.setValue("ui/jog", "true" if on else "false")
         self.transport.arrange()
 
@@ -100,11 +103,13 @@ class F7Mixin:
         fg = self.frameGeometry()
         visible = any(s.availableGeometry().intersected(fg).width() >= 120
                       and s.availableGeometry().intersected(fg).height() >= 80 for s in screens)
-        if visible:
-            return
-        av: QRect = QGuiApplication.primaryScreen().availableGeometry()
-        w, h = min(fg.width(), av.width()), min(fg.height(), av.height())
-        self.setGeometry(av.x() + (av.width() - w) // 2, av.y() + (av.height() - h) // 2, w, h)
+        if not visible:
+            av: QRect = QGuiApplication.primaryScreen().availableGeometry()
+            w, h = min(fg.width(), av.width()), min(fg.height(), av.height())
+            self.setGeometry(av.x() + (av.width() - w) // 2, av.y() + (av.height() - h) // 2, w, h)
+        # Verse un trozo no basta (U01): la ventana entera, con sus bordes, debe caber en el área útil.
+        if hasattr(self, "_fit_to_screen"):
+            self._fit_to_screen()
 
     # ================================================================== accesibilidad
     def set_density(self, key: str):

@@ -245,7 +245,8 @@ def test_modes_show_and_hide(win):
     assert ops.MODE == "rapido" and w.modality == "vista"
     w.set_ui_mode("pericial", quiet=True)
     app.processEvents()
-    assert w.dock.isVisible() and w.case_btn.isVisibleTo(w) and w.info_btn.isVisibleTo(w)
+    # (los botones pueden ir al desplegable «»» de la barra en la pantalla pequeña de pruebas: se mira la acción)
+    assert w.dock.isVisible() and all(a.isVisible() for a in w._pericial_tb)
     assert w.left_tabs.isTabVisible(1) and caso.isVisible()
     assert ops.MODE == "pericial" and w.modality == "analisis"
     assert w.settings.value("ui/mode") == "pericial"
