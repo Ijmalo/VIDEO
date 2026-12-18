@@ -453,6 +453,21 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     # ================================================================== reproductores (uno por pestaña)
     MAX_PLAYERS = 8
 
+    def _max_players(self) -> int:
+        """Tope de reproductores según el perfil de rendimiento (auditoría de rendimiento 0.11.0: 8 reproductores
+        con 200 MiB de caché hacia atrás cada uno suman hasta 1,6 GiB de límites)."""
+        from .services import perf
+        return max(1, min(self.MAX_PLAYERS, perf.resolve(getattr(self, "perf_key", "auto")).players))
+
+    def _set_back_cache(self, v, active: bool):
+        """La pestaña visible conserva 200 MiB de caché hacia atrás (retroceder sin releer); las demás, poca."""
+        from .services import perf
+        try:
+            v.player["demuxer-max-back-bytes"] = (200 * perf.MiB if active else
+                                                   perf.resolve(getattr(self, "perf_key", "auto")).back_cache_inactive)
+        except Exception:
+            pass
+
     def _new_view(self) -> MpvWidget:
         """Crea un reproductor. Sus señales solo cuentan mientras es el visible."""
         v = MpvWidget(self, hwdec="auto-safe" if self.settings.value("hwdec", True, bool) else "no")
@@ -490,6 +505,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.view = v
         self.p = v.player
         v.last_used = time.monotonic()
+        self._set_back_cache(old, False)
+        self._set_back_cache(v, True)
         self.view_stack.setCurrentWidget(v)
         self.hud.setParent(v)
         self.hud.move(12, 12)
@@ -526,7 +543,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if free:
             v = free[0]
         else:
-            if len(self._views) >= self.MAX_PLAYERS:
+            if len(self._views) >= self._max_players():
                 victims = sorted((x for x in self._views if x is not self.view), key=lambda x: x.last_used)
                 if victims:
                     self._drop_view(victims[0])
@@ -539,6 +556,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _loadfile(self, path: str, **kw):
         """loadfile en el reproductor visible, anotando qué tiene cargado."""
         self.view.loaded_path = path
+        if getattr(self, "diag", None) is not None:
+            self.diag.on_load(path, self.view)
         self.p.loadfile(path, **kw)
 
     # ================================================================== construcción
@@ -2091,6 +2110,17 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         h.addAction("¿Qué es cada cosa? (glosario)", self.show_glossary, "F1")
         h.addAction("Tipos de fotograma (I, P, B): qué puedo hacer con cada uno…", self.show_frame_types)
         h.addAction("Aceleración por hardware…", self.show_hw)
+        h.addSeparator()
+        from .services.diag import Diag
+        self.diag = Diag(self, config_dir() / "diagnostico")
+        da = h.addAction("Diagnóstico de rendimiento (anónimo)")
+        da.setCheckable(True)
+        da.setToolTip("Anota tiempos de apertura, fotogramas descartados, decodificador y memoria, sin rutas ni "
+                      "imágenes, en la carpeta de configuración (diagnostico). Solo mientras esté marcado.")
+        da.toggled.connect(self.diag.set_enabled)
+        h.addAction("Abrir la carpeta del diagnóstico", lambda: (self.diag.folder.mkdir(parents=True, exist_ok=True),
+                                                               QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.diag.folder)))))
+        h.addSeparator()
         h.addAction(f"Acerca de {APP_NAME}", self.about)
         self._toggle_hud(self.hud_act.isChecked())
 
@@ -5384,6 +5414,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.strips.budget = perf.resolve(key).cache_bytes
         self.strips.trim(keep=self.state.path)
         self.sched._pump()
+        while len(self._views) > self._max_players():  # menos pestañas con reproductor: se liberan las más viejas
+            victims = sorted((x for x in self._views if x is not self.view), key=lambda x: x.last_used)
+            if not victims:
+                break
+            self._drop_view(victims[0])
         toast(self, "Rendimiento", f"{perf.LABELS[key]}: {perf.resolve(key).description}")
 
     def _toggle_cache_persist(self, on: bool):

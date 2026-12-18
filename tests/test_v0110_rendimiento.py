@@ -340,3 +340,29 @@ def test_about_shows_commit(win, monkeypatch):
     assert got and "Commit:" in got[0]
     import visorpericial
     assert visorpericial.build_commit() != ""
+
+
+def test_diag_writes_no_paths(win, media_dir, tmp_path):
+    import json
+    from test_v0110_auditoria import _pump, _video
+    w, app, tmp = win
+    w.diag.folder = tmp_path / "diag"
+    w.diag.set_enabled(True)
+    _video(w, app, media_dir)
+    w.diag._write({"evento": "prueba"})
+    w.p.pause = False
+    w.diag._tick()
+    w.diag._tick()
+    w.diag.set_enabled(False)
+    lines = [json.loads(x) for f in (tmp_path / "diag").iterdir() for x in f.read_text().splitlines()]
+    assert lines and lines[0]["evento"] == "inicio"
+    text = json.dumps(lines)
+    assert str(media_dir) not in text and "cfr" not in text
+
+
+def test_players_follow_performance_profile(win):
+    w, app, tmp = win
+    w.set_perf_profile("economico")
+    assert w._max_players() == 3
+    w.set_perf_profile("alto")
+    assert w._max_players() == 8

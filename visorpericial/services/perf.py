@@ -22,15 +22,20 @@ class Profile:
     secondary_jobs: int  # trabajos secundarios simultáneos
     prefetch: str  # "none" | "next" | "both"
     description: str
+    players: int = 8  # reproductores (pestañas con su vídeo cargado) que se mantienen a la vez
+    back_cache_inactive: int = 32 * MiB  # caché hacia atrás de mpv en pestañas que no se ven
 
 
 PROFILES = {
     "economico": Profile("economico", "Económico", 32 * MiB, 1, "none",
-                         "Para equipos con poca memoria: una tarea secundaria a la vez y sin precarga."),
+                         "Para equipos con poca memoria: una tarea secundaria a la vez, sin precarga y 3 pestañas con "
+                         "reproductor (las demás se recargan al volver).", players=3, back_cache_inactive=16 * MiB),
     "equilibrado": Profile("equilibrado", "Equilibrado", 96 * MiB, 2, "next",
-                           "Dos tareas secundarias y precarga de los datos del archivo siguiente."),
+                           "Dos tareas secundarias, precarga de los datos del archivo siguiente y 6 pestañas con "
+                           "reproductor.", players=6),
     "alto": Profile("alto", "Alto rendimiento", 256 * MiB, 4, "both",
-                    "Cuatro tareas secundarias y precarga del anterior y del siguiente."),
+                    "Cuatro tareas secundarias, precarga del anterior y del siguiente y 8 pestañas con "
+                    "reproductor.", players=8, back_cache_inactive=64 * MiB),
 }
 ORDER = ["auto", "economico", "equilibrado", "alto"]
 LABELS = {"auto": "Automático", **{k: p.label for k, p in PROFILES.items()}}
