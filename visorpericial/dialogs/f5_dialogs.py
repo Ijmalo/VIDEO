@@ -168,27 +168,36 @@ class ContactSheetDialog(QDialog):
         paths = [e[0] for e in entries] if entries is not None else [win.state.path]
         known = {p: (win.sha_of(p), file_sig(p)) for p in paths if p}
 
-        def identify(srcs, sig0, cancelled):
-            """Identidad de cada fuente LEÍDA para la hoja (A06): la versión no cambió durante el muestreo y su
-            SHA-256 se toma de lo ya calculado para esa misma versión o se calcula aquí, en segundo plano."""
+        def read_hashes(srcs, cancelled):
+            out = {}
+            for p in srcs:
+                try:
+                    out[p] = sha256_stable(p, cancelled=cancelled)
+                except RuntimeError as e:
+                    if "cancelada" in str(e):
+                        raise
+                    out[p] = None
+            return out
+
+        def identify(srcs, sha0, sig0, cancelled):
+            """Identidad de cada fuente LEÍDA para la hoja. La huella se calcula SIEMPRE del contenido, antes y
+            después de muestrear, y solo se da por verificada si coinciden: tamaño y fecha iguales no bastan
+            (revisión 0.11.0, R04: una foto sustituida conservando tamaño y fecha recibía la huella guardada de
+            la anterior)."""
+            sha1 = read_hashes(srcs, cancelled)
             ident = {}
             for p in srcs:
-                if file_sig(p) != sig0.get(p):
+                a, b = sha0.get(p), sha1.get(p)
+                if not a or not b or a != b or file_sig(p) != sig0.get(p):
                     ident[p] = {"sha256": None, "verificada": False,
-                                "motivo": "el archivo cambió mientras se hacía la hoja"}
+                                "motivo": "el archivo cambió mientras se hacía la hoja" if a and b
+                                else "no se pudo leer el archivo completo para su huella"}
                     continue
-                sha, ksig = known.get(p, (None, None))
-                if not sha or ksig != sig0.get(p):
-                    try:
-                        sha = sha256_stable(p, cancelled=cancelled)
-                    except RuntimeError as e:
-                        if "cancelada" in str(e):
-                            raise
-                        ident[p] = {"sha256": None, "verificada": False, "motivo": str(e)}
-                        continue
-                ident[p] = {"sha256": sha, "verificada": file_sig(p) == sig0.get(p)}
-                if not ident[p]["verificada"]:
-                    ident[p].update(sha256=None, motivo="el archivo cambió mientras se calculaba su huella")
+                ident[p] = {"sha256": a, "verificada": True}
+                old, ksig = known.get(p, (None, None))
+                if old and old != a and ksig == sig0.get(p):
+                    ident[p]["motivo"] = ("la huella guardada antes no corresponde al contenido actual (sustituido "
+                                          "conservando tamaño y fecha); se registra la del contenido leído")
             return ident
 
         def job(progress=None, cancelled=None):
@@ -199,9 +208,10 @@ class ContactSheetDialog(QDialog):
             info["n"], info["omitidos"] = len(smp), omitted
             srcs = sorted({x.src for x in smp})
             sig0 = {p: file_sig(p) for p in srcs}  # versión de cada fuente ANTES de leerla
+            sha0 = read_hashes(srcs, cancelled)
             title = f"Hoja de contactos · {stem} · muestras cada {step:g} s · {len(smp)} muestras"
             res = CS.build(smp, out, cols, fmt, title=title, note=note, progress=progress, cancelled=cancelled)
-            info["ident"] = identify(srcs, sig0, cancelled)
+            info["ident"] = identify(srcs, sha0, sig0, cancelled)
             return res
 
         def done(res):

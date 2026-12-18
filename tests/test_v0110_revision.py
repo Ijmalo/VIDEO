@@ -164,3 +164,38 @@ def test_r03_failed_sanitize_keeps_previous_file(editor, monkeypatch):  # noqa: 
     with pytest.raises(RuntimeError):
         ed._export_job(o, out)()
     assert out.read_bytes() == b"anterior" and not (tmp / "marcas.jpg.txt").exists()
+
+
+# R04 · P1: la hoja no puede dar por buena una huella antigua si el contenido cambió conservando tamaño y fecha
+def _swap_keep_sig(p, color):
+    import os
+    st = os.stat(p)
+    Image.new("RGB", (90, 60), color).save(p, "BMP")
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
+    assert os.stat(p).st_size == st.st_size
+
+
+@pytest.mark.parametrize("when", ["antes", "durante"])
+def test_r04_sheet_never_uses_stale_hash(win, monkeypatch, when):
+    import hashlib
+    from test_v0110_auditoria import _sheet_from_list
+    w, app, tmp = win
+    folder = tmp / "fotos"
+    folder.mkdir()
+    p = folder / "roja.bmp"
+    Image.new("RGB", (90, 60), (255, 0, 0)).save(p, "BMP")
+    old = hashlib.sha256(p.read_bytes()).hexdigest()
+    monkeypatch.setattr(w, "sha_of", lambda path: old)  # caché válida para la versión roja
+    if when == "antes":
+        _swap_keep_sig(p, (0, 0, 255))
+        got = _sheet_from_list(w, app, tmp, monkeypatch, [p])
+        e = got["det"]["entradas"][0]
+        assert e["sha256"] == hashlib.sha256(p.read_bytes()).hexdigest() != old
+        assert e["identidad_verificada"] is True and "no corresponde" in e["motivo"]
+    else:
+        got = _sheet_from_list(w, app, tmp, monkeypatch, [p], lambda: _swap_keep_sig(p, (0, 0, 255)))
+        e = got["det"]["entradas"][0]
+        assert e["sha256"] is None and e["identidad_verificada"] is False
+
+
+from test_v0110_auditoria import win  # noqa: E402,F401
