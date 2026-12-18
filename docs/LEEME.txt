@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.10.1 (prototipo)
+VISOR PERICIAL 0.11.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,30 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.11.0 (rediseño en dos modos)
+----------------------------------------------
+- DOS MODOS en el extremo izquierdo de la barra superior: VER (solo mirar: imagen grande, sin análisis,
+  sin huella ni herramientas del caso) y PERICIAL (análisis, huella, panel de herramientas y todas las
+  funciones). Ctrl/Cmd+1 y Ctrl/Cmd+2, o Ver > Modo. Sustituyen a «Modalidad», «Modo de trabajo» y
+  «Espacios de trabajo». Ver > Modo > Restablecer la distribución de los paneles vuelve a la de fábrica.
+- BARRA SUPERIOR REORDENADA: modo · Abrir y archivo anterior/siguiente · Ficha técnica y Marcar ·
+  Editar vídeo, Exportar, En lote · Caso · (a la derecha) panel izquierdo, panel derecho y atajos.
+- PANEL IZQUIERDO ÚNICO con dos pestañas, Archivos y Marcadores: su botón lo oculta entero.
+- BARRAS INFERIORES QUIETAS: las lecturas que cambian (píxel, zoom, posición) tienen ancho fijo y ya no
+  hacen temblar los botones; si no caben, las opcionales se ocultan.
+- PANEL DERECHO SIN CORTES: los nombres y huellas largos se parten en varias líneas y se pueden copiar.
+- PESTAÑAS AL INSTANTE: cada pestaña tiene su propio reproductor (hasta 8; la menos usada se libera).
+  Volver a una pestaña ya no recarga el archivo y conserva el fotograma exacto.
+- BOTONES REVISADOS: «Cerrar» en el editor de marcas cierra; Ficha técnica se abre y se cierra con el
+  mismo botón; el botón de marcador dice (N), su tecla real; la carpeta vigilada se cierra con Esc.
+  Una prueba automática pulsa todos los botones y opciones de menú en los dos modos.
+- EDITOR DE MARCAS: sin borde rojo alrededor de pixelado, desenfoque y cubierta. Todas las herramientas
+  tienen color de Línea y de Relleno (y de texto donde lo hay), ambos con la opción «Transparente».
+- SANITIZAR: casilla en todas las exportaciones (fotograma, fotogramas, recorte, contenedor, recodificar,
+  unir, girar, hoja de contactos, marcas) y en los lotes (fotos, vídeos). Quita todos los metadatos
+  EXIF/XMP/IPTC/GPS y los del contenedor. Se recuerda entre sesiones y queda en el registro de custodia;
+  la huella registrada es la del archivo ya limpio.
 
 Novedades de la 0.10.1 (correcciones de la auditoría de la 0.10.0)
 ------------------------------------------------------------------

@@ -651,14 +651,16 @@ def run(W):
     S("F7: lanzadera y pausa al soltar", f7_jog2, wait=False)
     def f7_ws():
         st = W.saveState()
-        for k in ("reproduccion", "analisis", "imagen", "medicion", "exportacion"):
-            W.apply_workspace(k)
-        if not W.dock.isVisible(): problem("espacio exportación sin panel lateral")
-        W.save_custom_workspace(); W.apply_workspace("personalizado")
+        mode0 = W.ui_mode
+        W.set_ui_mode("ver", quiet=True)
+        if W.dock.isVisible(): problem("modo Ver con el panel lateral de herramientas")
+        W.set_ui_mode("pericial", quiet=True)
+        if not W.dock.isVisible(): problem("modo Pericial sin panel lateral")
+        W.set_ui_mode(mode0, quiet=True)
         W.restoreState(st)
         PRE["CommandPalette"] = lambda d: d.edit.setText("centro de tareas")
         W.command_palette()
-    S("F7: espacios de trabajo y paleta de comandos", f7_ws, wait=False)
+    S("F7: modos Ver/Pericial y paleta de comandos", f7_ws, wait=False)
     def f7_tasks():
         h = W.tasks.history
         if not h: problem("el centro de tareas no guarda el historial")
@@ -867,7 +869,7 @@ def run(W):
     S("custodia: comprobar caso y fotograma registrados", case_chk, wait=False)
     # ---------------- modo rápido / modo pericial
     def mode1():
-        if W.mode_lbl.text() != "⚡ Rápido": problem(f"indicador de modo: {W.mode_lbl.text()}")
+        if ops.MODE != "rapido": problem(f"modo de procesamiento: {ops.MODE}")
         e = [x for x in W.case.entries() if x.get("accion") == "Análisis de fotogramas"][-1]
         if not str(e.get("modo", "")).startswith("pericial"): problem(f"análisis registrado con modo {e.get('modo')}")
     S("modo: el análisis va siempre por procesador", mode1, wait=False)
@@ -883,7 +885,7 @@ def run(W):
     def mode3():
         e = W.case.entries()[-1]
         if not str(e.get("modo", "")).startswith("pericial"): problem(f"recodificación registrada con modo {e.get('modo')}")
-        if W.mode_lbl.text() != "⚖ Pericial": problem("indicador de modo pericial")
+        if ops.MODE != "pericial": problem("modo de procesamiento pericial")
         W.set_work_mode("rapido")
         def pre(d):
             if d.modebar.mode != "rapido": problem("Procesar vídeo no vuelve al modo rápido")
@@ -896,7 +898,7 @@ def run(W):
         e = W.case.entries()[-1]
         if not str(e.get("modo", "")).startswith("pericial"):
             problem(f"la recodificación con modo pericial solo aquí se registró como {e.get('modo')}")
-        if W.mode_lbl.text() != "⚡ Rápido": problem("el modo global cambió al usar el pericial solo aquí")
+        if ops.MODE != "rapido": problem("el modo global cambió al usar el pericial solo aquí")
     S("comprobar modo de la recodificación", mode4, wait=False)
     # ---------------- gestos del trackpad
     def pad1():

@@ -74,6 +74,12 @@ def test_palette_and_window(app, tmp_path, monkeypatch):
     w = MainWindow()
     try:
         from visorpericial.dialogs.f7_dialogs import CommandPalette
+        # 0.11: en modo Ver la paleta no ofrece lo que el modo oculta (el histograma es pericial)
+        w.set_ui_mode("ver", quiet=True)
+        pal = CommandPalette(w)
+        pal.edit.setText("histograma")
+        assert not any("Histograma" in pal.list.item(i).text() for i in range(pal.list.count()))
+        w.set_ui_mode("pericial", quiet=True)
         pal = CommandPalette(w)
         pal.edit.setText("histograma")
         assert pal.list.count() >= 1 and "Histograma" in pal.list.item(0).text()

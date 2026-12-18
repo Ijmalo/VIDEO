@@ -288,3 +288,26 @@ rechaza).
 **No ejecutado (pruebas nativas):** ninguna prueba manual en macOS ni en Windows con mpv real, lectores de
 pantalla, escalados 125/150 % ni monitores 1280×720/1366×768; ni la comparativa de rendimiento en un equipo
 modesto con caché fría y caliente; ni la revisión de derivados ya entregados con versiones anteriores.
+
+## 0.11.0: rediseño en dos modos (Ver | Pericial) ✓
+
+Pedido por Lucas tras probar la 0.10.1. Rama `claude/project-thread-3bjlfx`, sobre 3f8e21d.
+
+| Problema | Causa en el código | Arreglo | Prueba |
+|---|---|---|---|
+| Se ven todas las funciones | «Modalidad», «Procesamiento» y «Espacios de trabajo» eran tres ajustes sueltos; ninguno ocultaba nada | `set_ui_mode` / `_apply_ui_mode`: un interruptor Ver/Pericial que decide barra, menús, paneles, cálculo y procesamiento | `test_v0110::test_mode_*` |
+| El panel izquierdo no se oculta entero | Archivos y Marcadores eran dos paneles; el botón solo ocultaba Archivos | un único `left_dock` con pestañas | `test_left_panel_hides_whole` |
+| La barra inferior tiembla | lecturas de píxel y zoom de ancho variable | `_readout` de ancho fijo; las opcionales se ocultan si no caben | `test_readouts_fixed_width` |
+| El panel derecho corta texto | ancho máximo de 400 px y nombres sin cortes | `WrapLabel`, sin ancho máximo, desplazamiento horizontal si hace falta | `test_wraplabel` |
+| Cambiar de pestaña es lento | cada cambio recargaba el archivo en mpv y repetía ffprobe | un reproductor por pestaña (máx. 8, LRU) | `test_one_player_per_tab`, medición 350–800 ms → 3–12 ms |
+| «Cerrar» del editor no cierra | `closeEvent` llamaba a `super()` mientras `reject()` llamaba a `close()`: Qt descarta el cierre reentrante | `e.accept()` | `test_editor_close_*` |
+| Ficha técnica no se cierra | el botón solo abría | conmutador con `shownChanged` | `test_info_button_toggles` |
+| Carpeta vigilada no se cierra con Esc | el atributo `self.done` tapaba `QDialog.done` | renombrado a `processed` | `test_v0110_botones` |
+| Opción de caché del menú fallaba | `addAction(texto, función)` llama sin el argumento `on` | conectado a `toggled` | `test_v0110_botones` |
+
+`tests/test_v0110_botones.py` pulsa los 320 botones y opciones de menú (también los desplegables de la barra
+superior) en los dos modos, con una foto y un vídeo abiertos; cada ventana que se abre se cierra con su propio
+botón «Cerrar»/«Cancelar» y falla si no se cierra.
+
+Pruebas automatizadas: 223 pytest correctas. **No ejecutado:** `scripts/audit_gui.py` completo (actualizado a los
+modos), pruebas nativas en Windows y macOS.

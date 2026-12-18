@@ -1737,11 +1737,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a.setToolTip(prof.description)
             g4.addAction(a)
         pm.addSeparator()
-        self.cache_act = pm.addAction("Guardar índices y análisis para volver a abrir más rápido",
-                                      self._toggle_cache_persist)
+        self.cache_act = pm.addAction("Guardar índices y análisis para volver a abrir más rápido")
         self.cache_act.setCheckable(True)
         from .services import cache as _cache
         self.cache_act.setChecked(_cache.ENABLED)
+        self.cache_act.toggled.connect(self._toggle_cache_persist)
         pm.addAction("Tamaño de la caché y vaciarla…", self.manage_cache)
         v.addSeparator()
         v.addAction("Pantalla completa", self.toggle_fullscreen, "F")

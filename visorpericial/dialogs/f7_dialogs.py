@@ -553,7 +553,8 @@ class CommandPalette(QDialog):
 
         def walk(menu, path):
             for a in menu.actions():
-                if a.isSeparator():
+                # lo que el modo actual oculta (Ver oculta las herramientas periciales) tampoco se ofrece aquí
+                if a.isSeparator() or not a.isVisible():
                     continue
                 if a.menu() is not None:
                     walk(a.menu(), path + [a.text().replace("&", "")])
@@ -564,7 +565,7 @@ class CommandPalette(QDialog):
                 out.append((" ▸ ".join(path + [a.text().replace("&", "")]), a))
 
         for top in win.menuBar().actions():
-            if top.menu() is not None:
+            if top.menu() is not None and top.isVisible():
                 walk(top.menu(), [top.text().replace("&", "")])
         return out
 
