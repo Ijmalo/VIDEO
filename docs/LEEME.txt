@@ -45,6 +45,20 @@ Novedades de la 0.11.0 (rediseño en dos modos)
   EXIF/XMP/IPTC/GPS y los del contenedor. Se recuerda entre sesiones y queda en el registro de custodia;
   la huella registrada es la del archivo ya limpio.
 
+Correcciones de la auditoría de la 0.10.1 (incluidas en la 0.11.0)
+------------------------------------------------------------------
+- OCULTACIONES ELÍPTICAS EN EL BORDE: una cubierta ovalada que toca el borde de la foto ya tapa toda su zona
+  (antes se deformaba y podía dejar píxeles visibles). La comprobación es independiente del dibujo.
+- La ventana siempre cabe en la pantalla (1280×720 y 1366×768 al 100, 125 y 150 %); ningún diálogo es más
+  grande que la pantalla y sus botones siempre se ven.
+- Ctrl/Cmd+E exporta también con foto; los botones de salto grande usan el salto elegido en Ver; el bucle
+  solo se activa con un tramo; la lanzadera vuelve siempre al centro; Editar vídeo solo con un vídeo abierto;
+  los botones de la barra de vídeo se alcanzan con Tab.
+- Modo privacidad sin rutas ni recientes a la vista; pantalla completa devuelve los paneles como estaban;
+  1:1 real en fotos pequeñas y escala respecto al original; botones de Qt en español.
+- Hojas de contactos y manifiestos: nada publicado a medias al cancelar, ninguna escritura sobre originales
+  y huella de cada fuente.
+
 Novedades de la 0.10.1 (correcciones de la auditoría de la 0.10.0)
 ------------------------------------------------------------------
 - ORIGINALES A SALVO: ninguna salida (hojas de contactos, listas, CSV, PDF, fichas) puede guardarse encima

@@ -311,3 +311,39 @@ botón «Cerrar»/«Cancelar» y falla si no se cierra.
 
 Pruebas automatizadas: 223 pytest correctas. **No ejecutado:** `scripts/audit_gui.py` completo (actualizado a los
 modos), pruebas nativas en Windows y macOS.
+
+## 0.11.0: auditoría de la interfaz 0.10.1 (24 hallazgos) ✓
+
+Auditoría hecha sobre 0.10.1 (`3f8e21d`). Cada hallazgo se comprobó en el código de la 0.11.0 y se corrigió con
+una prueba que fallaba antes del arreglo y pasa después (`tests/test_v0110_auditoria.py`, 74 casos), salvo donde se
+indica. Solo medios sintéticos; ningún original ni entrada histórica del registro se modifica.
+
+| ID | Antes (comprobado en 0.11.0) | Cambio | Después | Limitaciones |
+|---|---|---|---|---|
+| A01 · P0 | **Cierto.** Una cubierta elíptica que tocaba el borde se dibujaba sobre la caja ya recortada: la elipse se deformaba y dejaba píxeles sin tapar | `render.ellipse_mask` traza la elipse sobre su caja completa y la recorta como la foto; la comprobación usa una referencia geométrica independiente (`ellipse_reference`); `verify_cover` admite cubiertas superpuestas de distinto color | 4 bordes, esquina, interior y recorte de 1 px × giros 0/90/180/270, superposiciones y prueba de que el verificador no depende del pintor: correctos | Comprobado sobre PNG; JPG se verifica con la misma tolerancia que antes |
+| A02 · P1 | **Cierto.** El editor de marcas de un caso se reactivaba desde otro caso o tras cambiar el archivo | `_release_marks_editor` compara caso y firma del archivo; el título del editor nombra el caso | Otro caso o archivo cambiado: se pide cerrar el anterior | — |
+| A03 · P1 | **Cierto.** La banda de datos decía «imagen con marcas» en una copia limpia | `stamp_data` toma título y «Contenido» de `effective()` | Título y contenido según lo que lleva de verdad la salida | — |
+| A04 · P1 | **Cierto.** El servicio de manifiestos, llamado directamente, podía escribir sobre un original protegido | `manifest.build` comprueba el destino al entrar, escribe en temporal y vuelve a comprobar antes de publicar | Rechaza el original; no deja temporales | — |
+| A05 · P1 | **Cierto.** Al cancelar la hoja de contactos quedaban páginas sueltas; una publicación interrumpida podía perder el archivo anterior | Todas las páginas a temporales y se publican juntas; copia de seguridad con nombre propio y `recover()` al abrir el caso (solo restaura si falta el destino; nunca borra) | Cancelar no publica nada; tras un corte se recupera el anterior | La recuperación solo actúa al abrir el caso |
+| A06 · P1 | **Cierto.** La hoja desde la lista no registraba la huella de cada fuente | Firma antes de construir y huella estable en segundo plano; «SIN VERIFICAR» si cambió durante el trabajo | Cada fuente con `sha256` e `identidad_verificada` | — |
+| U01 · P1 | **Cierto.** A 1366×768 al 125–150 % la ventana mínima medía hasta 1684 px | Barra de vídeo en 1–3 filas, lecturas opcionales plegables, ajuste a la pantalla que oculta el panel menos reciente, bienvenida con desplazamiento | 0 fallos a 1366×768 y 1280×720 al 100/125/150 % (xvfb) | Medido con plataforma simulada, no en monitores reales |
+| U02 · P2 | **Cierto.** Panel de propiedades con desplazamiento horizontal; muestras de color no cuadradas y sin marca de selección | Rejilla de 5 muestras de 22 px con ✓; filas largas en dos líneas; combos compactos | Cabe sin desplazamiento a 260–320 px | — |
+| U03 · P1 | **Cierto.** Algunos diálogos medían más que una pantalla de 911×512 y escondían sus botones | `ui/fit.py`: todo diálogo se ajusta a la pantalla y, si no cabe, su cuerpo se desplaza con los botones siempre visibles | Los ≥20 diálogos de la prueba de botones caben con botones alcanzables | — |
+| U04 · P2 | **Cierto.** Con foto, las pestañas laterales cambiaban mal | Tramo y Medir ocultas con foto; Imagen/Archivo funcionan | Prueba de pestañas con foto | — |
+| U05 · P1 | **Cierto.** Mostrar u ocultar paneles cambiaba la modalidad del siguiente arranque | Una sola clave `ui/mode` | Arranque en el modo elegido | — |
+| U06 · P2 | **Cierto.** Contador y flechas de foto usaban colecciones distintas (lista frente a carpeta) | `_nav_source()` común; contador «Archivo i de n», «Fuera del filtro» o «Foto i de n» | Contador y flechas coinciden | — |
+| U07 · P2 | **Cierto.** 1:1 no bajaba del ajuste (fotos pequeñas) y la escala de una vista reducida no era la del original | Zoom por debajo del ajuste; escala respecto al original con «·R» y aviso; «Ver la foto a resolución completa» | 1:1 real; escala correcta | La carga completa de 48 MP tarda lo que tarde el disco |
+| U08 · P2 | **Cierto.** Al salir de pantalla completa los paneles no volvían como estaban | Se guarda y restaura estado, paneles y pestañas | 4 combinaciones de paneles restauradas | — |
+| U09 · P1 | **Cierto.** En modo privacidad se veían rutas y recientes | Bienvenida, menús de recientes, rótulo del caso y carpeta ocultan rutas | Ninguna ruta visible | — |
+| U10 · P2 | **Cierto.** Botones de Qt en inglés; campos de Medir sin etiqueta; opciones de sello desactivadas pero visibles | Traducción `qtbase_es`; etiquetas fijas con compañero; opciones de sello plegadas cuando no se usan | «Cancelar», etiquetas presentes, opciones ocultas con «Limpias» | La traducción depende del archivo de PySide6 incluido en el paquete |
+| V01 · P1 | **Cierto.** Ctrl+E no hacía nada con foto (atajo en un menú no visible) | Una acción de ventana decide por tipo (foto: tal como se ve; vídeo: fotograma); los menús solo rotulan el atajo | Ctrl+E y Ctrl+Mayús+E, una sola vez, en foto y vídeo | Cmd en macOS no probado en nativo |
+| V02 · P2 | **Parcial.** El botón ya decía «Añadir (N)» desde la 0.11.0, pero el marcador seguía activo con foto | Botón y menú de marcador solo con vídeo | Desactivados con foto; M silencia sin crear marca | — |
+| V03 · P1 | **Cierto.** Los botones ⏪ ⏩ saltaban siempre 10 fotogramas aunque Mayús+flecha usara otra preferencia | Los dos llaman a `big_jump(±1)`; la ayuda muestra el salto elegido | 5, 25 fotogramas y 500 ms iguales en botón y teclado | — |
+| V04 · P2 | **Cierto.** Sin tramo, el bucle quedaba marcado sin repetir nada | Bucle desactivado hasta que hay tramo; L sin tramo solo avisa; al quitar el tramo se desmarca | Prueba con y sin tramo | Fallos del motor mpv no se señalan aparte |
+| V05 · P1 | **Cierto.** Un clic en el carril, Fin o la rueda dejaban la lanzadera desplazada; el dial emitía ±1 aunque se girara más | Deslizador con muelle (soltar ratón o tecla, perder foco, ocultar), rueda ignorada, `reset()` al cambiar de documento; el dial emite el giro completo | Siempre vuelve a 0 y emite velocidad 0; 0→5 = 5, cruce 23→0 = +1 | Gestos físicos no probados |
+| V06 · P2 | **Cierto.** «Editar vídeo» activo en la bienvenida | Estado derivado de «hay vídeo abierto» en `_menu_state` | Desactivado sin archivo, con foto y al cerrar la última pestaña | — |
+| V07 · P2 | **Cierto.** Los botones de transporte tenían `NoFocus` | `TabFocus` (con Tab sí; el clic no roba las flechas) y borde de foco visible | Todos alcanzables con Tab | Lectores de pantalla reales no probados |
+| V08 · P2 | **Cierto.** La vista previa sellada guardaba y releía un PNG del tamaño de salida y fallaba en silencio | Tamaño final por métricas (`stamp_size`), sello en memoria sobre la miniatura; si falla, «Vista previa incompleta» | Ningún archivo de salida para la vista previa; aviso visible | Se calcula en el hilo de la interfaz (ahora solo sobre la miniatura); no se midió con 24/48 MP |
+
+Pruebas automatizadas: 298 pytest correctas (Linux, PySide6 6.12.1, offscreen). **No ejecutado:** comprobaciones
+nativas del apartado 7 de la auditoría (Windows/macOS con mpv real, lectores de pantalla, monitores reales).
