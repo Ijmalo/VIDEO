@@ -305,7 +305,11 @@ def test_r08_privacy_hides_paths_in_tabs_and_list(win):
     w.open_file(str(a))
     _pump(app)
     w.files.add_paths([str(a), str(b)], manual=True)
-    _pump(app, 20)
+    import time
+    t0 = time.time()
+    while w.files.model.rowCount() < 2 and time.time() - t0 < 10:
+        _pump(app, 5)
+    assert w.files.model.rowCount() >= 2
 
     def tips():
         out = [w.doc_tabs.tabToolTip(i) for i in range(w.doc_tabs.count())]

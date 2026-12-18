@@ -347,3 +347,25 @@ indica. Solo medios sintéticos; ningún original ni entrada histórica del regi
 
 Pruebas automatizadas: 298 pytest correctas (Linux, PySide6 6.12.1, offscreen). **No ejecutado:** comprobaciones
 nativas del apartado 7 de la auditoría (Windows/macOS con mpv real, lectores de pantalla, monitores reales).
+
+## 0.11.0: revisión de las correcciones (R01–R08) ✓
+
+Revisión hecha sobre `ddd20b4`. Las 8 incidencias eran ciertas. Cada una tiene su prueba en
+`tests/test_v0110_revision.py` (24 casos), que falla en `ddd20b4` y pasa después. Hay algunos controles que pasan en
+las dos versiones (limpieza desactivada, fallo de FFmpeg, PNG y TIFF en R03, fallo en una hoja de una sola página).
+Solo se usa material sintético.
+
+| ID | Antes (comprobado) | Cambio | Después | Limitaciones |
+|---|---|---|---|---|
+| R01 · P0 | **Cierto.** Con «Limpiar metadatos», los lotes de cambio de contenedor y de recodificación dejaban `title` y `location` | `_hashing` reconoce los lotes y limpia cada copia por separado. Después comprueba con ffprobe que no queda ninguna etiqueta identificativa (`av_identifying_tags`) y calcula la huella de la copia limpia. Si no se puede limpiar, la copia se retira y el error se da por archivo. La carpeta vigilada también limpia | Sin `title` ni `location`, original intacto y huella de la copia limpia. El control sin limpieza conserva las etiquetas | Las etiquetas técnicas del contenedor (marca, idioma, manejador) se mantienen |
+| R02 · P0 | **Cierto.** El temporal `.{nombre}.limpio.ext` tenía un nombre fijo y se borraba aunque no fuera propio | Temporal exclusivo (`mkstemp`) en la misma carpeta y comprobación del destino antes de sustituir. Solo se borra lo que crea la operación | Un archivo ajeno con ese nombre queda intacto, byte a byte. Si FFmpeg falla, no queda nada | Concurrencia probada por diseño (nombres únicos), no con dos procesos reales |
+| R03 · P1 | **Cierto.** En JPG, la limpieza se aplicaba después de publicar la imagen y su ficha, y la huella dejaba de coincidir | `export_bundle.publish(sanitize=…)` limpia el temporal antes de reabrirlo, comprobarlo y calcular la huella. No hay una segunda limpieza | Archivo final, ficha y resultado publicado tienen la misma huella en JPG, PNG y TIFF, con y sin limpieza. Si la limpieza falla, el archivo anterior se conserva y no se crea ficha | — |
+| R04 · P1 | **Cierto.** La hoja aceptaba la huella guardada si coincidían tamaño y fecha | La huella se calcula siempre del contenido, antes y después de muestrear. Solo se da por verificada si las dos coinciden. Si la guardada no corresponde, queda anotado | Una sustitución con tamaño y fecha iguales, antes del muestreo, da la huella real y deja nota. Durante el muestreo, sale SIN VERIFICAR | Cada fuente se lee dos veces completas, lo que es más lento con vídeos grandes |
+| R05 · P1 | **Cierto.** Si fallaba la página 2, la página 1 quedaba publicada | Las páginas se publican todas o ninguna: si una falla, se retiran las ya publicadas y vuelven los archivos anteriores. Si se cancela la comprobación final, la hoja se registra con las fuentes sin verificar | En PNG y JPEG no queda ninguna página suelta y los archivos ajenos quedan intactos | — |
+| R06 · P1 | **Cierto.** En un solape, el color de una elipse posterior se aceptaba en las esquinas de su caja | Una cubierta posterior solo justifica los píxeles de su forma, con 1 px de margen por el suavizado | El ensayo del informe detecta la alteración. Sin la alteración, pasa | — |
+| R07 · P1 | **Cierto.** Con los dos paneles al 150 %, la barra de vídeo quedaba en 240 px de los 390 que necesita y se cortaban los botones | La barra cuenta para el mínimo de la ventana (política Preferred, ya no Ignored), así que el ajuste oculta un panel antes que cortarla. «Abrir carpeta» y «Añadir» pasan a icono, con su nombre en la ayuda, cuando no cabe el texto | A 911×512, 1093×614 y 1366×768: ningún botón cortado ni solapado. Los paneles avisados como ocultos coinciden con los ocultos de verdad | Probado con la pantalla simulada. Faltan clics reales en los bordes y monitores físicos |
+| R08 · P1 | **Cierto.** Con el modo privacidad, las ayudas de pestañas y de la lista seguían mostrando la ruta | Nuevo módulo `privacy`, un único punto para mostrar rutas: pestañas, lista, marcadores y avisos de la lista. Las ayudas se rehacen al activarlo o desactivarlo | No aparece la carpeta antes ni después de abrir otro archivo. Al desactivarlo vuelve la ruta | Las rutas completas siguen en el registro de custodia, como se pide |
+
+Pruebas automatizadas: 322 pytest correctas. **Recomendación del informe:** si ya se compartieron vídeos de lote
+con la limpieza activada, conviene comprobar sus etiquetas. Si se entregó un JPG de marcas con ficha y limpieza,
+conviene recalcular su SHA-256 y compararlo con la ficha.
