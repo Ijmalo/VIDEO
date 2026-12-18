@@ -249,6 +249,91 @@ class Histogram(QWidget):
         p.drawText(QRectF(W / 2, H, W / 2 - 4, 16), Qt.AlignRight, f"Blancos recortados {self.clip[1]:.1f} %")
 
 
+class LevelsHistogram(Histogram):
+    """Histograma del panel de ajustes, que además se edita: se arrastran los tiradores de negro (izquierda),
+    blanco (derecha) y medios tonos (gamma, en medio) y se mueven los controles de Negro, Blanco y Gamma.
+    Doble clic: restablece los niveles."""
+    HANDLE = 9
+
+    def __init__(self, grab, black, white, gamma, parent=None):
+        super().__init__(grab, parent)
+        self.black, self.white, self.gamma = black, white, gamma  # QSlider (0–60, 40–100, −100–100)
+        self.setMinimumHeight(96)
+        self.setMaximumHeight(130)
+        self.setMouseTracking(True)
+        self.setToolTip("Histograma de la imagen visible. Arrastre los triángulos para ajustar negro, medios tonos "
+                        "(gamma) y blanco. Doble clic: restablecer los niveles.")
+        self._drag = None
+        for s in (black, white, gamma):
+            s.valueChanged.connect(self.update)
+
+    # posiciones (0–1) de los tiradores
+    def _pos(self) -> dict:
+        b, w = self.black.value() / 100.0, self.white.value() / 100.0
+        t = min(0.95, max(0.05, 0.5 - self.gamma.value() / 200.0))  # gamma > 0 aclara: el tirador va a la izquierda
+        return {"black": b, "white": w, "gamma": b + (w - b) * t}
+
+    def _x(self, f: float) -> float:
+        return f * (self.width() - 1)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        H = self.height() - 16
+        pos = self._pos()
+        # zona fuera de los niveles, sombreada
+        p.fillRect(QRectF(0, 0, self._x(pos["black"]), H), QColor(0, 0, 0, 110))
+        p.fillRect(QRectF(self._x(pos["white"]), 0, self.width() - self._x(pos["white"]), H), QColor(0, 0, 0, 110))
+        for k, col in (("black", QColor(20, 20, 20)), ("gamma", QColor(140, 140, 140)), ("white", QColor(245, 245, 245))):
+            x = self._x(pos[k])
+            p.setPen(QPen(QColor(120, 120, 120, 160), 1, Qt.DashLine))
+            p.drawLine(QPointF(x, 0), QPointF(x, H))
+            tri = QPainterPath(QPointF(x, H - self.HANDLE))
+            tri.lineTo(QPointF(x - self.HANDLE * 0.7, H))
+            tri.lineTo(QPointF(x + self.HANDLE * 0.7, H))
+            tri.closeSubpath()
+            p.setPen(QPen(QColor("#f59e0b") if self._drag == k else QColor(200, 200, 200), 1))
+            p.setBrush(col)
+            p.drawPath(tri)
+
+    def _nearest(self, x: float) -> str:
+        pos = self._pos()
+        return min(pos, key=lambda k: abs(self._x(pos[k]) - x))
+
+    def mousePressEvent(self, e):
+        self._drag = self._nearest(e.position().x())
+        self._move(e.position().x())
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._move(e.position().x())
+        else:
+            near = abs(self._x(self._pos()[self._nearest(e.position().x())]) - e.position().x()) < 10
+            self.setCursor(Qt.SizeHorCursor if near else Qt.ArrowCursor)
+
+    def mouseReleaseEvent(self, _e):
+        self._drag = None
+        self.update()
+
+    def mouseDoubleClickEvent(self, _e):
+        self.black.setValue(0)
+        self.white.setValue(100)
+        self.gamma.setValue(0)
+
+    def _move(self, x: float):
+        f = min(1.0, max(0.0, x / max(1, self.width() - 1)))
+        if self._drag == "black":
+            self.black.setValue(round(f * 100))
+        elif self._drag == "white":
+            self.white.setValue(round(f * 100))
+        elif self._drag == "gamma":
+            b, w = self.black.value() / 100.0, self.white.value() / 100.0
+            t = (f - b) / max(0.01, w - b)
+            self.gamma.setValue(int(round(min(100, max(-100, (0.5 - t) * 200)))))
+        self.update()
+
+
 class HistogramPanel(QWidget):
     def __init__(self, win):
         super().__init__(win)

@@ -140,12 +140,25 @@ class FilesPanel(QWidget):
         self.icons.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.icons.setEditTriggers(QAbstractItemView.NoEditTriggers)
         for v in (self.table, self.icons):
+            # arrastrar filas cambia el orden de reproducción; soltar archivos de fuera los añade
+            v.setDragEnabled(True)
+            v.setAcceptDrops(True)
+            v.setDropIndicatorShown(True)
+            v.setDragDropMode(QAbstractItemView.DragDrop)
+            v.setDefaultDropAction(Qt.MoveAction)
+            v.viewport().installEventFilter(self)
             v.clicked.connect(self._clicked)
             v.doubleClicked.connect(self._double)
             v.activated.connect(self._double)
             v.setContextMenuPolicy(Qt.CustomContextMenu)
             v.customContextMenuRequested.connect(lambda pos, v=v: self._context(v, pos))
             v.selectionModel().currentChanged.connect(self._current_changed)
+        from PySide6.QtGui import QKeySequence, QShortcut
+        for v in (self.table, self.icons):
+            for key in (QKeySequence.Delete, QKeySequence("Ctrl+Backspace")):  # Supr; en Mac, Cmd+Borrar
+                sc = QShortcut(key, v)
+                sc.setContext(Qt.WidgetWithChildrenShortcut)
+                sc.activated.connect(self.remove_selected)
         self.stack.addWidget(self.table)
         self.stack.addWidget(self.icons)
         lay.addWidget(self.stack, 1)
@@ -644,12 +657,90 @@ class FilesPanel(QWidget):
             m.addAction("Bajar en la lista", lambda: self.model.move(e.id, 1) and self._after_move(e.id))
             m.addAction("Mostrar en la carpeta", lambda: self._reveal_in_folder(e.path))
             m.addSeparator()
-            m.addAction(f"Quitar de la lista ({len(sel)})" if len(sel) > 1 else "Quitar de la lista",
+            m.addAction(f"Quitar de la lista ({len(sel)})  ·  Supr" if len(sel) > 1 else "Quitar de la lista  ·  Supr",
                         lambda: self.remove_entries(sel))
         else:
             m.addAction("Abrir carpeta…", self.choose_folder)
             m.addAction("Añadir archivos…", self.add_files_dialog)
         m.exec(view.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------------ reordenar arrastrando
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        views = {self.table.viewport(): self.table, self.icons.viewport(): self.icons}
+        v = views.get(obj)
+        if v is not None and ev.type() in (QEvent.DragEnter, QEvent.DragMove) and (
+                ev.mimeData().hasFormat(MediaListModel.MIME) or ev.mimeData().hasUrls()):
+            ev.setDropAction(Qt.MoveAction if ev.mimeData().hasFormat(MediaListModel.MIME) else Qt.CopyAction)
+            ev.accept()
+            return ev.type() == QEvent.DragEnter
+        if v is not None and ev.type() == QEvent.Drop:
+            md = ev.mimeData()
+            if md.hasFormat(MediaListModel.MIME):
+                ids = [int(x) for x in bytes(md.data(MediaListModel.MIME)).decode().split(",") if x]
+                self.move_ids_to(ids, self._drop_row(v, ev.position().toPoint()))
+                ev.setDropAction(Qt.CopyAction)  # el movimiento ya está hecho: la vista no debe borrar nada
+                ev.accept()
+                return True
+            if md.hasUrls():
+                self.dropEvent(ev)
+                return True
+        return super().eventFilter(obj, ev)
+
+    def _drop_row(self, view, pos) -> int:
+        """Fila visible delante de la que se suelta (al final si se suelta en vacío)."""
+        ix = view.indexAt(pos)
+        n = self.proxy.rowCount()
+        if not ix.isValid():
+            return n
+        r = view.visualRect(ix)
+        after = (pos.x() > r.center().x()) if view is self.icons else (pos.y() > r.center().y())
+        return ix.row() + (1 if after else 0)
+
+    def move_ids_to(self, ids: list[int], row: int):
+        """Mueve esas entradas delante de la fila visible `row`, en el orden en que se ven."""
+        vis = [self.proxy.mapToSource(self.proxy.index(i, 0)).row() for i in range(self.proxy.rowCount())]
+        vis_ids = [self.model.entries[r].id for r in vis]
+        moving = [i for i in vis_ids if i in set(ids)]
+        if not moving:
+            return
+        before = [e.id for e in self.model.entries]
+        anchor = next((i for i in vis_ids[row:] if i not in set(moving)), None)
+        rest = [i for i in vis_ids if i not in set(moving)]
+        pos = rest.index(anchor) if anchor is not None else len(rest)
+        order = rest[:pos] + moving + rest[pos:]
+        if self.model.set_order(order):
+            self._after_move(moving[0])
+            self._select_ids(moving)
+            self.listChanged.emit()
+            self._undo_note("Cambiar el orden de la lista", before)
+
+    def _select_ids(self, ids):
+        v = self.active_view()
+        sm = v.selectionModel()
+        sm.clearSelection()
+        for eid in ids:
+            r = self.model.row_of(eid)
+            if r >= 0:
+                ix = self.proxy.mapFromSource(self.model.index(r, 0))
+                sm.select(ix, QItemSelectionModel.Select | QItemSelectionModel.Rows)
+
+    def _undo_note(self, label: str, before_ids: list[int], removed: list | None = None):
+        """Anota el cambio de la lista en el deshacer general de la ventana (Ctrl+Z)."""
+        win = self.window()
+        if not hasattr(win, "push_undo"):
+            return
+        after_ids = [e.id for e in self.model.entries]
+
+        def restore(ids, put_back, take_out):
+            if put_back:
+                self.model.restore_entries(put_back)
+            if take_out:
+                self.model.remove_ids({e.id for e in take_out})
+            self.model.set_order(ids)
+            self._after_move(ids[0] if ids else None)
+            self._update_pos()
+        win.push_undo(label, lambda: restore(before_ids, removed, None), lambda: restore(after_ids, None, removed))
 
     def _after_move(self, eid):
         self.table.sortByColumn(-1, Qt.AscendingOrder)
@@ -658,7 +749,11 @@ class FilesPanel(QWidget):
         self.listChanged.emit()
 
     def remove_entries(self, entries: list[MediaEntry]):
-        """Quita de la lista: nunca elimina nada del disco."""
+        """Quita de la lista: nunca elimina nada del disco. Se avisa y se puede deshacer (Ctrl+Z)."""
+        entries = [e for e in entries if e is not None]
+        if not entries:
+            return
+        before = [e.id for e in self.model.entries]
         for e in entries:
             self.thumbs.forget(e.id)
         self.model.remove_ids({e.id for e in entries})
@@ -666,6 +761,14 @@ class FilesPanel(QWidget):
             self.current_id = None
         self.listChanged.emit()
         self._update_pos()
+        self._undo_note("Quitar de la lista", before, removed=list(entries))
+        from ..ui.feedback import toast
+        n = len(entries)
+        toast(self, f"{n} archivo{'s' if n != 1 else ''} quitado{'s' if n != 1 else ''} de la lista",
+              "No se ha borrado nada del disco. Ctrl+Z para deshacer.")
+
+    def remove_selected(self):
+        self.remove_entries(self.selected_entries())
 
     @staticmethod
     def _reveal_in_folder(path: str):

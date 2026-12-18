@@ -274,16 +274,12 @@ def test_layout_of_old_versions_is_discarded(win):
 
 
 def test_status_readouts_have_fixed_width(win):
-    """La barra inferior temblaba: x/y y el zoom cambiaban de ancho y movían todo lo demás."""
+    """La barra inferior temblaba: el zoom cambiaba de ancho. La posición del puntero (x/y) se quitó a petición
+    de Lucas (18-12-2026)."""
     w, app, _tmp = win
-    a = w.video_pix.width()
-    w._cursor_pos((1, 2))
-    app.processEvents()
-    w._cursor_pos((12345, 54321))
-    app.processEvents()
-    assert w.video_pix.width() == a == w.video_pix.minimumWidth() == w.video_pix.maximumWidth()
     assert w.photo_zoom.minimumWidth() == w.photo_zoom.maximumWidth()
     assert not hasattr(w, "pix_lbl") and not hasattr(w, "zoom_lbl")
+    assert not hasattr(w, "video_pix") and not hasattr(w, "photo_pix") and not hasattr(w, "_cursor_pos")
 
 
 def test_long_names_wrap_and_copy(win):

@@ -165,9 +165,63 @@ class MediaListModel(QAbstractTableModel):
             return QColor(170, 120, 120)
         return None
 
+    MIME = "application/x-visorpericial-ids"
+
     def flags(self, index):
-        f = super().flags(index)
-        return f | Qt.ItemIsDragEnabled if self.manual_order else f
+        # siempre se puede arrastrar para cambiar el orden de reproducción (pasa la lista a orden manual)
+        f = super().flags(index) | Qt.ItemIsDragEnabled
+        return f if index.isValid() else f | Qt.ItemIsDropEnabled
+
+    def supportedDragActions(self):
+        return Qt.MoveAction
+
+    def supportedDropActions(self):
+        return Qt.MoveAction | Qt.CopyAction
+
+    def mimeTypes(self):
+        return [self.MIME, "text/uri-list"]
+
+    def mimeData(self, indexes):
+        from PySide6.QtCore import QMimeData
+        ids, seen = [], set()
+        for ix in indexes:
+            if ix.isValid() and 0 <= ix.row() < len(self.entries):
+                eid = self.entries[ix.row()].id
+                if eid not in seen:
+                    seen.add(eid)
+                    ids.append(eid)
+        md = QMimeData()
+        md.setData(self.MIME, ",".join(map(str, ids)).encode())
+        return md
+
+    def set_order(self, ids: list[int]) -> bool:
+        """Nuevo orden manual completo (ids de todas las entradas; las que falten van al final en su orden)."""
+        known = [self._by_id[i] for i in ids if i in self._by_id]
+        seen = {e.id for e in known}
+        new = known + [e for e in self.entries if e.id not in seen]
+        if [e.id for e in new] == [e.id for e in self.entries] and self.manual_order:
+            return False
+        self.manual_order = True
+        self.beginResetModel()
+        self.entries = new
+        self._rows = None
+        self.endResetModel()
+        self.changedEntries.emit()
+        return True
+
+    def restore_entries(self, entries: list) -> None:
+        """Vuelve a poner en la lista entradas quitadas (deshacer), con sus mismos datos."""
+        back = [e for e in entries if e.id not in self._by_id and e.path not in self._by_path]
+        if not back:
+            return
+        self.beginInsertRows(QModelIndex(), len(self.entries), len(self.entries) + len(back) - 1)
+        for e in back:
+            self.entries.append(e)
+            self._by_id[e.id] = e
+            self._by_path[e.path] = e
+        self._rows = None
+        self.endInsertRows()
+        self.changedEntries.emit()
 
     # ------------------------------------------------------------------ altas y bajas
     def add_paths(self, paths: list[str], manual: bool | None = None) -> list[MediaEntry]:

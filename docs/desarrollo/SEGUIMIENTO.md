@@ -403,3 +403,18 @@ casos) y 32 fallan en `8425432`. Las otras 4 comprueban casos que ya funcionaban
 | 5 · Pendiente | — | — | — | No se han hecho los turnos para el alta manual masiva ni para «Actualizar». Tampoco las pruebas en Windows y Mac reales. La limpieza en la misma pasada de FFmpeg sigue descartada, como pide la revisión |
 
 Pruebas automatizadas: 376 pytest correctas (Linux, offscreen).
+
+## 0.11.0: correcciones de uso pedidas por Lucas (18-12-2026) ✓
+
+| Petición | Causa / estado anterior | Cambio |
+|---|---|---|
+| «Exportar copia» del editor de marcas no hacía nada | El botón conectaba `clicked` directamente a `export_copy(options=None, …)`: Qt le pasaba `False` como opciones y fallaba en silencio. Lo mismo en la opción de menú del editor y en «Exportar» de la comparación de cámaras | Conectados con lambda. Prueba nueva que pulsa todos los botones y menús del editor, y revisión estática de todo el código: ningún `clicked`/`triggered` puede pasar «checked» a un método con parámetros |
+| Avisos que tapaban medio visor | Tarjetas de hasta 460 px de ancho con texto completo y botón; se apilaban sin límite | Una línea (texto completo en la descripción emergente), como mucho 3 a la vista, se retiran solas. Todos los avisos y mensajes de la barra quedan en «Avisos» (campana de la barra de estado) |
+| Arrastrar una foto añadía toda su carpeta | Al abrir un solo archivo se listaban sus vecinos (opción activada por defecto) | Arrastrando se abre solo lo que se suelta. La opción de listar la carpeta solo afecta a «Abrir…» y viene desactivada |
+| Cuadro con la posición del cursor | — | Quitado (vídeo y foto) |
+| Histograma: solo se podía ajustar | El histograma estaba en un panel aparte, oculto y solo en Pericial | Histograma en el propio panel de ajustes, editable: tiradores de negro, medios tonos (gamma) y blanco; doble clic restablece |
+| No se veían las ondas de sonido | Desactivadas por defecto, opción solo en el menú de Pericial y banda de 26 px | Activadas por defecto y recordadas, botón en la barra inferior (Ctrl+Alt+W), en los dos modos y banda de 42 px |
+| Ctrl+Z en todas partes | Solo existía en el editor de marcas y para los ajustes (Ctrl+Alt+Z) | Menú Edición con Deshacer/Rehacer (Ctrl/Cmd+Z, Ctrl/Cmd+Mayús+Z) para tramo A–B, segmentos, marcadores, ajustes de imagen y lista de archivos. En campos de texto deshace el texto |
+| Lista: varios a la vez, quitar con botón derecho, reordenar arrastrando | Selección múltiple y «Quitar» existían; arrastrar no | Arrastrar filas cambia el orden de reproducción (también en miniaturas), Supr quita los seleccionados, y todo se puede deshacer. Quitar avisa y nunca borra del disco |
+
+Pruebas: `tests/test_v0110_uso.py` (7) y dos nuevas en `tests/test_v0110_botones.py`. 385 pytest correctas.

@@ -349,3 +349,80 @@ def test_u03_every_dialog_fits_screen_with_buttons_reachable(win, monkeypatch):
     assert len(seen) >= 20, seen
     bad = [i for v in state.values() for i in v]
     assert not bad, "\n".join(bad)
+
+
+def test_editor_buttons_all_work_and_export_opens_dialog(win, monkeypatch):
+    """Lucas (18-12-2026): en el editor de una foto con formas, «Exportar copia» no hacía nada. El botón le
+    pasaba a export_copy el «checked» de Qt como si fueran las opciones y fallaba en silencio. Se pulsan todos
+    los botones del editor y se comprueba que «Exportar copia» abre su ventana de opciones."""
+    import time
+    from shiboken6 import isValid
+    from visorpericial.dialogs import annotate_dialog as AD
+    w, app, photo, video = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(photo))
+    _pump(app, 40)
+    w.mark_btn.click()
+    ed, t0 = None, time.time()
+    while ed is None and time.time() - t0 < 20:
+        _pump(app, 5)
+        ed = next((t for t in app.topLevelWidgets() if isinstance(t, AD.MarksEditor) and t.isVisible()), None)
+    assert ed is not None
+    opened = []
+    monkeypatch.setattr(AD.ExportDialog, "exec", lambda self: opened.append(1) or 0)
+    errors = []
+    hook = sys.excepthook
+    sys.excepthook = lambda t, v, tb: errors.append(f"{t.__name__}: {v}")
+    try:
+        ed.export_btn.click()
+        _pump(app, 4)
+        assert opened, "«Exportar copia» no abre sus opciones"
+        for b in _own_buttons(ed):
+            if not isValid(b) or not b.isVisibleTo(ed) or _label(b) in ("Cerrar", "Volver al visor"):
+                continue
+            assert _connected(b), f"el botón «{_label(b)}» del editor no tiene nada conectado"
+            b.click()
+            _pump(app, 3)
+            if b.isCheckable() and isValid(b) and b.isEnabled() and b.isVisibleTo(ed):
+                b.click()
+                _pump(app, 3)
+        acts = []
+        from PySide6.QtWidgets import QToolButton
+        for tb in ed.findChildren(QToolButton):
+            if tb.menu() is not None:
+                _menu_actions(tb.menu(), acts)
+        for a in acts:
+            a.trigger()
+            _pump(app, 3)
+    finally:
+        sys.excepthook = hook
+    assert not errors, "\n".join(errors)
+    assert _close_via_button(ed)
+
+
+def test_no_button_passes_checked_as_an_argument():
+    """Revisión estática: `clicked`/`triggered` de Qt envían «checked» (False) al método conectado. Si ese
+    método tiene parámetros opcionales (opciones, destino, índice…) recibe False en vez de su valor por defecto y
+    falla o hace otra cosa. Hay que conectarlos con lambda."""
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1] / "visorpericial"
+    bad = []
+    for f in root.rglob("*.py"):
+        tree = ast.parse(f.read_text(encoding="utf-8"))
+        for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
+            methods = {m.name: m for m in cls.body if isinstance(m, ast.FunctionDef)}
+            for node in ast.walk(cls):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                        and node.func.attr == "connect" and node.args):
+                    continue
+                sig = node.func.value
+                if not (isinstance(sig, ast.Attribute) and sig.attr in ("clicked", "triggered")):
+                    continue
+                a = node.args[0]
+                if isinstance(a, ast.Attribute) and isinstance(a.value, ast.Name) and a.value.id == "self" \
+                        and a.attr in methods:
+                    params = [x.arg for x in methods[a.attr].args.args[1:]]
+                    if params and params[0] not in ("checked", "on", "_checked", "_", "ix", "index"):  # vistas: índice
+                        bad.append(f"{f.name}:{node.lineno} {sig.attr} → {a.attr}({', '.join(params)})")
+    assert not bad, "\n".join(bad)

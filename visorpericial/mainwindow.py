@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
                                QDoubleSpinBox,
@@ -349,6 +349,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         super().__init__()
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
+        self._init_undo()
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
         from .ui import fit as ui_fit
         ui_fit.install()  # ningún diálogo mayor que la pantalla (U03)
@@ -481,7 +482,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         v.fileDropped.connect(only_visible(self._drop_one))
         v.swipeStep.connect(only_visible(self._swipe_step))
         v.zoomChanged.connect(only_visible(self._zoom_changed))
-        v.cursorVideoPos.connect(only_visible(self._cursor_pos))
         v.seekSettled.connect(only_visible(self._seek_settled), Qt.QueuedConnection)
         v.magnifierChanged.connect(only_visible(lambda on: self._mag_changed(on)))
         self._views.append(v)
@@ -717,8 +717,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         rt = QHBoxLayout(self.transport.rt_w)
         rt.setContentsMargins(0, 0, 0, 0)
         rt.setSpacing(4)
-        self.video_pix = self._readout("", "Posición del puntero en píxeles del vídeo", "x=00000  y=00000")
-        rt.addWidget(self.video_pix)
         self.speed = QComboBox()
         for s in SPEEDS:
             self.speed.addItem(f"{s:g}×", s)
@@ -741,12 +739,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.vol.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.vol.valueChanged.connect(self._set_volume)
         rt.addWidget(self.vol)
+        self.wave_btn = _tb(icon="audio-waveform", tip="Mostrar u ocultar la forma de onda del sonido en la línea de tiempo "
+                                        "(Ctrl+Alt+W)", checkable=True)
+        self.wave_btn.toggled.connect(lambda on: hasattr(self, "wave_act") and self.wave_act.setChecked(on))
+        rt.addWidget(self.wave_btn)
         self.fs_btn = _tb(icon="maximize", tip="Pantalla completa (F)", slot=self.toggle_fullscreen)
         rt.addWidget(self.fs_btn)
         self._build_jog(None)
         self.transport.set_jog(self.jog)
         per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
-        for wdg in (self.video_pix, self.delta_chip, self.type_chip):
+        for wdg in (self.delta_chip, self.type_chip):
             sp = wdg.sizePolicy()
             sp.setRetainSizeWhenHidden(False)
             wdg.setSizePolicy(sp)
@@ -791,12 +793,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         h.addStretch(1)
         self.photo_zoom = self._readout("—", "Escala actual: píxeles de pantalla por cada 100 píxeles del original",
                                         "Ajustada · 00000 % ·R")
-        self.photo_pix = self._readout("", "Posición del puntero en píxeles de la foto", "x=00000  y=00000")
         h.addWidget(self.photo_zoom)
-        h.addWidget(self.photo_pix)
         per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
         # la escala va primero (la más útil); si la ventana es muy estrecha también se pliega
-        for w, ok in ((self.photo_zoom, lambda: True), (self.photo_size, per), (self.photo_pix, per)):
+        for w, ok in ((self.photo_zoom, lambda: True), (self.photo_size, per)):
             sp = w.sizePolicy()
             sp.setRetainSizeWhenHidden(False)
             w.setSizePolicy(sp)
@@ -851,7 +851,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         b.setObjectName("primary")
         b.setIcon(theme.icon("folder-open", "#ffffff"))
         b.setProperty("iconName", "folder-open")
-        b.clicked.connect(self.choose_file)
+        b.clicked.connect(lambda: self.choose_file())
         cl.addWidget(b)
         cl.addSpacing(8)
         cl.addWidget(_section("Recientes"))
@@ -1206,6 +1206,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         panel izquierdo (ver _build_files_panel)."""
         from .library.markers import MarkerStore
         self.marker_store = MarkerStore(self.case.root)
+        self._mk_prev = self._markers_snapshot()
         self.markers_panel.set_store(self.marker_store)
         self._marker_back: list[tuple[str, float]] = []
         from .library.case_state import CaseState
@@ -1234,6 +1235,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not hasattr(self, "markers_panel"):
             return
         self.marker_store = MarkerStore(self.case.root)
+        self._mk_prev = self._markers_snapshot()
         self.markers_panel.set_store(self.marker_store)
         from .library.case_state import CaseState
         self.case_state = CaseState(self.case.root)
@@ -1255,6 +1257,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _markers_changed(self):
         if not hasattr(self, "marker_store"):
             return
+        self._markers_undo_note()
         ms = self.marker_store.for_path(self.state.path) if self.state.path and not self.state.is_image else []
         self.timeline.set_user_markers([(m.t, "#FF3B30" if m.mismatch else m.colour,
                                          ("⚠ " + m.name + " (identidad incompatible)") if m.mismatch else m.name)
@@ -1558,9 +1561,17 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.sliders[prop] = self._adj_row(lay, label, -100, 100, lambda v, p=prop: self._eq_changed(p, v))
         self.sharpen = self._adj_row(lay, "Nitidez", 0, 20, self._apply_filters)
         lay.addSpacing(4)
-        lay.addWidget(_section("Niveles y curva"))
+        lay.addWidget(_section("Histograma, niveles y curva"))
+        hist_pos = lay.count()
         self.lv_black = self._adj_row(lay, "Negro", 0, 60, self._apply_filters, 0)
         self.lv_white = self._adj_row(lay, "Blanco", 40, 100, self._apply_filters, 100)
+        # histograma visible y editable en el propio panel (los tiradores mueven Negro, Gamma y Blanco)
+        from .dialogs.f6_dialogs import HistogramPanel, LevelsHistogram
+        self._hist_src = HistogramPanel(self)
+        self._hist_src.hide()
+        self.levels_hist = LevelsHistogram(self._hist_src._grab, self.lv_black, self.lv_white,
+                                           self.sliders["gamma"], w)
+        lay.insertWidget(hist_pos, self.levels_hist)
         # Negro y Blanco no pueden cruzarse: siempre queda al menos un 5 % entre ellos
         self.lv_black.valueChanged.connect(lambda v: self.lv_white.value() < v + 5 and self.lv_white.setValue(v + 5))
         self.lv_white.valueChanged.connect(lambda v: self.lv_black.value() > v - 5 and self.lv_black.setValue(v - 5))
@@ -1879,9 +1890,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             g6.addAction(a)
         endm.addSeparator()
         self.photo_secs_act = endm.addAction("Al pasar solo: mostrar las fotos unos segundos…", self._set_photo_secs)
-        sib = m.addAction("Al abrir un archivo, mostrar los de su carpeta en la lista")
+        sib = m.addAction("Al abrir un archivo con «Abrir…», mostrar también los de su carpeta")
         sib.setCheckable(True)
-        sib.setChecked(str(self.settings.value("files/siblings", "true")).lower() != "false")
+        sib.setChecked(str(self.settings.value("files/siblings", "false")).lower() == "true")
         sib.toggled.connect(lambda on: self.settings.setValue("files/siblings", "true" if on else "false"))
         self.recent_menu2 = m.addMenu("Abrir reciente")
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
@@ -1908,6 +1919,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         c.addAction("Verificar manifiesto de derivados…", self.verify_manifest)
         c.addSeparator()
         self.watch_act = c.addAction("Carpeta vigilada (procesar automáticamente)…", self.watch_folder)
+        ed = mb.addMenu("&Edición")
+        self.undo_act = ed.addAction(theme.icon("undo-2"), "Deshacer", self.undo_any)
+        self.undo_act.setShortcut(QKeySequence.Undo)
+        self.redo_act = ed.addAction(theme.icon("redo-2"), "Rehacer", self.redo_any)
+        self.redo_act.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence.Redo])
+        self._undo_buttons()
         v = mb.addMenu("&Ver")
         v.addAction("Buscar comando…", self.command_palette, "Ctrl+Shift+P")
         v.addAction("Centro de tareas…", self.task_center, "Ctrl+Alt+T")
@@ -2077,8 +2094,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.audio_menu = a.addMenu("Pista de audio")
         self.audio_menu.aboutToShow.connect(self._fill_audio_menu)
         a.addSeparator()
-        self.wave_act = QAction("Mostrar forma de onda en la línea de tiempo", self, checkable=True)
+        self.wave_act = QAction(theme.icon("volume-2"), "Mostrar forma de onda en la línea de tiempo", self,
+                                checkable=True)
+        self.wave_act.setShortcut("Ctrl+Alt+W")
+        # activada por defecto y recordada: la onda se calcula en segundo plano al abrir cada archivo con audio
+        self.wave_act.setChecked(str(self.settings.value("audio/wave", "true")).lower() == "true")
+        self.wave_act.toggled.connect(lambda on: self.settings.setValue("audio/wave", "true" if on else "false"))
         self.wave_act.toggled.connect(self.toggle_wave)
+        if hasattr(self, "wave_btn"):
+            self.wave_btn.setChecked(self.wave_act.isChecked())
+            self.wave_act.toggled.connect(self.wave_btn.setChecked)
         a.addAction(self.wave_act)
         a.addAction("Desfase de audio…", self.set_audio_delay)
         a.addAction("Desfase de subtítulos…", self.set_sub_delay)
@@ -2148,9 +2173,193 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.watch_lbl.hide()
         sb.addPermanentWidget(self.watch_lbl)
         sb.addPermanentWidget(self.tasks)
+        # historial de avisos: los avisos son discretos y se retiran solos, pero ninguno se pierde
+        self.avisos_btn = QToolButton()
+        self.avisos_btn.setObjectName("small")
+        self.avisos_btn.setIcon(theme.icon("bell", size=14))
+        self.avisos_btn.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.avisos_btn.setToolTip("Avisos de esta sesión")
+        self.avisos_btn.clicked.connect(self.show_avisos)
+        sb.messageChanged.connect(self._status_to_avisos)  # los mensajes de la barra también quedan anotados
+        sb.addPermanentWidget(self.avisos_btn)
         sb.addPermanentWidget(self.hw_lbl)
         self._update_case_lbl()
         self._update_status_chips()
+
+    # ================================================================== deshacer (Ctrl+Z en toda la ventana)
+    # Cada cambio que se hace en la ventana (tramo A–B, segmentos, marcadores, ajustes de imagen, lista de
+    # archivos) deja una entrada; Ctrl+Z la deshace y Ctrl+Mayús+Z la rehace. Los campos de texto conservan su
+    # propio deshacer, y el editor de marcas el suyo.
+    _UNDOABLE = {"mark_in": "Punto A", "mark_out": "Punto B", "clear_range": "Quitar tramo A–B",
+                 "_range_dragged": "Mover tramo A–B", "add_segment": "Añadir segmento",
+                 "remove_segment": "Quitar segmento", "invert_segments": "Invertir tramos",
+                 "split_segments": "Dividir en tramos", "import_segments": "Importar tramos",
+                 "_set_segments_from_times": "Tramos"}
+
+    def _init_undo(self):
+        self._undo_stack: list[dict] = []
+        self._redo_stack: list[dict] = []
+        self._undo_busy = False
+        self._undo_depth = 0
+        self._mk_prev = None
+        for name, label in self._UNDOABLE.items():
+            fn = getattr(self, name, None)
+            if fn is not None:
+                setattr(self, name, self._undoable(fn, label))
+
+    def _range_snapshot(self):
+        return (self.state.path if hasattr(self, "state") else None, getattr(self, "in_f", None),
+                getattr(self, "out_f", None), tuple(getattr(self, "segments", []) or []))
+
+    def _range_restore(self, snap):
+        path, a, b, segs = snap
+        if path != self.state.path:
+            self.statusBar().showMessage("Ese cambio era de otro archivo: ábralo para deshacerlo", 4000)
+            return False
+        self.in_f, self.out_f, self.segments = a, b, list(segs)
+        self._update_range(show=a is not None or b is not None)
+        self._refresh_segments()
+        return True
+
+    def _undoable(self, fn, label: str):
+        import functools
+
+        @functools.wraps(fn)
+        def wrapped(*a, **k):
+            if self._undo_busy or self._undo_depth:
+                return fn(*a, **k)
+            before = self._range_snapshot()
+            self._undo_depth += 1
+            try:
+                return fn(*a, **k)
+            finally:
+                self._undo_depth -= 1
+                after = self._range_snapshot()
+                if after != before:
+                    self.push_undo(label, lambda b=before: self._range_restore(b),
+                                   lambda a2=after: self._range_restore(a2), coalesce=fn.__name__)
+        return wrapped
+
+    def push_undo(self, label: str, undo, redo, coalesce: str | None = None):
+        """Anota un cambio deshacible. `coalesce`: los cambios seguidos del mismo tipo en menos de 1 s (arrastrar)
+        se juntan en uno."""
+        import time
+        if self._undo_busy:
+            return
+        now = time.monotonic()
+        last = self._undo_stack[-1] if self._undo_stack else None
+        if coalesce and last is not None and last.get("coalesce") == coalesce and now - last["t"] < 1.0:
+            last["redo"], last["t"] = redo, now
+        else:
+            self._undo_stack.append({"label": label, "undo": undo, "redo": redo, "t": now, "coalesce": coalesce})
+            del self._undo_stack[:-200]
+        self._redo_stack.clear()
+        self._undo_buttons()
+
+    def _undo_buttons(self):
+        for act, st, verb in ((getattr(self, "undo_act", None), self._undo_stack, "Deshacer"),
+                              (getattr(self, "redo_act", None), self._redo_stack, "Rehacer")):
+            if act is not None:
+                act.setEnabled(bool(st))
+                act.setText(f"{verb} «{st[-1]['label']}»" if st else verb)
+
+    def _text_focus(self) -> bool:
+        from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
+        f = QApplication.focusWidget()
+        return isinstance(f, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
+
+    def undo_any(self):
+        if self._text_focus():
+            QApplication.focusWidget().undo() if hasattr(QApplication.focusWidget(), "undo") else None
+            return
+        self._step_undo(self._undo_stack, self._redo_stack, "undo", "Deshecho")
+
+    def redo_any(self):
+        if self._text_focus():
+            QApplication.focusWidget().redo() if hasattr(QApplication.focusWidget(), "redo") else None
+            return
+        self._step_undo(self._redo_stack, self._undo_stack, "redo", "Rehecho")
+
+    def _step_undo(self, src: list, dst: list, key: str, word: str):
+        from .ui.feedback import toast
+        if not src:
+            self.statusBar().showMessage("Nada que " + ("deshacer" if key == "undo" else "rehacer"), 2500)
+            return
+        e = src.pop()
+        self._undo_busy = True
+        try:
+            ok = e[key]()
+        finally:
+            self._undo_busy = False
+        if ok is False:  # no se pudo (otro archivo): la entrada se conserva
+            src.append(e)
+        else:
+            dst.append(e)
+            toast(self, f"{word}: {e['label']}", "Ctrl+Z deshace · Ctrl+Mayús+Z rehace", timeout_ms=2500)
+        self._undo_buttons()
+
+    def _markers_snapshot(self):
+        import copy
+        return [copy.deepcopy(m) for m in self.marker_store.items]
+
+    def _markers_restore(self, items):
+        import copy
+        self.marker_store.items = [copy.deepcopy(m) for m in items]
+        self.marker_store.save()
+        self.markers_panel.refresh()
+        self._markers_changed()
+
+    def _markers_undo_note(self):
+        """Los cambios de marcadores (añadir, borrar, renombrar, clasificar) se detectan aquí, vengan de donde
+        vengan, comparando con el estado anterior."""
+        from dataclasses import asdict
+        now = self._markers_snapshot()
+        prev = self._mk_prev
+        self._mk_prev = now
+        if prev is None or self._undo_busy or [asdict(m) for m in prev] == [asdict(m) for m in now]:
+            return
+        label = ("Añadir marcador" if len(now) > len(prev) else "Borrar marcador" if len(now) < len(prev)
+                 else "Editar marcador")
+        self.push_undo(label, lambda p=prev: self._markers_restore(p), lambda n=now: self._markers_restore(n))
+
+    def _status_to_avisos(self, msg: str):
+        if not msg:
+            return
+        from datetime import datetime
+        from .ui import feedback
+        h = feedback._HISTORY
+        if h and h[-1]["titulo"] == msg:
+            return
+        h.append({"hora": datetime.now().strftime("%H:%M:%S"), "nivel": "ok", "titulo": msg, "texto": "",
+                  "carpeta": None})
+        del h[:-300]
+        self.avisos_changed()
+
+    def avisos_changed(self):
+        from .ui.feedback import history
+        btn = getattr(self, "avisos_btn", None)
+        if btn is not None:
+            n = len(history())
+            btn.setText(str(n) if n else "")
+
+    def show_avisos(self):
+        """Lista de los avisos de la sesión, el más reciente arriba. Los que tienen carpeta la abren."""
+        from .ui.feedback import history
+        m = QMenu(self)
+        items = history()[::-1][:40]
+        if not items:
+            a = m.addAction("Todavía no hay avisos")
+            a.setEnabled(False)
+        dots = {"ok": "●", "warn": "▲", "alert": "■"}
+        for h in items:
+            first = h["texto"].splitlines()[0] if h["texto"] else ""
+            label = f"{h['hora']}  {dots.get(h['nivel'], '●')} {h['titulo']}" + (f" · {first}" if first else "")
+            a = m.addAction(QFontMetrics(m.font()).elidedText(label, Qt.ElideRight, 560))
+            a.setToolTip(h["texto"] or h["titulo"])
+            if h.get("carpeta"):
+                a.triggered.connect(lambda _c=False, f=h["carpeta"]: QDesktopServices.openUrl(QUrl.fromLocalFile(f)))
+        m.setToolTipsVisible(True)
+        m.exec(self.avisos_btn.mapToGlobal(self.avisos_btn.rect().topLeft()) - QPoint(0, m.sizeHint().height()))
 
     # ================================================================== tema y capas
     def set_theme(self, name: str):
@@ -2331,18 +2540,22 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     MAX_OPEN = 20  # archivos a la vez (cada uno en su pestaña)
 
     def dropEvent(self, e):
-        self._open_many([u.toLocalFile() for u in e.mimeData().urls()])
+        # arrastrar abre exactamente lo que se suelta: nunca se añade el resto de la carpeta
+        self._open_many([u.toLocalFile() for u in e.mimeData().urls()], siblings=False)
 
     def _drop_one(self, path: str):
         # el visor avisa de cada archivo soltado: se agrupan y se abren juntos
         self._drop_buf = getattr(self, "_drop_buf", [])
         self._drop_buf.append(path)
         if len(self._drop_buf) == 1:
-            QTimer.singleShot(0, lambda: self._open_many(self._drop_buf.copy()) or self._drop_buf.clear())
+            QTimer.singleShot(0, lambda: self._open_many(self._drop_buf.copy(), siblings=False)
+                              or self._drop_buf.clear())
 
-    def _open_many(self, paths: list[str]):
+    def _open_many(self, paths: list[str], siblings: bool | None = None):
         """Abrir desde el diálogo, arrastrando o desde recientes (F2):
-        - un archivo: se abre y la lista muestra los de su carpeta (si está activado), con él seleccionado;
+        - un archivo: se abre él solo y se añade a la lista. Solo desde «Abrir…» y con la opción «Mostrar los
+          demás archivos de su carpeta» activada (desactivada por defecto) se listan también sus vecinos;
+          arrastrando, nunca;
         - una carpeta: la lista muestra su contenido;
         - varios: lista explícita en el orden elegido (sin añadir vecinos) y se abre el primero.
         Nunca se abre una pestaña por archivo: se recorre la lista en la pestaña de exploración."""
@@ -2357,7 +2570,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 return
             if not Path(p).is_file():
                 return
-            sib = str(self.settings.value("files/siblings", "true")).lower() != "false"
+            sib = (str(self.settings.value("files/siblings", "false")).lower() == "true") if siblings is None \
+                else siblings
             if sib and not self.files.contains(p):
                 self.files.open_folder(str(Path(p).parent), False, select=p)
             else:
@@ -3996,10 +4210,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if self.state.is_image:
             self.photo_zoom.setText(self._photo_scale_text())
 
-    def _cursor_pos(self, pos):
-        t = f"x={pos[0]:>5}  y={pos[1]:>5}" if pos else ""
-        (self.photo_pix if self.state.is_image else self.video_pix).setText(t)
-
     # ================================================================== operaciones
     def _need_video(self) -> bool:
         if not self.state.path:
@@ -5277,7 +5487,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         "Detectar imagen negra", "Detectar imagen congelada", "Lista de eventos detectados…",
         "Mostrar datos sobre el vídeo", "Avisar de fotogramas repetidos (en pausa)", "Mostrar panel lateral",
         "Guardar copia con el desfase de audio aplicado…", "Sustituir o añadir audio (copia)…",
-        "Normalizar sonoridad (copia para escuchar)…", "Detectar silencios", "Mostrar forma de onda en la línea de tiempo",
+        "Normalizar sonoridad (copia para escuchar)…", "Detectar silencios",
         "Desfase de audio…", "Desfase de subtítulos…", "Deshacer cambio de ajustes", "Rehacer cambio de ajustes",
     }
 

@@ -384,6 +384,17 @@ class F6Mixin:
             if len(h["items"]) > 100:
                 h["items"].pop(0)
             h["pos"] = len(h["items"]) - 1
+            if hasattr(self, "push_undo"):  # también con Ctrl+Z (deshacer general de la ventana)
+                path = self.state.path
+
+                def same(fn):
+                    def run():
+                        if self.state.path != path:
+                            self.statusBar().showMessage("Ese ajuste era de otro archivo: ábralo para deshacerlo", 4000)
+                            return False
+                        fn()
+                    return run
+                self.push_undo("Ajustes de imagen", same(self.adjust_undo), same(self.adjust_redo))
         self._adj_buttons()
 
     def _adj_buttons(self):

@@ -11,57 +11,78 @@ from .. import jobs
 from . import theme
 
 
+MAX_VISIBLE = 3  # avisos a la vista a la vez; los anteriores siguen en «Avisos» de la barra de estado
+_HISTORY: list[dict] = []  # todos los avisos de la sesión (hora, nivel, título, texto, carpeta)
+
+
 class Toast(QFrame):
-    """Aviso flotante en la esquina inferior derecha de la ventana."""
+    """Aviso discreto: una sola línea en la esquina inferior derecha del visor, sin tapar la imagen. El texto
+    completo está en la descripción emergente y en el historial «Avisos» de la barra de estado (todos los
+    cambios quedan avisados ahí aunque el aviso ya se haya cerrado)."""
 
     def __init__(self, parent: QWidget, title: str, text: str = "", level: str = "ok", folder: str | None = None,
                  timeout_ms: int = 7000):
         super().__init__(parent)
         self.setObjectName("toast")
         c = theme.colors()
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(12, 10, 8, 10)
-        lay.setSpacing(12)
-        dot = QLabel()
-        dot.setFixedSize(10, 10)
-        dot.setStyleSheet(f"background:{c.get(level, c['ok'])};border-radius:5px")
-        lay.addWidget(dot, 0, Qt.AlignTop)
-        col = QVBoxLayout()
-        col.setSpacing(2)
         import html
-        t = QLabel(f"<b>{html.escape(str(title))}</b>")
-        t.setWordWrap(True)
-        col.addWidget(t)
-        if text:
-            m = QLabel(text)
-            m.setTextFormat(Qt.PlainText)  # nombres de archivo con < o & se ven tal cual
-            m.setObjectName("muted")
-            m.setWordWrap(True)
-            col.addWidget(m)
+        from datetime import datetime
+        title, text = str(title or ""), str(text or "")
+        _HISTORY.append({"hora": datetime.now().strftime("%H:%M:%S"), "nivel": level, "titulo": title,
+                         "texto": text, "carpeta": folder})
+        del _HISTORY[:-300]
+        win = parent.window() if parent is not None else None
+        if win is not None and hasattr(win, "avisos_changed"):
+            try:
+                win.avisos_changed()
+            except Exception:  # noqa: BLE001 - un aviso nunca debe romper la operación que lo da
+                pass
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 3, 4, 3)
+        lay.setSpacing(8)
+        dot = QLabel()
+        dot.setFixedSize(8, 8)
+        dot.setStyleSheet(f"background:{c.get(level, c['ok'])};border-radius:4px")
+        lay.addWidget(dot, 0, Qt.AlignVCenter)
+        first = text.splitlines()[0] if text else ""
+        self.label = QLabel()
+        self.label.setTextFormat(Qt.PlainText)  # nombres de archivo con < o & se ven tal cual
+        full = title + (" · " + first if first else "")
+        avail = min(420, max(240, (parent.width() if parent is not None else 800) // 3))
+        fm = self.label.fontMetrics()
+        self.label.setText(fm.elidedText(full, Qt.ElideRight, avail))
+        tip = "<b>" + html.escape(title) + "</b>" + ("<br>" + html.escape(text).replace("\n", "<br>") if text else "")
+        self.setToolTip(tip)
+        self.label.setToolTip(tip)
+        lay.addWidget(self.label, 1)
         if folder:
-            # El botón va debajo del texto para que los nombres de archivo no queden cortados.
-            b = QPushButton("Mostrar en carpeta")
+            b = QToolButton()
+            b.setObjectName("small")
+            b.setIcon(theme.icon("folder-open", size=14))
+            b.setToolTip("Mostrar en carpeta")
             b.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(folder)))
-            col.addSpacing(4)
-            col.addWidget(b, 0, Qt.AlignLeft)
-        lay.addLayout(col, 1)
+            lay.addWidget(b, 0, Qt.AlignVCenter)
         x = QToolButton()
         x.setObjectName("small")
-        x.setIcon(theme.icon("x", size=14))
+        x.setIcon(theme.icon("x", size=12))
+        x.setToolTip("Cerrar aviso")
         x.clicked.connect(self.close_toast)
-        lay.addWidget(x, 0, Qt.AlignTop)
-        w = min(460, max(320, parent.width() // 3))
-        self.setFixedWidth(w)
-        # alto calculado para ESE ancho (con texto largo adjustSize se quedaba corto y cortaba líneas)
-        lay.activate()
-        h = lay.totalHeightForWidth(w) if lay.hasHeightForWidth() else lay.totalSizeHint().height()
-        self.setFixedHeight(max(h, lay.totalMinimumSize().height()))
-        _stack(parent).append(self)
+        lay.addWidget(x, 0, Qt.AlignVCenter)
+        self.adjustSize()
+        self.setFixedSize(self.sizeHint().width(), max(26, self.sizeHint().height()))
+        st = _stack(parent)
+        st.append(self)
+        while len(st) > MAX_VISIBLE:  # los más antiguos se retiran (siguen en el historial)
+            st[0].close_toast()
         _relayout(parent)
         self.show()
         self.raise_()
-        if timeout_ms:
-            QTimer.singleShot(timeout_ms, self.close_toast)
+        # siempre se retiran solos; los errores duran más (y siguen en el historial)
+        if not timeout_ms:
+            timeout_ms = 20000
+        if level in ("warn", "alert"):
+            timeout_ms = max(timeout_ms, 9000)
+        QTimer.singleShot(min(timeout_ms, 6000) if level == "ok" else timeout_ms, self.close_toast)
 
     def close_toast(self):
         try:
@@ -72,12 +93,17 @@ class Toast(QFrame):
             st = _stack(p)
             if self in st:
                 st.remove(self)
+        self.hide()
         self.deleteLater()
         if p is not None:
             try:
                 _relayout(p)
             except RuntimeError:
                 pass
+
+
+def history() -> list[dict]:
+    return list(_HISTORY)
 
 
 def _stack(parent) -> list:
@@ -93,8 +119,8 @@ def _relayout(parent):
         right, bottom = parent.width(), parent.height() - 36
     y = bottom - 4
     for t in reversed(_stack(parent)):
-        y -= t.height() + 8
-        t.move(right - t.width() - 16, y)
+        y -= t.height() + 4
+        t.move(right - t.width() - 10, y)
 
 
 def toast(parent, title, text="", level="ok", folder=None, timeout_ms=7000):

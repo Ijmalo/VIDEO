@@ -211,7 +211,7 @@ def stylesheet() -> str:
     QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {c['accent']};
         border: 1px solid {c['accent']}; }}
     QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {c['border']}; }}
-    QFrame#toast {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 8px; }}
+    QFrame#toast {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 13px; }}
     QWidget#welcome, QWidget#videoArea {{ background: {c['video_bg']}; }}
     QFrame#card {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 12px; }}
     QLabel#hud {{ background: rgba(0,0,0,150); color: white; border-radius: 6px; padding: 4px 8px; }}

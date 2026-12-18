@@ -82,7 +82,7 @@ class Timeline(QWidget):
 
     def set_wave(self, peaks: list[float], step: float):
         self.wave, self.wave_step = peaks, step
-        h = 68 if peaks else 56
+        h = 84 if peaks else 56  # con onda, una banda alta para que se vea bien
         self.setMinimumHeight(h)
         self.setMaximumHeight(h)
         self.update()
@@ -172,7 +172,7 @@ class Timeline(QWidget):
         return max(0.0, min(self.duration, self._inv_u(u)))
 
     def _track(self) -> QRectF:
-        return QRectF(M, 26, self.width() - 2 * M, 26 if self.wave else 14)
+        return QRectF(M, 26, self.width() - 2 * M, 42 if self.wave else 14)
 
     # ------------------------------------------------------------------ dibujo
     def paintEvent(self, _):
@@ -232,8 +232,8 @@ class Timeline(QWidget):
                                          QPointF(x, tr.bottom() + 11)]))
         # forma de onda del audio
         if self.wave and self.wave_step > 0:
-            wc = QColor(c["muted"])
-            wc.setAlpha(150)
+            wc = QColor(c["accent"])
+            wc.setAlpha(190)
             p.setPen(QPen(wc, 1))
             mid, half = tr.center().y(), tr.height() / 2 - 1
             x0, x1 = int(max(tr.left(), self._x(self.view0))), int(min(tr.right(), self._x(self.view1)))

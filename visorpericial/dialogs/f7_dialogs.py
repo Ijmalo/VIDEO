@@ -124,7 +124,7 @@ class MultiCamDialog(QDialog):
         brow = QHBoxLayout()
         brow.addStretch(1)
         self.exp_btn = QPushButton("Exportar composición rotulada…")
-        self.exp_btn.clicked.connect(self.export)
+        self.exp_btn.clicked.connect(lambda: self.export())
         close = QPushButton("Cerrar")
         close.clicked.connect(self.close)
         brow.addWidget(self.exp_btn)

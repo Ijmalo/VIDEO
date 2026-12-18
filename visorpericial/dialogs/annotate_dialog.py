@@ -1250,7 +1250,7 @@ class MarksEditor(QDialog):
         self._dup_act = dup
         exp = QAction(self)
         exp.setShortcut(QKeySequence("Ctrl+E"))
-        exp.triggered.connect(self.export_copy)
+        exp.triggered.connect(lambda: self.export_copy())
         self.addAction(exp)
         bar.addSpacing(10)
         self.cmp_btn = QToolButton()
@@ -1311,7 +1311,7 @@ class MarksEditor(QDialog):
         foot.addWidget(self.draft_btn)
         self.export_btn = QPushButton(theme.icon("download"), "Exportar copia…")
         self.export_btn.setDefault(True)
-        self.export_btn.clicked.connect(self.export_copy)
+        self.export_btn.clicked.connect(lambda: self.export_copy())  # clicked pasa «checked»: no es una opción
         foot.addWidget(self.export_btn)
         cancel = QPushButton("Cerrar")
         cancel.clicked.connect(self.close)
