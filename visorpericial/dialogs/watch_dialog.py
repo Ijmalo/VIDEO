@@ -188,16 +188,26 @@ class WatchDialog(QDialog):
 
         self.produced.add(str(out))
 
+        sanitize = ops.SANITIZE  # «Limpiar metadatos» también aquí (revisión 0.11.0, R01)
+
         def work(progress=None, cancelled=None):
             h = file_hashes(src)
             r = fn(*args, progress=progress, cancelled=cancelled, **kw)
+            if sanitize:
+                try:
+                    ops.sanitize_result(r)
+                except Exception:
+                    for o in r.outputs:  # copia nueva de este trabajo: no se deja como si estuviera limpia
+                        Path(o).unlink(missing_ok=True)
+                    raise
             return h, r, ops.outputs_with_hash(r.outputs)  # huellas también en segundo plano
 
         def ok(res):
             h, r, outs = res
             self.produced.update(r.outputs)
+            from .ops_dialogs import sanitize_details
             case.log("Carpeta vigilada: " + act, entrada=src, entrada_sha256=h.get("sha256"),
-                     salidas=outs, comando=r.command)
+                     salidas=outs, comando=r.command, detalles=sanitize_details(r, None))
             self.log.addItem(f"✔ {Path(src).name} → {Path(r.outputs[0]).name}")
             self.busy = False
             self._next()

@@ -1986,16 +1986,49 @@ def _sanitize_image(path: Path) -> list[str]:
     return full
 
 
+# etiquetas técnicas que el contenedor escribe siempre (no identifican nada); cualquier otra que quede tras
+# limpiar indica que la limpieza no funcionó
+_AV_TECH_TAGS = {"language", "handler_name", "vendor_id", "major_brand", "minor_version", "compatible_brands",
+                 "encoder", "duration", "_statistics_tags", "_statistics_writing_app", "_statistics_writing_date_utc",
+                 "bps", "number_of_frames", "number_of_bytes"}
+
+
+def av_identifying_tags(path) -> dict:
+    """Etiquetas del contenedor y de las pistas que no son puramente técnicas (título, ubicación, fechas…)."""
+    from . import media
+    info = media.probe(str(path))
+    out = {}
+    for k, v in ((info.get("format") or {}).get("tags") or {}).items():
+        if k.lower() not in _AV_TECH_TAGS:
+            out[f"formato:{k}"] = v
+    for n, st in enumerate(info.get("streams") or []):
+        for k, v in (st.get("tags") or {}).items():
+            if k.lower().split("-")[0] not in _AV_TECH_TAGS:
+                out[f"pista{n}:{k}"] = v
+    return out
+
+
 def _sanitize_av(path: Path) -> list[str]:
-    tmp = path.with_name(f".{path.stem}.limpio{path.suffix}")
+    """Copia sin metadatos en un temporal EXCLUSIVO de esta operación (creado aquí, en la misma carpeta) que
+    sustituye a la salida solo si la comprobación posterior no encuentra etiquetas. Nunca borra un archivo que no
+    haya creado (revisión 0.11.0, R02: el temporal tenía un nombre fijo y podía eliminar un archivo ajeno)."""
+    import tempfile
+    fd, name = tempfile.mkstemp(prefix=f".{path.stem}.limpio.", suffix=path.suffix, dir=str(path.parent))
+    os.close(fd)
+    tmp = Path(name)
     args = ["-i", str(path), "-map", "0", "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1",
             "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
             "-ignore_unknown", str(tmp)]
     try:
         full = run_ffmpeg(args, None, None)
+        left = av_identifying_tags(tmp)
+        if left:
+            raise RuntimeError("La copia sigue teniendo metadatos tras limpiarla: " + ", ".join(sorted(left)[:5]))
+        from .services import guard
+        guard.check_dest(path)
         os.replace(tmp, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)  # solo el temporal propio
     return full
 
 

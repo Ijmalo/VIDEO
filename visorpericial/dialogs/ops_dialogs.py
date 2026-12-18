@@ -22,14 +22,41 @@ def _hashing(fn):
     segundo plano (con vídeos de varios GB, calcularla al terminar congelaba la ventana)."""
     sanitize = ops.SANITIZE  # la opción que estaba marcada al lanzar la operación
 
+    def finish(res):
+        if sanitize and not res.sanitized:
+            ops.sanitize_result(res)  # antes de la huella: la registrada es la de la copia ya limpia
+        res.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(res.outputs)}
+
     def wrapped(*a, **k):
         res = fn(*a, **k)
-        if isinstance(res, ops.Result) and sanitize and not res.sanitized:
-            ops.sanitize_result(res)  # antes de la huella: la registrada es la de la copia ya limpia
         if isinstance(res, ops.Result):
-            res.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(res.outputs)}
+            finish(res)
+        elif _is_batch(res):
+            # lotes (revisión 0.11.0, R01): cada copia se limpia y se comprueba por separado; la que no se puede
+            # limpiar no se entrega como buena (se retira, era una copia nueva de este trabajo) y se informa
+            done, errors = res
+            kept = []
+            for f, r in done:
+                try:
+                    finish(r)
+                    kept.append((f, r))
+                except Exception as e:  # noqa: BLE001
+                    for o in r.outputs:
+                        try:
+                            Path(o).unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                    errors.append(f"{Path(f).name}: no se pudieron quitar los metadatos ({str(e).splitlines()[0]}); "
+                                  "no se ha guardado la copia")
+            res = (kept, errors)
         return res
     return wrapped
+
+
+def _is_batch(res) -> bool:
+    """Resultado de un lote: (hechos, errores) con hechos = [(original, Result), …]."""
+    return (isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], list) and isinstance(res[1], list)
+            and all(isinstance(x, tuple) and len(x) == 2 and isinstance(x[1], ops.Result) for x in res[0]))
 
 
 def run_with_progress(parent, title: str, fn, *args, on_done=None, **kwargs):

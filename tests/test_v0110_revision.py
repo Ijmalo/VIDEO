@@ -1,0 +1,120 @@
+"""Revisión de la 0.11.0 (18-12-2026): incidencias R01–R08. Cada prueba falla en ddd20b4 y pasa después.
+Solo material sintético en carpetas temporales."""
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+
+import pytest
+from PIL import Image
+
+from conftest import ff
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="sin FFmpeg")
+
+
+def _tags(path) -> dict:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format_tags:stream_tags", "-of", "json",
+                          str(path)], capture_output=True, text=True, check=True).stdout
+    d = json.loads(out)
+    tags = dict((d.get("format") or {}).get("tags") or {})
+    for st in d.get("streams") or []:
+        tags.update(st.get("tags") or {})
+    return {k.lower(): v for k, v in tags.items()}
+
+
+@pytest.fixture()
+def dirty_mp4(tmp_path):
+    p = tmp_path / "entrada.mp4"
+    ff("-f", "lavfi", "-i", "testsrc2=d=1:r=25:s=160x120", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+       "-metadata", "title=CONFIDENCIAL", "-metadata", "location=+40.4168-003.7038/", str(p))
+    assert {"title", "location"} <= set(_tags(p))
+    return p
+
+
+def _run_batch(monkeypatch, tmp_path, dialog_cls, files, sanitize):
+    from PySide6.QtWidgets import QApplication, QWidget
+    from visorpericial import operations as ops
+    from visorpericial.custody import CaseFolder
+    from visorpericial.dialogs import ops_dialogs, tools_dialogs
+    QApplication.instance() or QApplication([])
+    out_dir = tmp_path / ("salida_" + dialog_cls.__name__)
+    out_dir.mkdir()
+    monkeypatch.setattr(ops, "SANITIZE", sanitize)
+    monkeypatch.setattr(tools_dialogs, "ask_dir", lambda *a, **k: out_dir)
+    got = {}
+
+    def sync(parent, title, fn, *a, on_done=None, **k):
+        got["res"] = ops_dialogs._hashing(fn)(*a, **k)
+        on_done(got["res"])
+    monkeypatch.setattr(tools_dialogs, "run_with_progress", sync)
+    monkeypatch.setattr(tools_dialogs, "_log_many", lambda *a, **k: got.setdefault("log", []).append(a))
+    host = QWidget()
+    d = dialog_cls(CaseFolder(tmp_path / "caso"), [str(f) for f in files], host)
+    d.setParent(None)
+    d.parent = lambda: host
+    d.go()
+    return got["res"], out_dir
+
+
+# R01 · P0: los lotes de vídeo conservaban título y GPS con «Limpiar metadatos»
+@pytest.mark.parametrize("which", ["remux", "encode"])
+def test_r01_batch_video_is_sanitized(monkeypatch, tmp_path, dirty_mp4, which):
+    from visorpericial.dialogs.tools_dialogs import BatchEncodeDialog, BatchRemuxDialog
+    before = dirty_mp4.read_bytes()
+    cls = BatchRemuxDialog if which == "remux" else BatchEncodeDialog
+    (done, errors), out_dir = _run_batch(monkeypatch, tmp_path, cls, [dirty_mp4], True)
+    assert not errors and len(done) == 1
+    f, r = done[0]
+    out = r.outputs[0]
+    t = _tags(out)
+    assert "title" not in t and not any(k.startswith("location") for k in t)
+    assert r.sanitized
+    from visorpericial.hashing import sha256
+    assert r.hashes[out] == sha256(out)  # huella de la copia ya limpia
+    assert dirty_mp4.read_bytes() == before  # original intacto
+
+
+def test_r01_batch_control_without_sanitize(monkeypatch, tmp_path, dirty_mp4):
+    from visorpericial.dialogs.tools_dialogs import BatchRemuxDialog
+    (done, errors), _ = _run_batch(monkeypatch, tmp_path, BatchRemuxDialog, [dirty_mp4], False)
+    assert "title" in _tags(done[0][1].outputs[0]) and not done[0][1].sanitized
+
+
+def test_r01_failed_sanitize_is_not_delivered(monkeypatch, tmp_path, dirty_mp4):
+    from visorpericial import operations as ops
+    from visorpericial.dialogs.tools_dialogs import BatchRemuxDialog
+    monkeypatch.setattr(ops, "av_identifying_tags", lambda p: {"formato:title": "x"}, raising=False)
+    (done, errors), out_dir = _run_batch(monkeypatch, tmp_path, BatchRemuxDialog, [dirty_mp4], True)
+    assert not done and errors and "metadatos" in errors[0]
+    assert not [p for p in out_dir.iterdir() if p.suffix == ".mp4"]
+
+
+# R02 · P0: la limpieza usaba un temporal de nombre fijo y podía borrar un archivo ajeno
+def test_r02_sanitize_never_removes_foreign_file(tmp_path, dirty_mp4):
+    from visorpericial import operations as ops
+    out = tmp_path / "vid.mp4"
+    shutil.copy(dirty_mp4, out)
+    foreign = tmp_path / ".vid.limpio.mp4"
+    shutil.copy(dirty_mp4, foreign)
+    fb = foreign.read_bytes()
+    ops.sanitize_output(str(out))
+    assert foreign.exists() and foreign.read_bytes() == fb
+    assert "title" not in _tags(out)
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".vid")) == [".vid.limpio.mp4"]
+
+
+def test_r02_ffmpeg_failure_leaves_everything(tmp_path, dirty_mp4, monkeypatch):
+    from visorpericial import operations as ops
+    out = tmp_path / "vid.mp4"
+    shutil.copy(dirty_mp4, out)
+    ob = out.read_bytes()
+
+    def boom(*a, **k):
+        raise RuntimeError("ffmpeg falló")
+    monkeypatch.setattr(ops, "run_ffmpeg", boom)
+    with pytest.raises(RuntimeError):
+        ops.sanitize_output(str(out))
+    assert out.read_bytes() == ob
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(["entrada.mp4", "vid.mp4"])
