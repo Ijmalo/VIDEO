@@ -35,7 +35,7 @@ de custodia.
 En la pestaña **Actions** del repositorio, abra la última ejecución de «Compilar» y descargue:
 
 - `VisorPericial-Windows-portable` (ZIP: descomprimir y abrir `VisorPericial.exe`)
-- `VisorPericial-macOS-AppleSilicon` / `VisorPericial-macOS-Intel`
+- `VisorPericial-macOS-AppleSilicon` (solo Apple Silicon; no hay versión para Mac con Intel)
 
 Al publicar una etiqueta `v0.1.0` se crea además una *Release* con los tres archivos.
 

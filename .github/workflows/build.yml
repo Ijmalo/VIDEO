@@ -67,10 +67,7 @@ jobs:
         include:
           - runner: macos-15
             arch: AppleSilicon
-          - runner: macos-15-intel
-            arch: Intel
     runs-on: ${{ matrix.runner }}
-    continue-on-error: ${{ matrix.arch == 'Intel' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
