@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from .. import media, operations as ops
 from .save import ask_dir, ask_file
-from ..hashing import sha256
+from ..hashing import sha256, sha256_stable
 from .ops_dialogs import SanitizeCheck, finish, run_with_progress
 
 VIDEO_FILES = ("Vídeos (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.flv *.webm *.3gp *.m4v "
@@ -75,8 +75,12 @@ def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: di
     from .. import jobs
     known = getattr(res, "hashes", None) or {}
 
+    pre = getattr(res, "src_hashes", None) or {}
+
     def work(progress=None, cancelled=None):
-        return ([sha256(f) for f in inputs],
+        # huella de la versión que se procesó (calculada en el propio trabajo del lote, antes de procesarla);
+        # solo se lee de nuevo el original si no se calculó entonces
+        return ([pre.get(f) or sha256(f) for f in inputs],
                 [{"archivo": p, "sha256": known.get(p) or sha256(p)} for p in res.outputs])
 
     def write(r):
@@ -227,8 +231,10 @@ class BatchEncodeDialog(_Base):
                     def sub(v, i=i):
                         if progress:
                             progress((i + v) / len(files))
+                    h0 = sha256_stable(f, cancelled=cancelled)  # versión que se va a procesar
                     r = ops.encode(f, out, preset, scale=scale, deinterlace=deint, duration=dur, progress=sub,
                                    cancelled=cancelled)
+                    r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{Path(f).name}: {str(e).splitlines()[-1] if str(e) else e}")
@@ -298,8 +304,10 @@ class BatchRemuxDialog(_Base):
                     def sub(v, i=i):
                         if progress:
                             progress((i + v) / len(files))
+                    h0 = sha256_stable(f, cancelled=cancelled)  # versión que se va a procesar
                     r = ops.remux(f, out, input_fps=fps, duration=dur, progress=sub, cancelled=cancelled,
                                   fix_timestamps=fix)
+                    r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{Path(f).name}: {str(e).splitlines()[-1] if str(e) else e}")

@@ -22,35 +22,68 @@ def _hashing(fn):
     segundo plano (con vídeos de varios GB, calcularla al terminar congelaba la ventana)."""
     sanitize = ops.SANITIZE  # la opción que estaba marcada al lanzar la operación
 
-    def finish(res):
-        if sanitize and not res.sanitized:
-            ops.sanitize_result(res)  # antes de la huella: la registrada es la de la copia ya limpia
+    def mark_clean(res, done: set):
+        """Las salidas que FFmpeg ya publicó limpias no se vuelven a tocar después de publicadas."""
+        outs = [o for o in res.outputs if Path(o).is_file() and Path(o).suffix.lower() not in ops._SANITIZE_SKIP]
+        if outs and all(o in done for o in outs) and not res.sanitized:
+            res.sanitized = True
+            note = "Metadatos eliminados de la copia antes de guardarla (EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios)."
+            res.notes = (res.notes + "\n" if res.notes else "") + note
+
+    def finish(res, done: set):
+        if sanitize:
+            mark_clean(res, done)
+            if not res.sanitized:
+                # salidas que no escribe FFmpeg (imágenes propias, carpetas): se limpian aquí, como antes
+                ops.sanitize_result(res)
         res.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(res.outputs)}
 
     def wrapped(*a, **k):
-        res = fn(*a, **k)
+        if sanitize:
+            with ops.sanitizing() as done:
+                res = fn(*a, **k)
+        else:
+            done = set()
+            res = fn(*a, **k)
         if isinstance(res, ops.Result):
-            finish(res)
+            finish(res, done)
         elif _is_batch(res):
-            # lotes (revisión 0.11.0, R01): cada copia se limpia y se comprueba por separado; la que no se puede
-            # limpiar no se entrega como buena (se retira, era una copia nueva de este trabajo) y se informa
-            done, errors = res
+            # lotes: cada copia ya se publicó limpia (o no se publicó, y su error está en la lista); aquí solo se
+            # comprueba y se calcula la huella. Los fallos se distinguen: limpieza, huella o retirada
+            items, errors = res
             kept = []
-            for f, r in done:
+            for f, r in items:
                 try:
-                    finish(r)
-                    kept.append((f, r))
+                    if sanitize:
+                        mark_clean(r, done)
+                        if not r.sanitized:
+                            ops.sanitize_result(r)
                 except Exception as e:  # noqa: BLE001
-                    for o in r.outputs:
-                        try:
-                            Path(o).unlink(missing_ok=True)
-                        except OSError:
-                            pass
+                    gone = _withdraw(r.outputs)
                     errors.append(f"{Path(f).name}: no se pudieron quitar los metadatos ({str(e).splitlines()[0]}); "
-                                  "no se ha guardado la copia")
+                                  + ("no se ha guardado la copia" if gone else
+                                     "⚠ NO se pudo retirar la copia sin limpiar: bórrela antes de compartir"))
+                    continue
+                try:
+                    r.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(r.outputs)}
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"{Path(f).name}: copia guardada, pero no se pudo calcular su huella "
+                                  f"({str(e).splitlines()[0]}); no se registra como verificada")
+                    continue
+                kept.append((f, r))
             res = (kept, errors)
         return res
     return wrapped
+
+
+def _withdraw(paths) -> bool:
+    ok = True
+    for o in paths:
+        try:
+            Path(o).unlink(missing_ok=True)
+        except OSError:
+            ok = False
+    return ok
 
 
 def _is_batch(res) -> bool:

@@ -2,6 +2,7 @@
 todas las salidas van a archivos nuevos en la carpeta del caso."""
 from __future__ import annotations
 
+import contextvars
 import os
 import subprocess
 import threading
@@ -140,18 +141,55 @@ def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress =
         return _run_ffmpeg(_without_hw(args), total, progress, cancelled, stderr_tail)
 
 
+# Trabajo en curso con «Limpiar metadatos»: conjunto de las salidas que ya se publicaron limpias (o None). Lo
+# activa `sanitizing()` en el hilo del trabajo; `_run_ffmpeg` limpia cada salida ANTES de publicarla.
+_SANITIZE_JOB: contextvars.ContextVar = contextvars.ContextVar("vp_sanitize_job", default=None)
+
+
+class sanitizing:
+    """`with sanitizing() as done:` las salidas de FFmpeg de este hilo se limpian y comprueban en su temporal y
+    solo entonces ocupan el destino (auditoría de rendimiento 0.11.0, P0: antes se publicaban con GPS y se
+    limpiaban después; si la limpieza fallaba, quedaban así y el destino anterior se había perdido)."""
+
+    def __enter__(self):
+        self.done: set[str] = set()
+        self._tok = _SANITIZE_JOB.set(self.done)
+        return self.done
+
+    def __exit__(self, *exc):
+        _SANITIZE_JOB.reset(self._tok)
+        return False
+
+
+def _ff_private_out(out_file: Path | None) -> Path | None:
+    """Temporal exclusivo junto al destino, con su misma extensión (el formato lo decide la extensión)."""
+    if out_file is None or not out_file.suffix or str(out_file) in (os.devnull, "NUL"):
+        return None
+    import tempfile
+    try:
+        fd, name = tempfile.mkstemp(prefix=".vp_ff_", suffix=out_file.suffix, dir=str(out_file.parent))
+    except OSError:
+        return None
+    os.close(fd)
+    return Path(name)
+
+
 def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                 cancelled: Cancelled = None, stderr_tail: list[str] | None = None) -> list[str]:
-    cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + args
-    # archivo de salida (último argumento): si se cancela o falla, no se deja a medio escribir
+    # archivo de salida (último argumento): FFmpeg escribe en un temporal propio y solo al terminar bien (y, si
+    # se pidió, ya limpio y comprobado) sustituye al destino. Si falla o se cancela, el destino anterior sigue
+    # intacto y no queda nada a medias.
     last = args[-1] if args else "-"
     out_file = Path(last) if (last not in ("-",) and not last.startswith("-") and "%" not in last) else None
-    fresh = out_file is not None and not out_file.exists()
+    tmp_out = _ff_private_out(out_file)
+    run_args = args[:-1] + [str(tmp_out)] if tmp_out is not None else args
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + run_args
+    shown = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + args
 
     def _discard():
-        if fresh and out_file is not None:
+        if tmp_out is not None:
             try:
-                out_file.unlink(missing_ok=True)
+                tmp_out.unlink(missing_ok=True)
             except OSError:
                 pass
     proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -186,9 +224,21 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
     if proc.returncode != 0:
         _discard()
         raise RuntimeError("FFmpeg devolvió un error:\n" + "\n".join(err_lines[-12:]))
+    if tmp_out is not None:
+        try:
+            done = _SANITIZE_JOB.get()
+            if done is not None and _clean_in_place(tmp_out):
+                done.add(str(out_file))
+            if cancelled and cancelled():
+                raise RuntimeError("Operación cancelada")
+            from .services import guard
+            guard.check_dest(out_file)
+            os.replace(tmp_out, out_file)
+        finally:
+            _discard()
     if progress:
         progress(1.0)
-    return cmd
+    return shown
 
 
 CONTAINERS = {
@@ -2008,6 +2058,25 @@ def av_identifying_tags(path) -> dict:
     return out
 
 
+def _clean_in_place(tmp: Path) -> bool:
+    """Limpia un temporal propio antes de publicarlo. True si es un tipo que se limpia."""
+    from . import media
+    ext = tmp.suffix.lower()
+    if ext in _SANITIZE_SKIP:
+        return False
+    try:
+        if ext in media.IMAGE_EXTS or ext == ".gif":
+            _sanitize_image(tmp)
+            return True
+        if ext in media.VIDEO_EXTS or ext in AUDIO_EXTS:
+            _sanitize_av(tmp)
+            return True
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Limpieza de metadatos: {str(e).splitlines()[0] if str(e) else e}. "
+                           "No se ha guardado la copia.") from e
+    return False
+
+
 def _sanitize_av(path: Path) -> list[str]:
     """Copia sin metadatos en un temporal EXCLUSIVO de esta operación (creado aquí, en la misma carpeta) que
     sustituye a la salida solo si la comprobación posterior no encuentra etiquetas. Nunca borra un archivo que no
@@ -2019,6 +2088,7 @@ def _sanitize_av(path: Path) -> list[str]:
     args = ["-i", str(path), "-map", "0", "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1",
             "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
             "-ignore_unknown", str(tmp)]
+    tok = _SANITIZE_JOB.set(None)  # esta pasada de FFmpeg no se vuelve a limpiar a sí misma
     try:
         full = run_ffmpeg(args, None, None)
         left = av_identifying_tags(tmp)
@@ -2028,6 +2098,7 @@ def _sanitize_av(path: Path) -> list[str]:
         guard.check_dest(path)
         os.replace(tmp, path)
     finally:
+        _SANITIZE_JOB.reset(tok)
         tmp.unlink(missing_ok=True)  # solo el temporal propio
     return full
 
