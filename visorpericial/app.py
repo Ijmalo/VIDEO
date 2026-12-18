@@ -85,6 +85,21 @@ def selftest(dest: str | None) -> int:
     return 0 if ok else 1
 
 
+def install_translations(app) -> bool:
+    """Botones y diálogos propios de Qt en español («Cancelar», «Cerrar», «Sí»…) en lugar de en inglés
+    (auditoría 0.10.1, U10). Las traducciones vienen con PySide6 y PyInstaller las incluye en el paquete."""
+    from PySide6.QtCore import QLibraryInfo, QLocale, QTranslator
+    ok = False
+    for name in ("qtbase", "qt"):
+        tr = QTranslator(app)
+        if tr.load(QLocale(QLocale.Spanish, QLocale.Spain), name, "_",
+                   QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+            app.installTranslator(tr)
+            ok = True
+            break
+    return ok
+
+
 def main():
     if "--selftest" in sys.argv:
         i = sys.argv.index("--selftest")
@@ -107,6 +122,9 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
     app.setStyle("Fusion")
+    install_translations(app)
+    from .ui import fit as ui_fit
+    ui_fit.install(app)  # ningún diálogo mayor que la pantalla (U03)
     from PySide6.QtGui import QIcon
     app_icon = Path(__file__).resolve().parent / "icons" / "app.png"
     if app_icon.is_file():

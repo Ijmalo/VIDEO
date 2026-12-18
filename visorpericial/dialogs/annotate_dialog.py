@@ -17,8 +17,8 @@ from pathlib import Path
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QAction, QColor, QKeySequence, QPainter, QPen, QBrush, QUndoStack, QImage,
-                           QPixmap)
-from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+                           QPixmap, QFontMetrics)
+from PySide6.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout,
                                QFrame, QHBoxLayout, QLabel, QLineEdit, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSlider, QSpinBox, QSplitter,
                                QTabWidget, QToolButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
@@ -525,45 +525,68 @@ class ColorRow(QWidget):
     """Muestras de color, «Transparente» (cuadros) y código hexadecimal. La muestra elegida se resalta.
     Emite el color «#RRGGBB» o «transparent»."""
     picked = Signal(str)
-    _SWATCH = "QToolButton {{ background: {bg}; border: {bw}px solid {bc}; border-radius: 3px; }}"
+    SIZE, COLS = 22, 5
+    # estilo propio de las muestras: sin relleno ni tamaño mínimo del tema (medían 18×34 en lugar de 18×18)
+    _SWATCH = ("QToolButton {{ background: {bg}; border: {bw}px solid {bc}; border-radius: 3px; padding: 0; "
+               "margin: 0; min-width: {sz}px; max-width: {sz}px; min-height: {sz}px; max-height: {sz}px; "
+               "color: {fg}; font-weight: 700; }}")
     _CHECKER = ("qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #ffffff, stop:0.49 #ffffff, stop:0.5 #9a9a9a, "
                 "stop:1 #9a9a9a)")
 
     def __init__(self, parent=None, allow_none: bool = False):
         super().__init__(parent)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(3)
+        # Dos filas (auditoría 0.10.1, U02): muestras arriba y código hexadecimal abajo, para que quepa en un
+        # panel de 250 px sin desplazamiento horizontal.
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(4)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(4)
+        grid.setVerticalSpacing(4)
         self._swatches: dict[str, QToolButton] = {}
-        self.clear_btn = QToolButton()
-        self.clear_btn.setFixedSize(18, 18)
-        self.clear_btn.setToolTip("Transparente")
-        self.clear_btn.setAccessibleName("Transparente")
+
+        def swatch(tip: str) -> QToolButton:
+            b = QToolButton()
+            b.setFixedSize(self.SIZE, self.SIZE)
+            b.setToolTip(tip)
+            b.setAccessibleName(tip)
+            b.setCheckable(True)  # el lector de pantalla anuncia «marcado»; a la vista, borde y ✓
+            return b
+        self.clear_btn = swatch("Transparente")
         self.clear_btn.clicked.connect(lambda: self._set(R.TRANSPARENT))
-        lay.addWidget(self.clear_btn)
         self._swatches[R.TRANSPARENT] = self.clear_btn
         self.clear_btn.setVisible(allow_none)
+        items = [self.clear_btn]
         for c in PALETTE:
-            b = QToolButton()
-            b.setFixedSize(18, 18)
-            b.setToolTip(c)
-            b.setAccessibleName(c)
+            b = swatch(c)
             b.clicked.connect(lambda _=False, c=c: self._set(c))
-            lay.addWidget(b)
             self._swatches[c] = b
+            items.append(b)
+        for i, b in enumerate(items):
+            grid.addWidget(b, i // self.COLS, i % self.COLS)
+        grid.setColumnStretch(self.COLS, 1)
+        outer.addLayout(grid)
         self._paint_swatches(None)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
         self.hex = QLineEdit()
-        self.hex.setMaxLength(7)
-        self.hex.setFixedWidth(70)
+        self.hex.setMaxLength(11)
+        fm = QFontMetrics(self.hex.font())
+        self.hex.setFixedWidth(fm.horizontalAdvance("#RRGGBBW") + 24)  # cabe «#RRGGBB» entero
         self.hex.setPlaceholderText("#RRGGBB")
+        self.hex.setToolTip("Código del color, por ejemplo #FFCC00 (o «transparent»)")
         self.hex.editingFinished.connect(self._hex_done)
-        lay.addWidget(self.hex)
+        row.addWidget(self.hex)
         more = QToolButton()
         more.setText("…")
         more.setToolTip("Otro color")
+        more.setAccessibleName("Otro color")
         more.clicked.connect(self._dialog)
-        lay.addWidget(more)
-        lay.addStretch(1)
+        row.addWidget(more)
+        row.addStretch(1)
+        outer.addLayout(row)
 
     def set_allow_none(self, on: bool):
         self.clear_btn.setVisible(on)
@@ -572,8 +595,15 @@ class ColorRow(QWidget):
         cur = (cur or "").upper() if cur and not R.is_clear(cur) else (R.TRANSPARENT if R.is_clear(cur) else None)
         for c, b in self._swatches.items():
             on = (c.upper() if c != R.TRANSPARENT else c) == cur
+            light = c == R.TRANSPARENT or QColor(c).lightnessF() > 0.6
             b.setStyleSheet(self._SWATCH.format(bg=self._CHECKER if c == R.TRANSPARENT else c,
-                                                bw=2 if on else 1, bc="#0A84FF" if on else "#888"))
+                                                bw=3 if on else 1, bc="#0A84FF" if on else "#888",
+                                                fg="#000000" if light else "#FFFFFF", sz=self.SIZE - 2 * (3 if on else 1)))
+            # la elegida se marca también con ✓ (no solo con el color del borde)
+            b.setText("✓" if on else "")
+            b.blockSignals(True)
+            b.setChecked(on)
+            b.blockSignals(False)
 
     def _set(self, c: str):
         self.set_value(c)
@@ -611,6 +641,8 @@ class PropsPanel(QScrollArea):
         w = QWidget()
         self.form = QFormLayout(w)
         self.form.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        # en un panel estrecho la etiqueta pasa encima de su campo en lugar de ensanchar el panel (U02)
+        self.form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         self.setWidget(w)
         self._loading = False
         self.title = QLabel()
@@ -633,6 +665,7 @@ class PropsPanel(QScrollArea):
         self.opacity = QSlider(Qt.Horizontal)
         self.opacity.setRange(10, 100)
         self.opacity.valueChanged.connect(lambda v: self._set_style("opacity", v / 100, merge="op"))
+        self.opacity.setMinimumWidth(60)  # se ajusta al ancho del panel (U02)
         self.dash = QComboBox()
         for k, t in (("solid", "Continuo"), ("dash", "Discontinuo"), ("dot", "Puntos"), ("dashdot", "Raya y punto")):
             self.dash.addItem(t, k)
@@ -732,7 +765,17 @@ class PropsPanel(QScrollArea):
         # en la regla, «sin relleno» es el fondo negro de la medida: la transparencia se guarda explícita
         self._set_style("fill", c if kind == "ruler" or not R.is_clear(c) else None)
 
+    def _shrink_combos(self):
+        """Los desplegables no imponen el ancho de su texto más largo (U02): se recortan con «…» y al abrirlos
+        se ve la lista completa."""
+        for cb in self.widget().findChildren(QComboBox):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(8)
+
     def _show(self, keys: set[str]):
+        if not getattr(self, "_combos_done", False):
+            self._combos_done = True
+            self._shrink_combos()
         for k, w in self.rows.items():
             vis = k in keys
             w.setVisible(vis)

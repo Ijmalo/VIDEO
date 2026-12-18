@@ -16,11 +16,21 @@ EXCLUDES = [
     "PySide6.QtWebChannel", "PySide6.QtWebSockets", "PySide6.QtHttpServer",
 ]
 
+# Traducción al español de los botones y diálogos propios de Qt (U10). PyInstaller suele incluirla ya; se
+# añade explícitamente en la misma ruta relativa al paquete PySide6 para no depender de ello.
+import os
+import PySide6
+from PySide6.QtCore import QLibraryInfo
+_pyside = Path(PySide6.__file__).resolve().parent
+_tr = Path(QLibraryInfo.path(QLibraryInfo.TranslationsPath)).resolve()
+QT_ES = [(str(f), str(Path("PySide6") / _tr.relative_to(_pyside))) for f in _tr.glob("qtbase_es.qm")] \
+    if _tr.is_dir() and _pyside in _tr.parents else []
+
 a = Analysis(
     [str(ROOT / "run.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[(str(ROOT / "visorpericial" / "icons"), "visorpericial/icons")],
+    datas=[(str(ROOT / "visorpericial" / "icons"), "visorpericial/icons")] + QT_ES,
     hiddenimports=["mpv", "pillow_heif", "rawpy", "pillow_jxl", "PySide6.QtOpenGLWidgets", "PySide6.QtOpenGL", "PySide6.QtSvg"],
     excludes=EXCLUDES,
     noarchive=False,

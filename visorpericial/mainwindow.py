@@ -345,6 +345,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
+        from .ui import fit as ui_fit
+        ui_fit.install()  # ningún diálogo mayor que la pantalla (U03)
         theme.set_density(str(self.settings.value("ui/density", "normal")))
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"

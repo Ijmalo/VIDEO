@@ -418,3 +418,40 @@ def test_u01_bars_fold_instead_of_widening(win):
     assert t._rows == 1
     assert w.photo_bar.minimumSizeHint().width() <= 720
     w.set_jog_visible(False)
+
+
+# U02 · P1: el panel de propiedades cabe a 250/300/360 px sin desplazamiento horizontal
+@pytest.mark.parametrize("width", [250, 300, 360])
+def test_u02_props_panel_fits_without_horizontal_scroll(editor, width):  # noqa: F811
+    ed, app, tmp, host = editor
+    props = ed.props
+    for tool in ("arrow", "curve", "text", "callout", "mask", "rect", "ellipse", "pixelate", "stamp", "ruler"):
+        if tool not in __import__("visorpericial.annotations.model", fromlist=["KINDS"]).KINDS:
+            continue
+        ed.set_tool(tool)
+        props.refresh()
+        app.processEvents()
+        need = props.widget().minimumSizeHint().width()
+        avail = width - props.verticalScrollBar().sizeHint().width() - 2 * props.frameWidth()
+        assert need <= avail, f"{tool}: el contenido pide {need} px y el panel deja {avail}"
+
+
+def test_u02_swatches_are_square_and_marked(editor):  # noqa: F811
+    ed, app, tmp, host = editor
+    ed.set_tool("arrow")
+    ed.props.refresh()
+    ed.show()
+    app.processEvents()
+    row = ed.props.color
+    for c, b in row._swatches.items():
+        if b.isVisibleTo(row):
+            assert (b.width(), b.height()) == (row.SIZE, row.SIZE), c
+    row.set_value("#FF3B30")
+    b = row._swatches["#FF3B30"]
+    assert b.isChecked() and b.text() == "✓"  # elegido con algo más que el color
+    assert row.hex.width() >= QFontMetricsW(row.hex)
+
+
+def QFontMetricsW(edit):
+    from PySide6.QtGui import QFontMetrics
+    return QFontMetrics(edit.font()).horizontalAdvance("#RRGGBB")

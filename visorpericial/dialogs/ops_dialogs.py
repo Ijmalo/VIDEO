@@ -76,9 +76,10 @@ class SanitizeCheck(QCheckBox):
     _all: list = []
 
     def __init__(self, parent=None):
-        super().__init__("Limpiar metadatos: quitar EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios de la copia",
-                         parent)
-        self.setToolTip("El original no se toca. El registro de custodia anota que la copia se limpió y la huella "
+        # texto corto: el largo ensanchaba todas las ventanas de exportación (U03); el detalle va en la ayuda
+        super().__init__("Limpiar metadatos (EXIF, GPS…)", parent)
+        self.setToolTip("Quita de la copia EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios.\n"
+                        "El original no se toca. El registro de custodia anota que la copia se limpió y la huella "
                         "de la copia ya limpia. Se conservan el perfil de color y la orientación de las fotos.")
         self.setChecked(ops.SANITIZE)
         self.toggled.connect(set_sanitize)

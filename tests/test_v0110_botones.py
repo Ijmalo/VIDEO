@@ -231,10 +231,13 @@ def _exercise_menus(w, app, where: str):
             if top.isVisible() and top.menu() is not None:
                 _menu_actions(top.menu(), acts)
         # y los desplegables de los botones de la barra superior (Editar vídeo, Exportar, En lote, Caso…)
-        from PySide6.QtWidgets import QToolButton
-        for b in w.findChildren(QToolButton):
-            if b.isVisibleTo(w) and b.menu() is not None:
-                _menu_actions(b.menu(), acts)
+        # (también los que van al desplegable «»» de la barra cuando la pantalla es estrecha)
+        from PySide6.QtWidgets import QToolBar, QToolButton
+        for tb in w.findChildren(QToolBar):
+            for a in tb.actions():
+                b = tb.widgetForAction(a)
+                if a.isVisible() and isinstance(b, QToolButton) and b.menu() is not None:
+                    _menu_actions(b.menu(), acts)
         seen = set()
         acts = [a for a in acts if not (id(a) in seen or seen.add(id(a)))]
         for a in acts:
@@ -304,3 +307,45 @@ def test_marcar_opens_editor_and_cerrar_closes_it(win):
     assert ed is not None, "«Marcar» no abrió el editor"
     assert _close_via_button(ed), "el editor no tiene botón «Cerrar»"
     assert not STUCK
+
+
+def test_u03_every_dialog_fits_screen_with_buttons_reachable(win, monkeypatch):
+    """Auditoría 0.10.1, U03: cada diálogo que se abre desde los menús y la barra cabe en la pantalla
+    (800 px de ancho en la plataforma de pruebas) y su botón de Cancelar/Cerrar queda dentro."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QPushButton
+    from visorpericial.ui import fit as F
+    w, app, photo, video = win
+    state, seen = {}, set()
+    real = F.fit_window
+
+    def rec(d):
+        """Se queda con el resultado de la ÚLTIMA pasada de ajuste de cada diálogo (la primera ocurre antes de
+        que el sistema coloque la ventana)."""
+        real(d)
+        try:
+            av = d.screen().availableGeometry()
+            name = type(d).__name__ + " «" + d.windowTitle()[:30] + "»"
+            seen.add(name)
+            issues = []
+            if not av.contains(d.frameGeometry()):
+                issues.append(f"{name}: {d.frameGeometry()} fuera de {av}")
+            for b in d.findChildren(QPushButton):
+                if b.text().replace("&", "") in CLOSE_TEXTS and b.isVisibleTo(d):
+                    g = QRect(b.mapToGlobal(b.rect().topLeft()), b.size())
+                    if not av.contains(g):
+                        issues.append(f"{name}: «{b.text()}» fuera de la pantalla")
+            state[name] = issues
+        except RuntimeError:
+            pass
+    monkeypatch.setattr(F, "fit_window", rec)
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(video))
+    _pump(app, 60)
+    _exercise_menus(w, app, "vídeo")
+    w.open_file(str(photo))
+    _pump(app, 40)
+    _exercise_menus(w, app, "foto")
+    assert len(seen) >= 20, seen
+    bad = [i for v in state.values() for i in v]
+    assert not bad, "\n".join(bad)
