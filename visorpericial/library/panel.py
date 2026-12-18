@@ -76,6 +76,18 @@ class FilesPanel(QWidget):
         self.open_dir_btn = tb("Abrir carpeta", "Muestra las fotos y vídeos de una carpeta", lambda: self.choose_folder())
         self.add_btn = tb("Añadir…", "Añadir archivos o una carpeta a la lista", self._add_menu)
         self.more_btn = tb("⋯", "Guardar o abrir la lista, refrescar, vaciar", self._more_menu)
+        # en un panel estrecho los botones con texto pasan a icono (con su nombre en la ayuda) en lugar de
+        # cortarse en «Abr…eta» (revisión 0.11.0, R07)
+        from ..ui import theme
+        self._compactable = []
+        for b, icon in ((self.open_dir_btn, "folder-open"), (self.add_btn, "plus")):
+            b.setIcon(theme.icon(icon))
+            b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+            b.setToolTip(f"{b.text().rstrip('…')}: {b.toolTip()}")
+            b.setAccessibleName(b.text().rstrip("…"))
+            self._compactable.append(b)
+        self._top = top
+        self._full_top_w = None
         top.addStretch(1)
         lay.addLayout(top)
         self.sub_chk = QCheckBox("Incluir subcarpetas")
@@ -436,6 +448,22 @@ class FilesPanel(QWidget):
         if e is not None and e.id != self.current_id:
             self.current_id = e.id
             self.openRequested.emit(e, False)
+
+    def _top_width(self) -> int:
+        m = self.layout().contentsMargins()
+        btns = self._compactable + [self.more_btn]
+        return sum(b.sizeHint().width() for b in btns) + self._top.spacing() * (len(btns) - 1) + m.left() + m.right()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if not getattr(self, "_compactable", None):
+            return
+        if self._full_top_w is None:
+            self._full_top_w = self._top_width()  # con texto
+        style = Qt.ToolButtonIconOnly if self.width() < self._full_top_w else Qt.ToolButtonTextBesideIcon
+        for b in self._compactable:
+            if b.toolButtonStyle() != style:
+                b.setToolButtonStyle(style)
 
     def privacy_changed(self):
         """Las ayudas de la lista se piden al vuelo: basta con avisar a las vistas (R08)."""

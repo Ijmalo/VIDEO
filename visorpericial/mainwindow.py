@@ -139,7 +139,10 @@ class _Transport(QWidget):
         self.grid.setHorizontalSpacing(8)
         self.grid.setVerticalSpacing(6)
         self._rows = None
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # Preferred (no Ignored): el mínimo de la barra (tres filas, sin lecturas opcionales) cuenta para el
+        # mínimo de la ventana, y el ajuste a la pantalla oculta un panel antes que cortar botones (revisión
+        # 0.11.0, R07: con los dos paneles al 150 % la barra quedaba en 240 px y se cortaban los controles)
+        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
 
     def _w(self, w: QWidget) -> int:
         return w.minimumSizeHint().width()

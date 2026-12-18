@@ -324,3 +324,42 @@ def test_r08_privacy_hides_paths_in_tabs_and_list(win):
     w.set_privacy_mode(False)
     _pump(app, 5)
     assert any("CONFIDENCIAL" in t for t in tips())
+
+
+# R07 · P1: la ventana cabe y, además, ningún control de la barra de vídeo ni del panel queda cortado o solapado
+@pytest.mark.parametrize("screen", [(911, 512), (1093, 614), (1366, 768)])  # 1366×768 al 150, 125 y 100 %
+def test_r07_transport_never_cut_with_both_panels(win, media_dir, monkeypatch, screen):
+    from PySide6.QtCore import QRect
+    from PySide6.QtWidgets import QAbstractButton, QLabel, QToolButton
+    from test_v0110_auditoria import _pump, _video
+    w, app, tmp = win
+    sw, sh = screen
+    monkeypatch.setattr(w, "_avail", lambda: (QRect(0, 0, sw, sh), sw - 4, sh - 4))
+    w.resize(sw - 4, sh - 4)
+    _video(w, app, media_dir)
+    w.set_jog_visible(True)
+    _pump(app, 10)
+    w.set_files_visible(True)
+    _pump(app, 10)
+    w.panel_act.setChecked(True)
+    _pump(app, 40)
+    # lo que se avisa como oculto es lo que está oculto de verdad
+    for k, dock in (("left", w.files_dock), ("right", w.dock)):
+        assert (k in w._auto_hidden) == (not dock.isVisible())
+    t = w.transport
+    assert t.width() >= t.minimumSizeHint().width()
+    rects = []
+    for b in t.findChildren(QAbstractButton) + t.findChildren(QLabel):
+        if not b.isVisibleTo(t):
+            continue
+        assert b.width() >= min(b.minimumSizeHint().width(), b.maximumWidth()), b.toolTip()
+        if isinstance(b, QToolButton):
+            r = b.rect().translated(b.mapTo(t, b.rect().topLeft()))
+            assert t.rect().contains(r), b.toolTip()
+            rects.append((b.toolTip(), r))
+    for i, (na, a) in enumerate(rects):
+        for nb, b in rects[i + 1:]:
+            assert not a.intersects(b), (na, nb)
+    if w.files_dock.isVisible():
+        for b in (w.files.open_dir_btn, w.files.add_btn):
+            assert b.width() >= b.sizeHint().width()  # en icono si no cabe el texto, nunca «Abr…eta»
