@@ -392,7 +392,7 @@ Pruebas automatizadas: 340 pytest correctas (Linux, offscreen).
 ## 0.11.0: revisión de `8425432` (18-12-2026) ✓
 
 Los apartados 1 a 3 se han confirmado: primero se escribieron las pruebas (`tests/test_v0110_rendimiento2.py`, 36
-casos) y 32 fallan en `8425432`. Las otras 4 son de regresión (secuencias y clasificación) o pasan por casualidad.
+casos) y 32 fallan en `8425432`. Las otras 4 comprueban casos que ya funcionaban y deben seguir haciéndolo.
 
 | Apartado | Antes (comprobado) | Cambio | Después | Limitaciones |
 |---|---|---|---|---|
