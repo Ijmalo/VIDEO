@@ -436,8 +436,13 @@ class MpvWidget(QOpenGLWidget):
             pass
         self.zoomChanged.emit(2 ** self._zoom)
 
-    def set_zoom(self, zoom_log2: float, anchor: QPointF | None = None):
-        zoom_log2 = max(0.0, min(6.0, zoom_log2))
+    def set_zoom(self, zoom_log2: float, anchor: QPointF | None = None, allow_below_fit: bool = False):
+        # Por debajo del ajuste solo cuando se pide (p. ej. 1:1 de una foto más pequeña que la ventana: antes
+        # se quedaba en «Ajustada · 888 %», auditoría 0.10.1, U07).
+        lo = -6.0 if allow_below_fit or self._zoom < 0 else 0.0
+        zoom_log2 = max(lo, min(6.0, zoom_log2))
+        if zoom_log2 > 0 and self._zoom < 0:
+            zoom_log2 = max(zoom_log2, 0.0)
         r = self._scaled_rect()
         if r and anchor is not None:
             x, y, sw, sh = r

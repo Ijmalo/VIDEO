@@ -427,6 +427,7 @@ class ExportFrameDialog(QDialog):
         self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date,
                                       case_root=getattr(getattr(parent, "case", None), "root", None))
         self.annotate.toggled.connect(self.stamp_opts.setEnabled)
+        self.annotate.toggled.connect(self.stamp_opts.setVisible)   # U10: plegar
         lay.addWidget(self.stamp_opts)
         self.enhanced = QCheckBox("Crear también una copia «mejorada» con los ajustes de imagen actuales\n"
                                   "(derivado: los ajustes exactos quedan anotados en su ficha y en el registro)")
@@ -484,8 +485,10 @@ class FramesExportDialog(QDialog):
         form.addRow("Imágenes:", self.output)
         self.stamp_opts = StampOptions(self, getattr(parent, "settings", None), has_date,
                                       case_root=getattr(getattr(parent, "case", None), "root", None))
-        self.output.currentIndexChanged.connect(lambda _i: self.stamp_opts.setEnabled(self.mode() != "limpias"))
-        self.stamp_opts.setEnabled(False)
+        # con «Limpias» los ajustes de impresión no se aplican: se pliegan en lugar de quedar desactivados
+        # (se veían casi igual que los activos: auditoría 0.10.1, U10)
+        self.output.currentIndexChanged.connect(lambda _i: self._stamp_shown())
+        self.stamp_opts.setVisible(False)
         lay.addWidget(self.stamp_opts)
         note = QLabel("Cada imagen sale del fotograma original, sin ajustes, y lleva en el nombre su número y su "
                       "marca de tiempo (p. ej. «video_f000125_t00-00-05.000.png»). Se crea además un índice CSV "
@@ -504,6 +507,12 @@ class FramesExportDialog(QDialog):
 
     def scope(self) -> str:
         return "tramo" if self.r_rng.isChecked() else "todo"
+
+    def _stamp_shown(self):
+        on = self.mode() != "limpias"
+        self.stamp_opts.setVisible(on)
+        self.stamp_opts.setEnabled(on)
+        self.adjustSize()
 
     def mode(self) -> str:
         return self.output.currentData()

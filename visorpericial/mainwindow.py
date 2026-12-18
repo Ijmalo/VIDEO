@@ -758,8 +758,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                          slot=lambda: self.view.set_magnifier(not self.view.magnifier_on())))
         h.addLayout(tr)
         h.addStretch(1)
-        self.photo_zoom = self._readout("—", "Escala actual: píxeles de pantalla por cada 100 píxeles de la foto",
-                                        "Ajustada · 00000 %")
+        self.photo_zoom = self._readout("—", "Escala actual: píxeles de pantalla por cada 100 píxeles del original",
+                                        "Ajustada · 00000 % ·R")
         self.photo_pix = self._readout("", "Posición del puntero en píxeles de la foto", "x=00000  y=00000")
         h.addWidget(self.photo_zoom)
         h.addWidget(self.photo_pix)
@@ -855,10 +855,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _refresh_welcome(self):
         while self.recent_box.count():
             it = self.recent_box.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
-        recent = [r for r in self._recent() if Path(r).is_file()][:6]
-        if not recent:
+            old = it.widget()
+            if old is not None:
+                old.hide()  # fuera de la vista ya (deleteLater espera al bucle de eventos)
+                old.setParent(None)
+                old.deleteLater()
+        priv = self.privacy_mode()
+        recent = [] if priv else [r for r in self._recent() if Path(r).is_file()][:6]
+        if priv:
+            lab = QLabel("Modo privacidad: los archivos recientes no se muestran.")
+            lab.setObjectName("muted")
+            self.recent_box.addWidget(lab)
+        elif not recent:
             lab = QLabel("Todavía no hay archivos recientes.")
             lab.setObjectName("muted")
             self.recent_box.addWidget(lab)
@@ -872,7 +880,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             b.setStyleSheet("text-align:left")
             b.clicked.connect(lambda _=False, path=r: self.open_file(path))
             self.recent_box.addWidget(b)
-        self.welcome_case.setText(str(self.case.root))
+        # en modo privacidad, sin rutas a la vista (al compartir pantalla): solo el nombre del caso (U09)
+        self.welcome_case.setText(Path(str(self.case.root)).name if priv else str(self.case.root))
 
     def _build_toolbar(self):
         """Barra superior en el orden del trabajo, de izquierda a derecha: modo → abrir y moverse entre
@@ -1325,6 +1334,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                   + (self.case_state.hist_problem or self.case_state.last_error or "error desconocido"), level="warn")
         self.statusBar().showMessage("Modo privacidad " + ("activado: no se guarda historial ni recientes"
                                                            if on else "desactivado"), 4000)
+        # lo que ya estaba a la vista se rehace al momento (U09): bienvenida, caso, carpeta del archivo
+        self._refresh_welcome()
+        self._update_case_lbl()
+        if self.state.path:
+            self.file_dir.setText("(carpeta oculta: modo privacidad)" if on else str(Path(self.state.path).parent))
 
     def contact_sheet(self):
         from .dialogs.f5_dialogs import ContactSheetDialog
@@ -1948,6 +1962,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         v.addAction("Ampliar", lambda: self.view.zoom_in(), "+")
         v.addAction("Reducir", lambda: self.view.zoom_out(), "-")
         v.addAction("Ver la imagen completa", lambda: self.view.reset_view(), "0")
+        v.addAction("Tamaño real de la foto (1:1)", self.photo_actual_size)
+        v.addAction("Ver la foto a resolución completa", self._full_res_menu)
         v.addAction("Línea de tiempo completa", self.timeline.reset_zoom)
         self.mag_act = QAction("Lupa de píxeles reales", self, checkable=True)
         self.mag_act.setShortcut("Z")
@@ -2123,7 +2139,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _update_case_lbl(self):
         self.case_lbl.setText(self._case_lbl_text())
-        self.case_lbl.setToolTip(f"Caso activo: {self.case.root}\nCaso ▸ Gestor de casos… para cambiar o continuar otro.")
+        where = Path(str(self.case.root)).name if self.privacy_mode() else str(self.case.root)
+        self.case_lbl.setToolTip(f"Caso activo: {where}\nCaso ▸ Gestor de casos… para cambiar o continuar otro.")
 
     def new_case(self):
         name, ok = QInputDialog.getText(self, "Nuevo caso", "Nombre o número del caso:")
@@ -2237,6 +2254,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _fill_recent_menu(self, menu: QMenu | None = None):
         menu = menu or self.recent_menu
         menu.clear()
+        if self.privacy_mode():
+            menu.addAction("Modo privacidad: recientes ocultos").setEnabled(False)
+            return
         rec = [r for r in self._recent() if Path(r).is_file()]
         if not rec:
             menu.addAction("Sin archivos recientes").setEnabled(False)
@@ -2564,7 +2584,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.hud.setVisible(self.hud_act.isChecked())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
         self.file_name.setText(Path(path).name)
-        self.file_dir.setText(str(Path(path).parent))
+        self.file_dir.setText("(carpeta oculta: modo privacidad)" if self.privacy_mode() else str(Path(path).parent))
         self.file_meta.setText(human_size(Path(path).stat().st_size))
         self.hash_lbl.setText("calculando…")
         self.verdict_lbl.setText("—")
@@ -3477,20 +3497,44 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a.setChecked(bool(t.get("selected")))
 
     # ------------------------------------------------------------------ pantalla completa
+    def _aux_docks(self) -> list:
+        """Paneles auxiliares: izquierdo (archivos y marcadores), derecho, histograma y cualquier otro."""
+        return [d for d in self.findChildren(QDockWidget) if d.parent() is self]
+
     def toggle_fullscreen(self):
+        """Pantalla completa inmersiva: se ocultan TODOS los paneles auxiliares y al salir vuelven exactamente
+        los que estaban, con su pestaña, tamaños y la maximización (antes el izquierdo se quedaba a la vista y
+        solo se recordaba el derecho: auditoría 0.10.1, U08)."""
         if self.isFullScreen():
             self.showNormal() if not self._fs_restore.get("max") else self.showMaximized()
             self.toolbar.show()
             self.statusBar().show()
-            self.dock.setVisible(self._fs_restore.get("dock", True))
+            st = self._fs_restore.get("state")
+            if st is not None:
+                self.restoreState(st, self.LAYOUT_VERSION)
+            for d, on in self._fs_restore.get("docks", []):
+                try:
+                    d.setVisible(on)
+                except RuntimeError:
+                    pass
+            self.files_btn.setChecked(self.files_dock.isVisible())
+            self._set_right_shown(self.dock.isVisible())
+            if "left_tab" in self._fs_restore:
+                self.left_tabs.setCurrentIndex(self._fs_restore["left_tab"])
+            if "side_tab" in self._fs_restore:
+                self.tabs.setCurrentIndex(self._fs_restore["side_tab"])
             if not IS_MAC:
                 self.menuBar().show()
             self._fs_icons(False)
         else:
-            self._fs_restore = {"dock": self.dock.isVisible(), "max": self.isMaximized()}
+            docks = self._aux_docks()
+            self._fs_restore = {"max": self.isMaximized(), "state": self.saveState(self.LAYOUT_VERSION),
+                                "docks": [(d, d.isVisible()) for d in docks],
+                                "left_tab": self.left_tabs.currentIndex(), "side_tab": self.tabs.currentIndex()}
             self.toolbar.hide()
             self.statusBar().hide()
-            self.dock.hide()
+            for d in docks:
+                d.hide()
             if not IS_MAC:
                 self.menuBar().hide()
             self.showFullScreen()
@@ -5481,19 +5525,83 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         fit = min(W / w, H / h)
         return fit * self.view.devicePixelRatioF()
 
+    def _view_ratio(self) -> float:
+        """Píxeles de la vista por píxel del original (1 si la vista no está reducida)."""
+        vs = self.view._video_size()
+        full = self.state.view_full
+        if vs and full and full[0]:
+            return vs[0] / full[0]
+        return 1.0
+
     def _photo_scale_text(self) -> str:
+        """Escala respecto al ORIGINAL (U07): con una vista reducida, 100 % de la vista no es 100 % del original."""
         f = self._fit_scale()
         if not f:
             return "—"
-        pct = f * self.view.zoom_factor() * 100
-        return ("Ajustada · " if self.view.zoom_factor() == 1 else "") + f"{pct:.0f} %"
+        ratio = self._view_ratio()
+        pct = f * self.view.zoom_factor() * ratio * 100
+        tip = "Escala actual: píxeles de pantalla por cada 100 píxeles del original."
+        if ratio < 0.999:
+            tip += (f"\nLa vista es una copia reducida ({ratio * 100:.0f} % del original): no muestra más detalle "
+                    "que esa copia. Ver ▸ «Ver la foto a resolución completa» carga el original.")
+        self.photo_zoom.setToolTip(tip)
+        return ("Ajustada · " if self.view.zoom_factor() == 1 else "") + f"{pct:.0f} %" + \
+            (" ·R" if ratio < 0.999 else "")
 
     def photo_actual_size(self):
+        """1:1 = un píxel del original en un píxel de la pantalla, también por debajo del ajuste a la ventana
+        (fotos pequeñas). Con una vista reducida se ofrece cargar el original."""
         import math
         f = self._fit_scale()
-        if f:
-            from PySide6.QtCore import QPointF
-            self.view.set_zoom(max(0.0, math.log2(1 / f)), QPointF(self.view.width() / 2, self.view.height() / 2))
+        if not f:
+            return
+        from PySide6.QtCore import QPointF
+        ratio = self._view_ratio()
+        if ratio < 0.999:
+            # 1 px de la vista reducida = 1 px de pantalla es lo más que se puede sin cargar el original
+            self.view.set_zoom(math.log2(1 / f), QPointF(self.view.width() / 2, self.view.height() / 2),
+                               allow_below_fit=True)
+            box = QMessageBox(QMessageBox.Question, "Tamaño real",
+                              f"La foto se ve con una copia reducida al {ratio * 100:.0f} % para ir fluido. "
+                              "Para ver de verdad un píxel del original por píxel de pantalla hay que cargar el "
+                              "original a resolución completa (puede tardar y usar mucha memoria).", parent=self)
+            load = box.addButton("Cargar a resolución completa", QMessageBox.AcceptRole)
+            box.addButton("Seguir con la vista reducida", QMessageBox.RejectRole)
+            box.exec()
+            if box.clickedButton() is load:
+                self.load_full_resolution(then_actual=True)
+            return
+        self.view.set_zoom(math.log2(1 / f), QPointF(self.view.width() / 2, self.view.height() / 2),
+                           allow_below_fit=True)
+        QTimer.singleShot(50, self._photo_bar_update)
+
+    def _full_res_menu(self):
+        if not self.state.is_image:
+            self.statusBar().showMessage("Solo para fotos", 3000)
+        elif not self.state.view_full:
+            self.statusBar().showMessage("Esta foto ya se ve a resolución completa", 3000)
+        else:
+            self.load_full_resolution()
+
+    def load_full_resolution(self, then_actual: bool = False):
+        """Carga en el visor el original a resolución completa (en segundo plano)."""
+        if not self.state.is_image or not self.state.view_full:
+            return
+        src = self.state.path
+
+        def done(path, src=src):
+            if self.state.path != src:
+                Path(path).unlink(missing_ok=True)
+                return
+            self.state.view_path = path
+            self.state.view_full = None
+            self._loadfile(path)
+            if then_actual:
+                QTimer.singleShot(300, self.photo_actual_size)
+            QTimer.singleShot(300, self._photo_bar_update)
+        self.tasks.start("Cargando la foto a resolución completa",
+                         lambda progress=None, cancelled=None: ops.full_res_view(src, self.tmp),
+                         on_done=done, on_fail=lambda m: QMessageBox.warning(self, "Resolución completa", m))
 
     def photo_rotate(self, deg: int):
         i = (self.rot.currentIndex() + (1 if deg > 0 else -1)) % self.rot.count()

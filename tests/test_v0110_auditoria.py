@@ -540,3 +540,125 @@ def test_u06_photo_outside_list_uses_folder(win):
     assert w.file_step(1)
     _pump(app, 30)
     assert w.state.path == str(fotos[2])  # y la flecha de arriba va a la siguiente foto de la carpeta
+
+
+# U07 · P1: 1:1 es de verdad un píxel del original por píxel de pantalla
+def test_u07_actual_size_below_fit_for_small_photo(win):
+    w, app, tmp = win
+    small = _photo(tmp, "peq.png", (90, 60))
+    w.open_file(str(small))
+    _pump(app, 60)
+    w.view._video_size = lambda: (90, 60)  # el tamaño que daría mpv (en la plataforma de pruebas no pinta)
+    f = w._fit_scale()
+    assert f and f > 1  # la ventana amplía la foto pequeña al ajustarla
+    w.photo_actual_size()
+    _pump(app, 20)
+    assert abs(f * w.view.zoom_factor() - 1) < 0.01  # 1 px de foto = 1 px de pantalla
+    assert w._photo_scale_text() == "100 %"
+
+
+def test_u07_reduced_view_scale_refers_to_original(win, monkeypatch):
+    w, app, tmp = win
+    p = _photo(tmp, "f.png", (400, 300))
+    w.open_file(str(p))
+    _pump(app, 60)
+    w.view._video_size = lambda: (400, 300)
+    vs = w.view._video_size()
+    w.state.view_full = (vs[0] * 4, vs[1] * 4)  # como si la vista fuese una copia al 25 %
+    f = w._fit_scale()
+    txt = w._photo_scale_text()
+    assert txt.endswith("·R") and f"{f * 25:.0f} %" in txt
+    from PySide6.QtWidgets import QMessageBox
+    asked = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: asked.append(self.text()) or 0)
+    w.photo_actual_size()
+    assert asked and "reducida" in asked[0]
+
+
+# U08 · P2: pantalla completa oculta todos los paneles y al salir vuelven exactamente los que había
+@pytest.mark.parametrize("left,right", [(True, True), (True, False), (False, True), (False, False)])
+def test_u08_fullscreen_restores_panels(win, left, right):
+    w, app, tmp = win
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(_photo(tmp)))
+    _pump(app)
+    w.files_dock.setVisible(left)
+    w._set_right_shown(right)
+    w.left_tabs.setCurrentIndex(1 if left else 0)
+    _pump(app, 5)
+    before = (w.files_dock.isVisible(), w.dock.isVisible())
+    w.toggle_fullscreen()
+    _pump(app, 10)
+    assert not any(d.isVisible() for d in w._aux_docks())
+    w.toggle_fullscreen()
+    _pump(app, 10)
+    assert (w.files_dock.isVisible(), w.dock.isVisible()) == before
+    assert w.files_btn.isChecked() == before[0] and w.panel_btn.isChecked() == before[1]
+    if left:
+        assert w.left_tabs.currentIndex() == 1
+
+
+# U09 · P1: el modo privacidad oculta recientes y rutas en bienvenida, menús, ayudas y barra de estado
+def test_u09_privacy_hides_paths(win):
+    w, app, tmp = win
+    secret = tmp / "SEÑUELO_privado"
+    secret.mkdir()
+    p = _photo(secret, "nombre_señuelo.png")
+    w._remember(str(p)) if hasattr(w, "_remember") else None
+    w.open_file(str(p))
+    _pump(app)
+    w.close_doc(0) if hasattr(w, "close_doc") else None
+    _pump(app)
+    w.set_privacy_mode(True)
+    _pump(app, 5)
+    texts = []
+    from PySide6.QtWidgets import QLabel, QToolButton
+    for lab in w.welcome.findChildren(QLabel) + w.welcome.findChildren(QToolButton):
+        texts += [lab.text(), lab.toolTip()]
+    texts += [w.case_lbl.text(), w.case_lbl.toolTip(), w.file_dir.text()]
+    w._fill_recent_menu(w.recent_menu)
+    texts += [a.text() + a.toolTip() for a in w.recent_menu.actions()]
+    joined = "\n".join(texts)
+    assert "SEÑUELO_privado" not in joined and "nombre_señuelo" not in joined
+    assert str(tmp) not in joined
+    w.set_privacy_mode(False)
+    _pump(app, 5)
+    assert str(w.case.root) in w.case_lbl.toolTip()
+
+
+# ---------------------------------------------------------------- U10
+def test_u10_qt_buttons_in_spanish():
+    from PySide6.QtWidgets import QApplication, QDialogButtonBox
+    from visorpericial.app import install_translations
+    app = QApplication.instance() or QApplication([])
+    assert install_translations(app)
+    box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+    assert box.button(QDialogButtonBox.Cancel).text().replace("&", "") == "Cancelar"
+
+
+def test_u10_stamp_options_fold_when_not_used(win):
+    w, app, _ = win
+    from visorpericial.dialogs.tools_dialogs import ExportFrameDialog, FramesExportDialog
+    d = FramesExportDialog(100, None, w)
+    d.show()
+    _pump(app, 5)
+    assert d.mode() == "limpias" and not d.stamp_opts.isVisible()
+    d.output.setCurrentIndex(next(i for i in range(d.output.count()) if d.output.itemData(i) != "limpias"))
+    _pump(app, 5)
+    assert d.stamp_opts.isVisible() and d.stamp_opts.isEnabled()
+    d.close()
+    e = ExportFrameDialog(5, w)
+    e.show()
+    _pump(app, 5)
+    assert e.stamp_opts.isVisible()
+    e.annotate.setChecked(False)
+    _pump(app, 5)
+    assert not e.stamp_opts.isVisible()
+    e.close()
+
+
+def test_u10_measure_fields_have_fixed_labels(win):
+    w, app, _ = win
+    from PySide6.QtWidgets import QLabel
+    buddies = {lab.buddy() for lab in w.findChildren(QLabel) if lab.buddy() is not None}
+    assert w.meas_name in buddies and w.meas_src in buddies
