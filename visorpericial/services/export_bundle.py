@@ -109,22 +109,44 @@ def verify_cover(img_path: str, boxes: list[tuple[int, int, int, int]], colors: 
                  repaint=None, tol: int = 2, shapes: list | None = None) -> list[int]:
     """Comprobación de «Compartir protegido»: reabre la copia y verifica que cada cubierta opaca tapa el 100 %
     de su zona, bordes incluidos. Las marcas pueden ir encima: `repaint(img)` vuelve a pintarlas sobre una
-    copia donde las zonas se han rellenado con su color; dentro de cada zona ambas deben coincidir píxel a
-    píxel (si debajo hubiera quedado algo de la imagen, no coincidirían). Devuelve las zonas que fallan."""
+    copia donde la zona se ha rellenado con su color; dentro de cada zona ambas deben coincidir píxel a píxel
+    (si debajo hubiera quedado algo de la imagen, no coincidirían).
+
+    `shapes[i]` (máscara L o None = toda la caja) limita la comprobación a la forma: para las elipses es una
+    referencia geométrica calculada aparte de la máscara que pinta. Un píxel de la zona i puede llevar su
+    color o el de una cubierta POSTERIOR que lo tape (solapes de cubiertas de distinto color). Devuelve las
+    zonas que fallan."""
     from PIL import Image, ImageChops
     bad = []
     with Image.open(img_path) as im:
         im = im.convert("RGB")
-        ref = im.copy()
         shapes = shapes or [None] * len(boxes)
-        for box, col, shp in zip(boxes, colors, shapes):
-            ref.paste(col, box, shp)
-        if repaint is not None:
-            ref = repaint(ref).convert("RGB")
+        refs: dict[int, Image.Image] = {}
+
+        def diff_with(j: int) -> Image.Image:
+            """Diferencia (máximo de los tres canales) entre la copia y «la cubierta j encima» en toda la
+            imagen; 255 fuera de la caja j (allí la cubierta j no puede explicar nada)."""
+            if j not in refs:
+                ref = im.copy()
+                ref.paste(colors[j], boxes[j])
+                if repaint is not None:
+                    ref = repaint(ref).convert("RGB")
+                r, g, b = ImageChops.difference(im, ref).split()
+                d = ImageChops.lighter(ImageChops.lighter(r, g), b)
+                out = Image.new("L", im.size, 255)
+                out.paste(d.crop(boxes[j]), boxes[j][:2])
+                refs[j] = out
+            return refs[j]
+
+        def overlaps(a, b) -> bool:
+            return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
         for i, box in enumerate(boxes):
-            r, g, b = ImageChops.difference(im.crop(box), ref.crop(box)).split()
-            diff = ImageChops.lighter(ImageChops.lighter(r, g), b)  # la mayor diferencia de los tres canales
-            if shapes[i] is not None:  # solo dentro de la forma (máscara binaria: la misma que pinta la cubierta)
+            diff = diff_with(i).crop(box)
+            for j in range(i + 1, len(boxes)):
+                if overlaps(box, boxes[j]):
+                    diff = ImageChops.darker(diff, diff_with(j).crop(box))
+            if shapes[i] is not None:  # solo dentro de la forma
                 diff = ImageChops.multiply(diff, shapes[i])
             if diff.getextrema()[1] > tol:
                 bad.append(i)

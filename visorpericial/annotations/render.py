@@ -66,6 +66,53 @@ def privacy_box(m: Mark, mp: G.Mapping, w: int, h: int) -> tuple[int, int, int, 
     return bx0, by0, bx1, by1
 
 
+def _full_box(m: Mark, mp: G.Mapping) -> tuple[int, int, int, int]:
+    """Caja de la ocultación SIN recortar al encuadre, redondeada hacia fuera (mismo criterio que privacy_box)."""
+    x0, y0, x1, y1 = mp.box_out(m.pts[0], m.pts[1])
+    return int(math.floor(x0)), int(math.floor(y0)), int(math.ceil(x1)), int(math.ceil(y1))
+
+
+def ellipse_mask(m: Mark, mp: G.Mapping, box: tuple[int, int, int, int]) -> Image.Image:
+    """Máscara (L, 0/255) de una ocultación elíptica dentro de `box` (la caja ya recortada a la salida).
+
+    La elipse se traza SIEMPRE sobre su caja completa en coordenadas de salida y después se recorta con el mismo
+    rectángulo que la imagen. Antes se inscribía una elipse nueva en la caja recortada: al exportar solo una zona
+    que cortaba la elipse, la forma cambiaba y quedaban a la vista píxeles que en la imagen completa estaban
+    tapados (auditoría 0.10.1, A01)."""
+    fx0, fy0, fx1, fy1 = _full_box(m, mp)
+    fw, fh = max(1, fx1 - fx0), max(1, fy1 - fy0)
+    bx0, by0, bx1, by1 = box
+    # solo se dibuja la parte necesaria: la elipse completa se desplaza para que la caja recortada empiece en 0
+    mask = Image.new("L", (bx1 - bx0, by1 - by0), 0)
+    ox, oy = fx0 - bx0, fy0 - by0
+    ImageDraw.Draw(mask).ellipse((ox, oy, ox + fw - 1, oy + fh - 1), fill=255)
+    return mask
+
+
+def ellipse_reference(m: Mark, mp: G.Mapping, box: tuple[int, int, int, int], inset: float = 0.75) -> Image.Image:
+    """Referencia INDEPENDIENTE de la que pinta: píxeles cuyo centro cae dentro de la elipse geométrica exacta
+    (coordenadas reales, sin redondeos), con un margen `inset` hacia dentro para no depender del trazado de los
+    bordes. Todo píxel marcado aquí tiene que estar tapado en la copia."""
+    x0, y0, x1, y1 = mp.box_out(m.pts[0], m.pts[1])
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    a, b = (x1 - x0) / 2 - inset, (y1 - y0) / 2 - inset
+    bx0, by0, bx1, by1 = box
+    ref = Image.new("L", (bx1 - bx0, by1 - by0), 0)
+    if a <= 0 or b <= 0:
+        return ref
+    d = ImageDraw.Draw(ref)
+    for y in range(by0, by1):
+        dy = (y + 0.5 - cy) / b
+        if abs(dy) >= 1:
+            continue
+        half = a * math.sqrt(1 - dy * dy)
+        xa = max(bx0, math.ceil(cx - half - 0.5))
+        xb = min(bx1 - 1, math.floor(cx + half - 0.5))
+        if xb >= xa:
+            d.line((xa - bx0, y - by0, xb - bx0, y - by0), fill=255)
+    return ref
+
+
 def apply_privacy(img: Image.Image, marks: list[Mark], mp: G.Mapping) -> Image.Image:
     for m in marks:
         if not m.visible or m.kind not in PRIVACY or len(m.pts) < 2:
@@ -92,9 +139,7 @@ def apply_privacy(img: Image.Image, marks: list[Mark], mp: G.Mapping) -> Image.I
             col = QColor(m.style.get("fill") or m.style.get("color") or "#000000")
             region = Image.new(img.mode, (rw, rh), (col.red(), col.green(), col.blue()) + ((255,) if img.mode == "RGBA" else ()))
         if m.style.get("mask_shape") == "ellipse":
-            mask = Image.new("L", (rw, rh), 0)
-            ImageDraw.Draw(mask).ellipse((0, 0, rw - 1, rh - 1), fill=255)
-            img.paste(region, box[:2], mask)
+            img.paste(region, box[:2], ellipse_mask(m, mp, box))
         else:
             img.paste(region, box[:2])
     return img

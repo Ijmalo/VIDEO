@@ -1772,10 +1772,9 @@ class MarksEditor(QDialog):
             c = QColor(m.style.get("fill") or m.style.get("color") or "#000000")
             shape = None
             if m.style.get("mask_shape") == "ellipse":
-                from PIL import ImageDraw
-                rw, rh = box[2] - box[0], box[3] - box[1]
-                shape = Image.new("L", (rw, rh), 0)
-                ImageDraw.Draw(shape).ellipse((0, 0, rw - 1, rh - 1), fill=255)  # la misma máscara que pinta
+                # la comprobación usa la elipse geométrica exacta, calculada aparte de la máscara que pinta: si
+                # la pintura se equivocara de forma (como en A01), la comprobación ya no lo confirmaría
+                shape = R.ellipse_reference(m, mp, box)
             out.append((m, box, (c.red(), c.green(), c.blue()), shape))
         return out
 
