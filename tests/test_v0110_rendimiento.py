@@ -59,13 +59,13 @@ def test_p0_single_clean_publish_and_no_second_pass(tmp_path, dirty, monkeypatch
         dest.write_bytes(b"entrega anterior")
     monkeypatch.setattr(ops, "SANITIZE", True)
     seen = []
-    real = os.replace
+    real = ops._publish
 
-    def spy(a, b):
+    def spy(a, b, auth):
         if str(b) == str(dest):
             seen.append(_tags(a))  # lo que llega al destino, en el instante de publicarlo
-        return real(a, b)
-    monkeypatch.setattr(ops.os, "replace", spy)
+        return real(a, b, auth)
+    monkeypatch.setattr(ops, "_publish", spy)
     monkeypatch.setattr(ops, "sanitize_result", lambda r: pytest.fail("segunda limpieza tras publicar"))
     res = _hashing(ops.remux)(str(dirty), dest)
     assert seen and all("title" not in t and "location" not in t for t in seen)
@@ -96,17 +96,17 @@ def test_p0_batch_second_fails_first_and_third_published_clean(monkeypatch, tmp_
         files.append(f)
     real_av = ops._sanitize_av
     published = []
-    real_rep = os.replace
+    real_pub = ops._publish
 
     def picky(p):
-        if p.name.startswith(".vp_ff_") and "b" == getattr(picky, "cur", ""):
+        if "b" == getattr(picky, "cur", ""):
             raise RuntimeError("fallo provocado en b")
         return real_av(p)
 
-    def spy(a, b):
+    def spy(a, b, auth):
         if Path(b).parent.name.startswith("salida") and not Path(b).name.startswith("."):
             published.append((Path(b).name, _tags(a)))
-        return real_rep(a, b)
+        return real_pub(a, b, auth)
     from pathlib import Path
     real_remux = ops.remux
 
@@ -115,7 +115,7 @@ def test_p0_batch_second_fails_first_and_third_published_clean(monkeypatch, tmp_
         return real_remux(src, out, **k)
     monkeypatch.setattr(ops, "_sanitize_av", picky)
     monkeypatch.setattr(ops, "remux", remux)
-    monkeypatch.setattr(ops.os, "replace", spy)
+    monkeypatch.setattr(ops, "_publish", spy)
     (done, errors), out_dir = _run_batch(monkeypatch, tmp_path, BatchRemuxDialog, files, True)
     assert [Path(f).stem for f, _r in done] == ["a", "c"]
     assert len(errors) == 1 and errors[0].startswith("b.mp4") and "Limpieza de metadatos" in errors[0]

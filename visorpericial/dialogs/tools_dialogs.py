@@ -77,11 +77,18 @@ def _log_many(case, action: str, res: ops.Result, inputs: list[str], details: di
 
     pre = getattr(res, "src_hashes", None) or {}
 
+    unverified = set(getattr(res, "unverified", None) or [])
+
+    def out_entry(p):
+        # huella tomada al publicar; una salida que cambió después no se vuelve a leer: queda sin verificar
+        if p in unverified:
+            return {"archivo": p, "sha256": None, "estado": "sin verificar: modificada después de crearla"}
+        return {"archivo": p, "sha256": known[p] if p in known else sha256(p)}
+
     def work(progress=None, cancelled=None):
-        # huella de la versión que se procesó (calculada en el propio trabajo del lote, antes de procesarla);
-        # solo se lee de nuevo el original si no se calculó entonces
-        return ([pre.get(f) or sha256(f) for f in inputs],
-                [{"archivo": p, "sha256": known.get(p) or sha256(p)} for p in res.outputs])
+        # huella de la versión que se procesó (calculada en el propio trabajo del lote, antes de procesarla, y
+        # comprobada antes de publicar la copia); solo se lee el original si no se calculó entonces
+        return ([pre.get(f) or sha256(f) for f in inputs], [out_entry(p) for p in res.outputs])
 
     def write(r):
         shas, outs = r
@@ -232,8 +239,9 @@ class BatchEncodeDialog(_Base):
                         if progress:
                             progress((i + v) / len(files))
                     h0 = sha256_stable(f, cancelled=cancelled)  # versión que se va a procesar
-                    r = ops.encode(f, out, preset, scale=scale, deinterlace=deint, duration=dur, progress=sub,
-                                   cancelled=cancelled)
+                    with ops.source_bound(f, h0, cancelled):  # se publica solo si el original no cambió
+                        r = ops.encode(f, out, preset, scale=scale, deinterlace=deint, duration=dur, progress=sub,
+                                       cancelled=cancelled)
                     r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001
@@ -305,8 +313,9 @@ class BatchRemuxDialog(_Base):
                         if progress:
                             progress((i + v) / len(files))
                     h0 = sha256_stable(f, cancelled=cancelled)  # versión que se va a procesar
-                    r = ops.remux(f, out, input_fps=fps, duration=dur, progress=sub, cancelled=cancelled,
-                                  fix_timestamps=fix)
+                    with ops.source_bound(f, h0, cancelled):  # se publica solo si el original no cambió
+                        r = ops.remux(f, out, input_fps=fps, duration=dur, progress=sub, cancelled=cancelled,
+                                      fix_timestamps=fix)
                     r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001

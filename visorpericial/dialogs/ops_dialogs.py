@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from .. import jobs, media, operations as ops, report
 from .save import ask_dir, ask_file
+from ..hashing import sha256
 from ..media import human_time
 
 
@@ -22,40 +23,58 @@ def _hashing(fn):
     segundo plano (con vídeos de varios GB, calcularla al terminar congelaba la ventana)."""
     sanitize = ops.SANITIZE  # la opción que estaba marcada al lanzar la operación
 
-    def mark_clean(res, done: set):
-        """Las salidas que FFmpeg ya publicó limpias no se vuelven a tocar después de publicadas."""
+    def mark_clean(res, recs: dict):
+        """Las salidas que se publicaron ya limpias no se vuelven a tocar después de publicadas."""
         outs = [o for o in res.outputs if Path(o).is_file() and Path(o).suffix.lower() not in ops._SANITIZE_SKIP]
-        if outs and all(o in done for o in outs) and not res.sanitized:
+        if outs and all(o in recs and recs[o].clean for o in outs) and not res.sanitized:
             res.sanitized = True
             note = "Metadatos eliminados de la copia antes de guardarla (EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios)."
             res.notes = (res.notes + "\n" if res.notes else "") + note
 
-    def finish(res, done: set):
+    def attribute(res, recs: dict) -> list[str]:
+        """Huellas de las salidas: las tomadas al publicar (no se vuelven a leer). Si una salida ya no es el archivo
+        publicado (se sustituyó o reescribió después), queda sin huella, no cuenta como limpia y no se borra."""
+        hashes, changed = {}, []
+        for o in res.outputs:
+            rec = recs.get(o)
+            if rec is None:
+                hashes[o] = sha256(o)  # salidas que no publica FFmpeg (imágenes propias, informes…)
+            elif rec.sha256 and ops.file_ident(o) == rec.ident:
+                hashes[o] = rec.sha256
+            else:
+                changed.append(o)
+        res.hashes = hashes
+        if changed:
+            res.unverified = changed
+            res.sanitized = False
+            note = ("⚠ Copia modificada después de crearla (" + ", ".join(Path(o).name for o in changed)
+                    + "): no se registra como verificada ni como limpia. No se ha borrado.")
+            res.notes = (res.notes + "\n" if res.notes else "") + note
+        return changed
+
+    def finish(res, recs: dict):
         if sanitize:
-            mark_clean(res, done)
+            mark_clean(res, recs)
             if not res.sanitized:
                 # salidas que no escribe FFmpeg (imágenes propias, carpetas): se limpian aquí, como antes
                 ops.sanitize_result(res)
-        res.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(res.outputs)}
+        attribute(res, recs)
 
     def wrapped(*a, **k):
-        if sanitize:
-            with ops.sanitizing() as done:
-                res = fn(*a, **k)
-        else:
-            done = set()
+        with ops.custody(sanitize) as job:
             res = fn(*a, **k)
+        recs = job.records
         if isinstance(res, ops.Result):
-            finish(res, done)
+            finish(res, recs)
         elif _is_batch(res):
-            # lotes: cada copia ya se publicó limpia (o no se publicó, y su error está en la lista); aquí solo se
-            # comprueba y se calcula la huella. Los fallos se distinguen: limpieza, huella o retirada
+            # lotes: cada copia ya se publicó limpia y con su huella (o no se publicó, y su error está en la
+            # lista); aquí solo se comprueba que sigue siendo la publicada. Los fallos se distinguen
             items, errors = res
             kept = []
             for f, r in items:
                 try:
                     if sanitize:
-                        mark_clean(r, done)
+                        mark_clean(r, recs)
                         if not r.sanitized:
                             ops.sanitize_result(r)
                 except Exception as e:  # noqa: BLE001
@@ -65,11 +84,14 @@ def _hashing(fn):
                                      "⚠ NO se pudo retirar la copia sin limpiar: bórrela antes de compartir"))
                     continue
                 try:
-                    r.hashes = {o["archivo"]: o["sha256"] for o in ops.outputs_with_hash(r.outputs)}
+                    changed = attribute(r, recs)
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{Path(f).name}: copia guardada, pero no se pudo calcular su huella "
                                   f"({str(e).splitlines()[0]}); no se registra como verificada")
                     continue
+                if changed:
+                    errors.append(f"{Path(f).name}: la copia se modificó después de crearla; queda sin verificar "
+                                  "(no se ha borrado)")
                 kept.append((f, r))
             res = (kept, errors)
         return res
@@ -180,7 +202,9 @@ def set_sanitize(on: bool):
 def finish(parent, case, state, action: str, res: ops.Result, details: dict | None = None):
     from ..ui.feedback import folder_of, toast
     known = getattr(res, "hashes", None) or {}
-    outs = [{"archivo": p, "sha256": known[p]} if p in known else ops.outputs_with_hash([p])[0]
+    unverified = set(getattr(res, "unverified", None) or [])
+    outs = [{"archivo": p, "sha256": None, "estado": "sin verificar: modificada después de crearla"}
+            if p in unverified else {"archivo": p, "sha256": known[p]} if p in known else ops.outputs_with_hash([p])[0]
             for p in res.outputs]  # solo se calculan aquí los añadidos al final (textos pequeños)
     if hasattr(state, "source"):  # nunca debería llegar el estado vivo; por si acaso, se fija aquí
         state = state.source()

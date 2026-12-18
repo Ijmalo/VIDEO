@@ -6,7 +6,7 @@ import contextvars
 import os
 import subprocess
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -24,6 +24,7 @@ class Result:
     notes: str = ""
     mode: str = ""  # modo de trabajo con que se hizo (si se eligió uno solo para esta función)
     sanitized: bool = False  # se quitaron los metadatos de las copias (opción «Limpiar metadatos»)
+    unverified: list[str] = field(default_factory=list)  # salidas que cambiaron tras publicarlas: sin huella
 
 
 
@@ -130,70 +131,269 @@ def _without_hw(args: list[str]) -> list[str]:
 
 
 def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
-               cancelled: Cancelled = None, stderr_tail: list[str] | None = None) -> list[str]:
+               cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
+               validate: Callable[[Path], None] | None = None) -> list[str]:
     """Ejecuta ffmpeg informando del progreso. Devuelve el comando completo. Si falla con
     decodificación por hardware (driver raro, formato no admitido), se repite por software."""
     try:
-        return _run_ffmpeg(args, total, progress, cancelled, stderr_tail)
+        return _run_ffmpeg(args, total, progress, cancelled, stderr_tail, validate)
     except RuntimeError as e:
         if "-hwaccel" not in args or "cancelada" in str(e) or (cancelled and cancelled()):
             raise
-        return _run_ffmpeg(_without_hw(args), total, progress, cancelled, stderr_tail)
+        return _run_ffmpeg(_without_hw(args), total, progress, cancelled, stderr_tail, validate)
 
 
-# Trabajo en curso con «Limpiar metadatos»: conjunto de las salidas que ya se publicaron limpias (o None). Lo
-# activa `sanitizing()` en el hilo del trabajo; `_run_ffmpeg` limpia cada salida ANTES de publicarla.
-_SANITIZE_JOB: contextvars.ContextVar = contextvars.ContextVar("vp_sanitize_job", default=None)
+# Trabajo en curso (lo abre `custody()` en el hilo del trabajo): si hay que limpiar las copias, y el registro de lo
+# que se publicó (huella e identidad de cada destino, tomadas ANTES de publicar). `_run_ffmpeg` lo rellena.
+_JOB: contextvars.ContextVar = contextvars.ContextVar("vp_job", default=None)
+# Comprobación de que el original sigue siendo la versión identificada, justo antes de publicar su copia
+_SOURCE_CHECK: contextvars.ContextVar = contextvars.ContextVar("vp_source_check", default=None)
 
 
-class sanitizing:
-    """`with sanitizing() as done:` las salidas de FFmpeg de este hilo se limpian y comprueban en su temporal y
-    solo entonces ocupan el destino (auditoría de rendimiento 0.11.0, P0: antes se publicaban con GPS y se
-    limpiaban después; si la limpieza fallaba, quedaban así y el destino anterior se había perdido)."""
+@dataclass
+class PubRecord:
+    """Lo que se publicó en un destino: huella de los bytes publicados e identidad del archivo justo después."""
+    sha256: str
+    ident: tuple | None
+    clean: bool
 
-    def __enter__(self):
-        self.done: set[str] = set()
-        self._tok = _SANITIZE_JOB.set(self.done)
-        return self.done
+
+class Job:
+    def __init__(self, sanitize: bool):
+        self.sanitize = sanitize
+        self.records: dict[str, PubRecord] = {}
+
+
+class custody:
+    """`with custody(sanitize) as job:` cada salida de FFmpeg de este hilo se limpia (si se pidió) fuera de la
+    carpeta de entrega, se le calcula la huella y solo entonces se publica, sin pisar nada que haya aparecido en
+    el destino; `job.records` guarda qué se publicó (revisión de 8425432, apartados 1–3)."""
+
+    def __init__(self, sanitize: bool = False):
+        self.job = Job(sanitize)
+
+    def __enter__(self) -> Job:
+        self._tok = _JOB.set(self.job)
+        return self.job
 
     def __exit__(self, *exc):
-        _SANITIZE_JOB.reset(self._tok)
+        _JOB.reset(self._tok)
         return False
 
 
-def _ff_private_out(out_file: Path | None) -> Path | None:
-    """Temporal exclusivo junto al destino, con su misma extensión (el formato lo decide la extensión)."""
-    if out_file is None or not out_file.suffix or str(out_file) in (os.devnull, "NUL"):
-        return None
-    import tempfile
+class source_bound:
+    """`with source_bound(path, sha):` la copia solo se publica si el original sigue teniendo esa huella al
+    terminar FFmpeg (si se sustituye mientras tanto, la copia sería de otra versión)."""
+
+    def __init__(self, path: str, sha: str, cancelled: Cancelled = None):
+        self.path, self.sha, self.cancelled = path, sha, cancelled
+
+    def check(self):
+        from .hashing import sha256_stable
+        try:
+            now = sha256_stable(self.path, cancelled=self.cancelled)
+        except RuntimeError as e:
+            if "cancelada" in str(e):
+                raise
+            now = None
+        if now != self.sha:
+            raise RuntimeError("El original cambió durante la operación: la copia no corresponde a la versión "
+                               "identificada y no se ha guardado.")
+
+    def __enter__(self):
+        self._tok = _SOURCE_CHECK.set(self.check)
+        return self
+
+    def __exit__(self, *exc):
+        _SOURCE_CHECK.reset(self._tok)
+        return False
+
+
+def file_ident(path) -> tuple | None:
+    """Identidad de un archivo concreto: si cambia, ya no es el mismo (se sustituyó o se reescribió). El
+    «ctime» cambia con cualquier escritura en macOS y Linux aunque se restaure la fecha de modificación."""
     try:
-        fd, name = tempfile.mkstemp(prefix=".vp_ff_", suffix=out_file.suffix, dir=str(out_file.parent))
+        st = os.stat(path)
     except OSError:
         return None
+    ctime = st.st_ctime_ns if os.name != "nt" else 0  # en Windows es la fecha de creación
+    return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, ctime)
+
+
+_SEQ_RE = None
+_SEQ_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp", ".ppm", ".pgm", ".dpx", ".tga", ".exr"}
+
+
+def _ff_output_kind(args: list[str]) -> tuple[str, Path | None]:
+    """Qué escribe FFmpeg: «file» (un archivo: temporal propio y publicación), «sequence» (fotogramas
+    numerados), «pipe» o «null». Un «%» en el nombre o en la carpeta NO hace una secuencia: solo un patrón de
+    numeración real (%d, %06d…) en el nombre de una imagen (el muxer de imágenes es el único que numera)."""
+    global _SEQ_RE
+    import re
+    if _SEQ_RE is None:
+        _SEQ_RE = re.compile(r"(?<!%)(?:%%)*%0?\d*d")
+    last = args[-1] if args else "-"
+    if last == "-" or last.startswith("pipe:"):
+        return "pipe", None
+    if last in (os.devnull, "NUL", "/dev/null"):
+        return "null", None
+    if last.startswith("-"):
+        return "pipe", None
+    p = Path(last)
+    if p.suffix.lower() in _SEQ_EXTS and _SEQ_RE.search(p.name) and "-update" not in args:
+        return "sequence", p
+    return "file", p
+
+
+def _private_dir() -> Path:
+    """Carpeta privada fuera de la entrega (temporal del sistema, solo para este usuario)."""
+    import tempfile
+    try:
+        return Path(tempfile.mkdtemp(prefix="vp_privado_"))
+    except OSError as e:
+        raise RuntimeError(f"No se pudo reservar un temporal privado ({e}). No se ha ejecutado FFmpeg.") from e
+
+
+def _reserve_beside(dest: Path) -> Path:
+    """Temporal exclusivo junto al destino, con su misma extensión (el formato lo decide la extensión)."""
+    import tempfile
+    try:
+        fd, name = tempfile.mkstemp(prefix=".vp_ff_", suffix=dest.suffix, dir=str(dest.parent))
+    except OSError as e:
+        raise RuntimeError(f"No se pudo reservar un temporal junto al destino ({e}). "
+                           "No se ha ejecutado FFmpeg y el destino no se ha tocado.") from e
     os.close(fd)
     return Path(name)
 
 
+def _copy_hashing(src: Path, dst: Path, cancelled: Cancelled = None) -> str:
+    """Copia `src` en `dst` (ya reservado) y devuelve la huella de los bytes escritos."""
+    import hashlib
+    from .hashing import CHUNK
+    h = hashlib.sha256()
+    with open(src, "rb") as fi, open(dst, "wb") as fo:
+        while True:
+            if cancelled and cancelled():
+                raise RuntimeError("Operación cancelada")
+            buf = fi.read(CHUNK)
+            if not buf:
+                break
+            h.update(buf)
+            fo.write(buf)
+    return h.hexdigest()
+
+
+class DestinationChanged(RuntimeError):
+    pass
+
+
+def _publish(tmp: Path, dest: Path, authorized: tuple | None) -> None:
+    """Publica el temporal propio `tmp` en `dest`. Si el destino no existía al empezar, no se sobrescribe nada que
+    haya aparecido después (enlace sin sobrescribir o reserva exclusiva). Si existía, solo se sustituye si sigue
+    siendo el mismo archivo que se autorizó sustituir."""
+    if authorized is None:
+        try:
+            os.link(tmp, dest)
+        except FileExistsError:
+            raise DestinationChanged(f"Mientras se trabajaba apareció otro archivo «{dest.name}» en el destino: "
+                                     "no se ha sobrescrito. Elija otro nombre o vuelva a intentarlo.") from None
+        except OSError:
+            # volumen sin enlaces duros: se reserva el nombre en exclusiva y se sustituye esa reserva propia
+            try:
+                fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
+            except FileExistsError:
+                raise DestinationChanged(f"Mientras se trabajaba apareció otro archivo «{dest.name}» en el "
+                                         "destino: no se ha sobrescrito. Elija otro nombre o vuelva a "
+                                         "intentarlo.") from None
+            os.close(fd)
+            os.replace(tmp, dest)  # sustituye la reserva propia, recién creada
+        else:
+            tmp.unlink(missing_ok=True)
+        return
+    if file_ident(dest) != authorized:
+        raise DestinationChanged(f"El archivo de destino «{dest.name}» cambió mientras se trabajaba (lo sustituyó "
+                                 "otro programa u otro trabajo): no se ha sustituido.")
+    os.replace(tmp, dest)
+
+
+def _finalize(stage: Path, dest: Path, authorized: tuple | None, *, clean: bool,
+              cancelled: Cancelled = None) -> None:
+    """Termina una salida escrita en el temporal propio `stage` (privado si `clean`): la limpia y comprueba, la
+    lleva a un temporal exclusivo junto al destino, calcula su huella, comprueba que el original no cambió y la
+    publica. Todo antes del siguiente elemento de un lote. Nada se publica si falla cualquier paso."""
+    job = _JOB.get()
+    final = stage
+    try:
+        cleaned = _clean_in_place(stage) if clean else False
+        if cancelled and cancelled():
+            raise RuntimeError("Operación cancelada")
+        digest = None
+        if clean:
+            final = _reserve_beside(dest)
+            digest = _copy_hashing(stage, final, cancelled)  # solo bytes ya limpios entran en la entrega
+        elif job is not None:
+            from .hashing import sha256_stable
+            digest = sha256_stable(str(final), cancelled=cancelled)
+        check = _SOURCE_CHECK.get()
+        if check is not None:
+            check()
+        if cancelled and cancelled():
+            raise RuntimeError("Operación cancelada")
+        from .services import guard
+        guard.check_dest(dest)
+        _publish(final, dest, authorized)
+        if job is not None:
+            job.records[str(dest)] = PubRecord(digest or "", file_ident(dest), cleaned)
+    finally:
+        for t in {stage, final}:
+            try:
+                t.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
-                cancelled: Cancelled = None, stderr_tail: list[str] | None = None) -> list[str]:
-    # archivo de salida (último argumento): FFmpeg escribe en un temporal propio y solo al terminar bien (y, si
-    # se pidió, ya limpio y comprobado) sustituye al destino. Si falla o se cancela, el destino anterior sigue
-    # intacto y no queda nada a medias.
-    last = args[-1] if args else "-"
-    out_file = Path(last) if (last not in ("-",) and not last.startswith("-") and "%" not in last) else None
-    tmp_out = _ff_private_out(out_file)
-    run_args = args[:-1] + [str(tmp_out)] if tmp_out is not None else args
+                cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
+                validate: Callable[[Path], None] | None = None) -> list[str]:
+    # Cada archivo de salida se escribe en un temporal propio (obligatorio: si no se puede reservar, no se ejecuta
+    # FFmpeg). Si hay que limpiar los metadatos, ese temporal está FUERA de la carpeta de entrega y solo los bytes
+    # ya limpios llegan a ella. Al terminar bien se publica (ver `_finalize`); si falla o se cancela, el destino
+    # sigue intacto y no queda nada a medias.
+    import shutil
+    kind, out_file = _ff_output_kind(args)
+    run_args = args
+    stage = private = None
+    authorized = None
+    clean = False
+    if kind == "sequence":
+        # FFmpeg lee TODA la ruta como patrón: un «%» literal de la carpeta se escribe «%%»
+        run_args = args[:-1] + [str(out_file.parent).replace("%", "%%") + os.sep + out_file.name]
+    elif kind == "file":
+        job = _JOB.get()
+        clean = bool(job and job.sanitize and _cleanable(out_file))
+        authorized = file_ident(out_file)
+        if clean:
+            private = _private_dir()
+            stage = private / ("salida" + out_file.suffix)
+        else:
+            stage = _reserve_beside(out_file)
+        run_args = args[:-1] + [str(stage)]
     cmd = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + run_args
     shown = [tools.ffmpeg(), "-hide_banner", "-nostdin", "-y", "-progress", "pipe:1", "-nostats"] + args
 
     def _discard():
-        if tmp_out is not None:
+        if stage is not None:
             try:
-                tmp_out.unlink(missing_ok=True)
+                stage.unlink(missing_ok=True)
             except OSError:
                 pass
-    proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    import threading
+        if private is not None:
+            shutil.rmtree(private, ignore_errors=True)
+    try:
+        proc = tools.popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except BaseException:
+        _discard()
+        raise
     err_lines: list[str] = []
 
     def _read_err():
@@ -224,16 +424,11 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
     if proc.returncode != 0:
         _discard()
         raise RuntimeError("FFmpeg devolvió un error:\n" + "\n".join(err_lines[-12:]))
-    if tmp_out is not None:
+    if stage is not None:
         try:
-            done = _SANITIZE_JOB.get()
-            if done is not None and _clean_in_place(tmp_out):
-                done.add(str(out_file))
-            if cancelled and cancelled():
-                raise RuntimeError("Operación cancelada")
-            from .services import guard
-            guard.check_dest(out_file)
-            os.replace(tmp_out, out_file)
+            if validate is not None:
+                validate(stage)
+            _finalize(stage, out_file, authorized, clean=clean, cancelled=cancelled)
         finally:
             _discard()
     if progress:
@@ -686,19 +881,15 @@ def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | 
         chain = ([f"select=gte(n\\,{skip})"] if skip else []) + list(filters or [])
         seek = ["-ss", fmt_t(ss)]
     vf = ["-vf", ",".join(chain)] if chain else []
-    tmp = out.with_name(f".tmp_{os.getpid()}_{id(out)}{out.suffix}")
-    tmp.unlink(missing_ok=True)
     args = seek + ["-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + vf + q + [
-        "-update", "1", str(tmp)]
-    try:
-        cmd = run_ffmpeg(args)
+        "-update", "1", str(out)]
+
+    def valid(tmp: Path):
         if not _valid_image(tmp):
             raise RuntimeError(f"No se pudo extraer el fotograma de {t:.6f} s: FFmpeg no produjo ninguna imagen "
                                "(¿tiempo fuera del vídeo o archivo dañado?). No se ha guardado nada.")
-        os.replace(tmp, out)
-    finally:
-        tmp.unlink(missing_ok=True)
-    cmd = [str(out) if c == str(tmp) else c for c in cmd]
+    # FFmpeg escribe en un temporal propio y solo se publica si es una imagen válida (ver _run_ffmpeg)
+    cmd = run_ffmpeg(args, validate=valid)
     return Result([str(out)], cmd)
 
 
@@ -717,8 +908,13 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
     import uuid
     ss = max(0.0, start_t - gap * 0.25)
     dur = end_t - ss + gap * 0.5
-    work = out_dir / f".en_curso_{uuid.uuid4().hex[:12]}"
-    work.mkdir(parents=True)
+    job = _JOB.get()
+    clean = bool(job and job.sanitize and _cleanable(Path("f" + ext)))
+    if clean:  # los fotogramas sin limpiar no pasan por la carpeta de entrega (revisión de 8425432, 1)
+        work = _private_dir()
+    else:
+        work = out_dir / f".en_curso_{uuid.uuid4().hex[:12]}"
+        work.mkdir(parents=True)
     q = ["-q:v", "1"] if ext in (".jpg", ".jpeg") else []
     limit = ["-frames:v", str(count)] if count else ["-t", fmt_t(dur)]
     if linear and count:  # flujo sin contenedor: decodificar desde el principio y contar (ver export_frame)
@@ -742,7 +938,10 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
             # con `times`, la marca de tiempo va también en el nombre (sin «:», que Windows no admite)
             stamp = f"_t{time_tag(times[i])}" if times and i < len(times) else ""
             dest = unique_path(out_dir / f"{prefix}_f{first_frame + i:06d}{stamp}{ext}")
-            os.replace(f, dest)
+            if job is not None:  # limpio (si se pidió), con huella y sin pisar nada que aparezca
+                _finalize(f, dest, None, clean=clean, cancelled=cancelled)
+            else:
+                _publish(f, dest, None)
             outs.append(str(dest))
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
@@ -2058,6 +2257,15 @@ def av_identifying_tags(path) -> dict:
     return out
 
 
+def _cleanable(p: Path) -> bool:
+    """Tipos cuyas copias se limpian con «Limpiar metadatos»."""
+    from . import media
+    ext = p.suffix.lower()
+    if ext in _SANITIZE_SKIP:
+        return False
+    return ext in media.IMAGE_EXTS or ext == ".gif" or ext in media.VIDEO_EXTS or ext in AUDIO_EXTS
+
+
 def _clean_in_place(tmp: Path) -> bool:
     """Limpia un temporal propio antes de publicarlo. True si es un tipo que se limpia."""
     from . import media
@@ -2088,7 +2296,8 @@ def _sanitize_av(path: Path) -> list[str]:
     args = ["-i", str(path), "-map", "0", "-c", "copy", "-map_metadata", "-1", "-map_metadata:s", "-1",
             "-map_chapters", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact",
             "-ignore_unknown", str(tmp)]
-    tok = _SANITIZE_JOB.set(None)  # esta pasada de FFmpeg no se vuelve a limpiar a sí misma
+    tok = _JOB.set(None)  # esta pasada de FFmpeg no se vuelve a limpiar a sí misma
+    stok = _SOURCE_CHECK.set(None)
     try:
         full = run_ffmpeg(args, None, None)
         left = av_identifying_tags(tmp)
@@ -2098,7 +2307,8 @@ def _sanitize_av(path: Path) -> list[str]:
         guard.check_dest(path)
         os.replace(tmp, path)
     finally:
-        _SANITIZE_JOB.reset(tok)
+        _SOURCE_CHECK.reset(stok)
+        _JOB.reset(tok)
         tmp.unlink(missing_ok=True)  # solo el temporal propio
     return full
 
