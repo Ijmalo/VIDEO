@@ -117,7 +117,8 @@ class MarkersPanel(QWidget):
                     if c not in EDITABLE and c != 5:
                         it.setFlags(it.flags() & ~Qt.ItemIsEditable)
                     if c == 1:
-                        it.setToolTip(m.path)
+                        from .. import privacy
+                        it.setToolTip(privacy.shown(m.path))
                     self.table.setItem(r, c, it)
                     it.setData(Qt.UserRole, m.id)
             if self.store.problem:

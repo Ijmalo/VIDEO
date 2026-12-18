@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCh
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QTableWidget,
                                QTableWidgetItem, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, APP_VERSION, geo, jobs, media, operations as ops, tools
+from . import APP_NAME, APP_VERSION, geo, jobs, media, operations as ops, privacy, tools
 from .custody import CaseFolder
 from .f6_mixin import F6Mixin
 from .f7_mixin import DENSITIES, F7Mixin
@@ -1342,11 +1342,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         ChronologyDialog(self, self.marker_store, self.state.path).exec()
 
     def privacy_mode(self) -> bool:
-        return str(self.settings.value("privacy/on", "false")).lower() == "true"
+        on = str(self.settings.value("privacy/on", "false")).lower() == "true"
+        privacy.ON = on  # el resto de la interfaz (lista, marcadores, ayudas) pregunta a `privacy`
+        return on
 
     def set_privacy_mode(self, on: bool):
         """Modo privacidad: no guarda historial ni recientes y oculta rutas en la barra de título."""
         self.settings.setValue("privacy/on", "true" if on else "false")
+        privacy.ON = bool(on)
         if on and getattr(self, "case_state", None) is not None and not self.case_state.clear_history():
             toast(self, "Modo privacidad", "El historial del caso no se borró: "
                   + (self.case_state.hist_problem or self.case_state.last_error or "error desconocido"), level="warn")
@@ -1357,6 +1360,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._update_case_lbl()
         if self.state.path:
             self.file_dir.setText("(carpeta oculta: modo privacidad)" if on else str(Path(self.state.path).parent))
+        # ayudas de pestañas, lista y marcadores (R08): se rehacen las que ya existían
+        for i in range(min(len(self.docs), self.doc_tabs.count())):
+            self._set_tab_look(i)
+        self.files.privacy_changed()
+        self.markers_panel.refresh()
 
     def contact_sheet(self):
         from .dialogs.f5_dialogs import ContactSheetDialog
@@ -2384,7 +2392,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self._switching = True
             i = self.doc_tabs.addTab(theme.icon("file-image" if media.is_image(p) else "file-video", size=16),
                                      Path(p).name)
-            self.doc_tabs.setTabToolTip(i, p)
+            self.doc_tabs.setTabToolTip(i, privacy.shown(p))
             close = _tb(icon="x", tip=f"Cerrar pestaña ({MOD}+W)", name="small")
             close.setIconSize(QSize(14, 14))
             close.clicked.connect(lambda _=False, b=close: self.close_doc(self._tab_of_button(b)))
@@ -2399,7 +2407,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.docs[i] = {"path": p, "explore": self.docs[i].get("explore", False), "start_t": start_t,
                             "view": self.docs[i].get("view")}
             self.doc_tabs.setTabText(i, Path(p).name)
-            self.doc_tabs.setTabToolTip(i, p)
+            self.doc_tabs.setTabToolTip(i, privacy.shown(p))
             self.doc_tabs.setTabIcon(i, theme.icon("file-image" if media.is_image(p) else "file-video", size=16))
         self.tabs_hint.setVisible(not self.docs)
         self._load(p, {"start_t": start_t} if start_t is not None else None)
@@ -5025,7 +5033,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.strips.drop(gone.get("path", ""))
             self.docs[ex] = {"path": p, "explore": not pin, "start_t": start, "view": gone.get("view")}
             self.doc_tabs.setTabText(ex, Path(p).name)
-            self.doc_tabs.setTabToolTip(ex, p)
+            self.doc_tabs.setTabToolTip(ex, privacy.shown(p))
             self.doc_tabs.setCurrentIndex(ex)
         self._set_tab_look(self._cur_doc)
         self.files.set_current(e.id)
@@ -5044,7 +5052,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         name = Path(d["path"]).name
         ex = bool(d.get("explore"))
         self.doc_tabs.setTabText(i, ("◌ " if ex else "") + name)
-        self.doc_tabs.setTabToolTip(i, d["path"] + ("\n\nPestaña de exploración: se reutiliza al pasar de archivo. "
+        self.doc_tabs.setTabToolTip(i, privacy.shown(d["path"]) + ("\n\nPestaña de exploración: se reutiliza al pasar de archivo. "
                                                      "Doble clic en la lista o «Fijar pestaña» para conservarla."
                                                      if ex else ""))
 

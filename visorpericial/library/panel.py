@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QLabel, QLineEdit, QListView, QMenu, QMessageBox, QPushButton, QStackedWidget,
                                QTableView, QToolButton, QVBoxLayout, QWidget)
 
-from .. import media
+from .. import media, privacy
 from .media_list import FILTERS, STATUSES, MediaEntry, MediaFilterProxy, MediaListModel, scan
 from .thumbs import ThumbCache
 
@@ -293,7 +293,7 @@ class FilesPanel(QWidget):
         if not n and not len(self.model.entries):
             msg.append("No hay fotos ni vídeos en esta carpeta.")
         self.scan_lbl.setText(" ".join(msg))
-        self.scan_lbl.setToolTip("\n".join(errs[:30]))
+        self.scan_lbl.setToolTip(privacy.shown_lines(errs[:30]))
         self.scan_lbl.setVisible(bool(msg))
         if self._pending_select:
             self.set_current_path(self._pending_select)
@@ -373,7 +373,7 @@ class FilesPanel(QWidget):
         if warn:
             self.scan_lbl.setText(f"⚠ {len(warn)} archivo(s) de la lista no están disponibles (¿unidad retirada?). "
                                   "Se conservan marcados.")
-            self.scan_lbl.setToolTip("\n".join(warn[:30]))
+            self.scan_lbl.setToolTip(privacy.shown_lines(warn[:30]))
             self.scan_lbl.show()
         if sel:
             e = self.model.by_path(sel)
@@ -436,6 +436,16 @@ class FilesPanel(QWidget):
         if e is not None and e.id != self.current_id:
             self.current_id = e.id
             self.openRequested.emit(e, False)
+
+    def privacy_changed(self):
+        """Las ayudas de la lista se piden al vuelo: basta con avisar a las vistas (R08)."""
+        n = self.model.rowCount()
+        if n:
+            self.model.dataChanged.emit(self.model.index(0, 0),
+                                        self.model.index(n - 1, self.model.columnCount() - 1))
+        if not privacy.ON:
+            return
+        self.scan_lbl.setToolTip("")  # podía llevar rutas de un recorrido anterior
 
     def set_current_path(self, path: str | None):
         e = self.model.by_path(path)

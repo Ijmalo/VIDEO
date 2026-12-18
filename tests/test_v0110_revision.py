@@ -291,3 +291,36 @@ def test_r06_overlap_must_respect_ellipse(tmp_path):
     im.save(p)
     assert verify_cover(str(p), [(0, 0, 100, 100), (20, 20, 80, 80)],
                         [(0, 0, 0), (255, 255, 255)], shapes=[None, m]) == []
+
+
+# R08 · P1: con el modo privacidad, ninguna ayuda de pestaña, lista o marcador muestra la ruta
+def test_r08_privacy_hides_paths_in_tabs_and_list(win):
+    from PySide6.QtCore import Qt
+    from test_v0110_auditoria import _photo, _pump
+    w, app, tmp = win
+    folder = tmp / "CONFIDENCIAL"
+    folder.mkdir()
+    a, b = _photo(folder, "a.png"), _photo(folder, "b.png")
+    w.set_ui_mode("pericial", quiet=True)
+    w.open_file(str(a))
+    _pump(app)
+    w.files.add_paths([str(a), str(b)], manual=True)
+    _pump(app, 20)
+
+    def tips():
+        out = [w.doc_tabs.tabToolTip(i) for i in range(w.doc_tabs.count())]
+        m = w.files.model
+        out += [str(m.data(m.index(r, c), Qt.ToolTipRole) or "") for r in range(m.rowCount())
+                for c in range(m.columnCount())]
+        return out
+    assert any("CONFIDENCIAL" in t for t in tips())  # control: sin privacidad se ve la ruta
+    w.set_privacy_mode(True)
+    _pump(app, 5)
+    assert not any("CONFIDENCIAL" in t for t in tips())
+    w.open_file(str(b), new_tab=True) if "new_tab" in w.open_file.__code__.co_varnames else w.open_file(str(b))
+    _pump(app)
+    assert w.doc_tabs.count() >= 1 and not any("CONFIDENCIAL" in t for t in tips())
+    assert any("a.png" in t or "b.png" in t for t in tips())
+    w.set_privacy_mode(False)
+    _pump(app, 5)
+    assert any("CONFIDENCIAL" in t for t in tips())

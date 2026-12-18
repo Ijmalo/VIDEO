@@ -127,7 +127,8 @@ class MediaListModel(QAbstractTableModel):
             if c == 5:
                 return STATUSES.get(e.status, "") + (f" · {e.markers} marc." if e.markers else "")
         if role == Qt.ToolTipRole:
-            bits = [e.path]
+            from .. import privacy
+            bits = [privacy.shown(e.path)]
             if e.missing:
                 bits.append("⚠ El archivo no está disponible (¿unidad retirada?)")
             if c == 4:
