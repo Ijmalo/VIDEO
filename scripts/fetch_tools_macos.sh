@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Reúne libmpv, FFmpeg y exiftool (de Homebrew) con todas sus bibliotecas en una carpeta
+# autocontenida, con rutas relativas (@loader_path) para meterla dentro del .app.
+# Uso: scripts/fetch_tools_macos.sh <destino>
+set -euo pipefail
+DEST="$1"
+mkdir -p "$DEST"
+# ffmpeg-full: el ffmpeg normal de Homebrew no trae drawtext (datos incrustados) ni vid.stab (estabilizar)
+brew install mpv ffmpeg-full exiftool dylibbundler >/dev/null
+FF="$(brew --prefix ffmpeg-full)"
+cp "$FF/bin/ffmpeg" "$FF/bin/ffprobe" "$DEST/"
+cp "$(brew --prefix mpv)/lib/libmpv.2.dylib" "$DEST/"
+chmod u+w "$DEST"/*
+dylibbundler -of -cd -b \
+  -x "$DEST/ffmpeg" -x "$DEST/ffprobe" -x "$DEST/libmpv.2.dylib" \
+  -d "$DEST/" -p "@loader_path/" -s "$FF/lib" -s "$(brew --prefix)/lib"
+install_name_tool -id "@loader_path/libmpv.2.dylib" "$DEST/libmpv.2.dylib"
+# dylibbundler puede añadir dos veces el mismo LC_RPATH y dyld (macOS 15+) rechaza cargar la biblioteca
+for f in "$DEST"/ffmpeg "$DEST"/ffprobe "$DEST"/*.dylib; do
+  otool -l "$f" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | sort | uniq -d | while read -r rp; do
+    while [ "$(otool -l "$f" | awk '/cmd LC_RPATH/{getline; getline; print $2}' | grep -cx "$rp")" -gt 1 ]; do
+      install_name_tool -delete_rpath "$rp" "$f"
+    done
+  done
+done
+# exiftool es un script Perl (macOS incluye perl)
+mkdir -p "$DEST/exiftool"
+cp -R "$(brew --prefix exiftool)/libexec/"* "$DEST/exiftool/"
+# Homebrew deja los archivos en solo lectura (codesign no podría firmar) y las páginas man no hacen falta
+rm -rf "$DEST/exiftool/man"
+chmod -R u+w "$DEST/exiftool"
+# firma ad hoc (obligatoria en Apple Silicon tras modificar binarios)
+find "$DEST" -type f \( -name "*.dylib" -o -name "ffmpeg" -o -name "ffprobe" \) -exec codesign --force -s - {} \;
+ls -la "$DEST" | head -50

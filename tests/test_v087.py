@@ -1,0 +1,82 @@
+"""Versión 0.8.7: modo rápido (tarjeta gráfica) y modo pericial (procesador)."""
+import threading
+
+import pytest
+
+from visorpericial import media, operations as ops
+from visorpericial.custody import CaseFolder
+
+
+@pytest.fixture(autouse=True)
+def _restore_mode():
+    prev = ops.MODE
+    yield
+    ops.MODE = prev
+
+
+def test_hw_in_follows_mode():
+    ops.MODE = "rapido"
+    assert ops.hw_in() == ["-hwaccel", "auto"]
+    ops.MODE = "pericial"
+    assert ops.hw_in() == []
+
+
+def test_in_mode_only_for_that_function_and_thread():
+    ops.MODE = "rapido"
+    seen = {}
+
+    def fn():
+        seen["inside"] = ops.hw_in()
+        other = {}
+        t = threading.Thread(target=lambda: other.setdefault("x", ops.hw_in()))
+        t.start()
+        t.join()
+        seen["other_thread"] = other["x"]
+        return ops.Result([], [])
+
+    r = ops.in_mode(fn, "pericial")()
+    assert seen["inside"] == [] and seen["other_thread"] == ["-hwaccel", "auto"]
+    assert r.mode == "pericial" and ops.hw_in() == ["-hwaccel", "auto"]
+
+
+def test_frame_work_always_on_cpu(media_dir, tmp_path):
+    """Análisis y exportación de fotogramas: siempre por procesador (medido: la gráfica no era más rápida)."""
+    src = str(media_dir / "cfr.mp4")
+    ops.MODE = "rapido"
+    a = media.analyze_frames(src, media.probe(src))
+    assert a.mode == "pericial" and "modo rápido" not in a.verdict()[1]
+    idx = a.to_index()
+    d = tmp_path / "r"
+    d.mkdir()
+    r = ops.export_sequence(src, d, "s", ".png", idx.times[3], idx.times[5], 3, idx.seek_gap(3), count=3)
+    assert "-hwaccel" not in r.command and len(r.outputs) == 3
+
+
+def test_custody_logs_mode(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    ops.MODE = "rapido"
+    c = CaseFolder(tmp_path / "c")
+    e1 = c.log("A")
+    e2 = c.log("B", modo="pericial")
+    assert e1["modo"].startswith("rápido") and e2["modo"].startswith("pericial")
+
+
+def test_modebar_switches_preset():
+    from PySide6.QtWidgets import QApplication, QComboBox
+    QApplication.instance() or QApplication([])
+    from visorpericial.dialogs.ops_dialogs import ModeBar
+    ops.ENCODE_PRESETS["H.264 por hardware PRUEBA · recomendado"] = {"ext": ".mp4", "v": [], "hw": True}
+    try:
+        cb = QComboBox()
+        cb.addItems(["H.264 por hardware PRUEBA · recomendado"] + [k for k in ops.ENCODE_PRESETS if "PRUEBA" not in k])
+        ops.MODE = "rapido"
+        mb = ModeBar(cb)
+        assert mb.mode == "rapido" and "PRUEBA" in cb.currentText()
+        mb.toggle()
+        assert mb.mode == "pericial" and not ops.ENCODE_PRESETS[cb.currentText()].get("hw")
+        cb.setCurrentIndex(0)  # elegir un perfil por gráfica vuelve al modo rápido
+        assert mb.mode == "rapido"
+        ops.MODE = "pericial"
+        assert not ops.ENCODE_PRESETS[ModeBar(cb).preset.currentText()].get("hw")
+    finally:
+        ops.ENCODE_PRESETS.pop("H.264 por hardware PRUEBA · recomendado", None)

@@ -1,0 +1,429 @@
+VISOR PERICIAL 0.12.1 (prototipo)
+==============================
+
+Windows
+-------
+1. Descomprima el ZIP en cualquier carpeta (escritorio, memoria USB…). No hace falta instalar
+   nada ni tener permisos de administrador.
+2. Abra VisorPericial.exe. El programa no está firmado, así que la primera vez Windows puede
+   mostrar «Windows protegió su PC». Para evitarlo:
+   - ANTES de descomprimir: clic derecho sobre el ZIP > Propiedades > marque «Desbloquear» >
+     Aceptar. Así ningún archivo de dentro queda marcado como descargado de Internet.
+   - Si ya aparece el aviso: pulse «Más información» y «Ejecutar de todas formas» (solo la
+     primera vez en cada equipo).
+   - Si lo reparte a otros peritos, copiarlo por memoria USB, red local o una carpeta de
+     OneDrive sincronizada no añade la marca de «descargado de Internet».
+3. La configuración se guarda en la subcarpeta «config» junto al programa.
+
+macOS
+-----
+1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
+2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
+   Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.12.1
+----------------------
+- ATAJOS DE LOS MODOS EN ORDEN: Ver Ctrl+1, Editar Ctrl+2 y Pericial Ctrl+3 (Cmd en Mac), igual que se ven
+  en la barra superior. OJO: Pericial pasa de Ctrl+2 a Ctrl+3.
+- En Ver y Editar ya no se lee el archivo entero para la huella al abrirlo: se calcula al exportar, al
+  verificar o al pasar a Pericial. En Ver tampoco se leen los metadatos ampliados (ExifTool) hasta que se
+  pasa a Editar o Pericial o se abre la ficha técnica.
+- Deshacer y rehacer completos en los segmentos: editar uno con doble clic o quitarlo con Supr se deshace y
+  se rehace bien, con sus asas A y B.
+- «Recodificar y procesar»: la estimación del peso tiene en cuenta el tamaño, el recorte, la velocidad y si
+  se quita el audio; el aviso de «se verá con bloques» desaparece al reducir el tamaño.
+- Unir vídeos recodificando ya no falla con un clip mudo en MKV, WebM o TS sin duración en la cabecera.
+- Si el FFmpeg del equipo no tiene el filtro de texto, los datos incrustados dan un aviso claro en vez de
+  un error de FFmpeg.
+
+Novedades de la 0.12.0
+----------------------
+- MODO EDITAR, entre Ver y Pericial (Ctrl+3 en la 0.12.0; Ctrl+2 desde la 0.12.1): recortar, ajustar la imagen, exportar, convertir
+  y trabajar en lote con la tarjeta gráfica, sin análisis automáticos al abrir cada archivo ni herramientas del
+  caso a la vista. La huella se calcula al exportar y todo queda en el registro de custodia. Ver y Pericial
+  siguen igual.
+- TRANSPORTE J / K / L, como en los editores de vídeo: L adelante (cada pulsación dobla la velocidad, hasta
+  8×), J hacia atrás y K pausa; con K pulsada, J y L van fotograma a fotograma. El bucle del tramo pasa a
+  Ctrl+L (Cmd+L en Mac).
+- RUEDA JOG nueva: una cinta que se arrastra a izquierda o derecha (cada 8 píxeles, un fotograma), también
+  con la rueda del ratón y con las flechas.
+- SEGMENTOS EN LA LÍNEA DE TIEMPO: los de «Varios segmentos» se ven como bloques numerados. Clic para
+  elegirlo, doble clic para ajustar sus asas y Supr para quitarlo (Ctrl+Z lo deshace).
+- Calidad y peso objetivo funcionan también con la tarjeta gráfica (Apple, NVIDIA, Intel, AMD); con un perfil
+  sin pérdida se desactivan. Con un peso objetivo se muestra la tasa resultante y se avisa si es muy baja.
+  Los MP4 y MOV salen con el índice al principio (se pueden ver antes de copiarlos enteros).
+- Corte inteligente: ya funciona con vídeos de móvil en los que el audio es la primera pista.
+- Unir vídeos: si uno no tiene sonido se le pone silencio (antes se quitaba el audio de todos).
+- Lista de archivos: reordenar con una búsqueda o un filtro ya no desordena los archivos ocultos, y deshacer
+  vuelve al orden natural.
+- Buscar comando (Ctrl+Mayús+P) encuentra también recortar, exportar, GIF, unir, convertir…
+- GIF animado, Imágenes a vídeo y Sustituir audio piden todo en una sola ventana.
+- Densidad de la interfaz (Ver > Densidad) se aplica al momento.
+- Aspecto: casillas con ✓, botones de opción con punto, barras de desplazamiento finas, desplegables con
+  flecha, el foco ya no hace «bailar» los botones y los avisos aparecen y se van con una transición suave.
+- Visor: con la imagen ampliada ya no se puede sacar del todo de la pantalla y a más de 3× aparece un
+  minimapa; la inercia del trackpad ya no amplía sin querer.
+- Más fluido: el histograma no copia el fotograma si no cambió (antes, 3 veces por segundo aunque estuviera
+  en pausa), el cabezal se mueve a 50 imágenes por segundo y en pausa casi no gasta, la línea de tiempo no
+  se redibuja entera en cada fotograma, la hoja de contactos saca las miniaturas en paralelo y la
+  exportación de fotogramas limpios usa una sola llamada a ExifTool.
+- Correcciones: veredicto de la ficha técnica con letra legible, invertir avisa de la memoria que necesita,
+  temporales fuera de la carpeta de entrega, salida de pantalla completa con el botón verde del Mac.
+
+Novedades de la 0.11.1
+----------------------
+- CONVERTIR FOTOS (una o varias): calidad de 1 a 100, preajustes (de «Máxima calidad» a «Mínimo peso»),
+  reducir el tamaño por porcentaje, lado largo, ancho y alto máximos o megapíxeles, peso máximo en KB,
+  compresión y colores de PNG, compresión de TIFF, JPG progresivo. Formatos nuevos: AVIF, HEIC y BMP. La
+  ventana muestra el tamaño y el peso que tendrá la primera foto antes de convertir.
+- RECODIFICAR Y PROCESAR VÍDEO (uno o en lote): más tamaños (de 4K a 320 px y del 75 % al 10 %), calidad
+  (de «Máxima» a «Muy baja»), peso objetivo del archivo en MB y tasa del audio.
+- WINDOWS: la interfaz salía un tercio más grande que en el Mac (la letra iba en puntos). Ahora va en
+  píxeles y se ve igual en los dos. Si aún la quiere más pequeña: Ver > Densidad de la interfaz > Compacta.
+- Exportar desde el editor de marcas, avisos discretos con historial (campana), arrastrar abre solo ese
+  archivo, histograma editable en Ajustes, forma de onda visible, Ctrl/Cmd+Z en toda la ventana y lista de
+  archivos reordenable arrastrando.
+
+Novedades de la 0.11.0 (rediseño en dos modos)
+----------------------------------------------
+- DOS MODOS en el extremo izquierdo de la barra superior: VER (solo mirar: imagen grande, sin análisis,
+  sin huella ni herramientas del caso) y PERICIAL (análisis, huella, panel de herramientas y todas las
+  funciones). Ctrl/Cmd+1 y Ctrl/Cmd+2, o Ver > Modo. Sustituyen a «Modalidad», «Modo de trabajo» y
+  «Espacios de trabajo». Ver > Modo > Restablecer la distribución de los paneles vuelve a la de fábrica.
+- BARRA SUPERIOR REORDENADA: modo · Abrir y archivo anterior/siguiente · Ficha técnica y Marcar ·
+  Editar vídeo, Exportar, En lote · Caso · (a la derecha) panel izquierdo, panel derecho y atajos.
+- PANEL IZQUIERDO ÚNICO con dos pestañas, Archivos y Marcadores: su botón lo oculta entero.
+- BARRAS INFERIORES QUIETAS: las lecturas que cambian (píxel, zoom, posición) tienen ancho fijo y ya no
+  hacen temblar los botones; si no caben, las opcionales se ocultan.
+- PANEL DERECHO SIN CORTES: los nombres y huellas largos se parten en varias líneas y se pueden copiar.
+- PESTAÑAS AL INSTANTE: cada pestaña tiene su propio reproductor (hasta 8; la menos usada se libera).
+  Volver a una pestaña ya no recarga el archivo y conserva el fotograma exacto.
+- BOTONES REVISADOS: «Cerrar» en el editor de marcas cierra; Ficha técnica se abre y se cierra con el
+  mismo botón; el botón de marcador dice (N), su tecla real; la carpeta vigilada se cierra con Esc.
+  Una prueba automática pulsa todos los botones y opciones de menú en los dos modos.
+- EDITOR DE MARCAS: sin borde rojo alrededor de pixelado, desenfoque y cubierta. Todas las herramientas
+  tienen color de Línea y de Relleno (y de texto donde lo hay), ambos con la opción «Transparente».
+- SANITIZAR: casilla en todas las exportaciones (fotograma, fotogramas, recorte, contenedor, recodificar,
+  unir, girar, hoja de contactos, marcas) y en los lotes (fotos, vídeos). Quita todos los metadatos
+  EXIF/XMP/IPTC/GPS y los del contenedor. Se recuerda entre sesiones y queda en el registro de custodia;
+  la huella registrada es la del archivo ya limpio.
+
+Correcciones de la auditoría de la 0.10.1 (incluidas en la 0.11.0)
+------------------------------------------------------------------
+- OCULTACIONES ELÍPTICAS EN EL BORDE: una cubierta ovalada que toca el borde de la foto ya tapa toda su zona
+  (antes se deformaba y podía dejar píxeles visibles). La comprobación es independiente del dibujo.
+- La ventana siempre cabe en la pantalla (1280×720 y 1366×768 al 100, 125 y 150 %); ningún diálogo es más
+  grande que la pantalla y sus botones siempre se ven.
+- Ctrl/Cmd+E exporta también con foto; los botones de salto grande usan el salto elegido en Ver; el bucle
+  solo se activa con un tramo; la lanzadera vuelve siempre al centro; Editar vídeo solo con un vídeo abierto;
+  los botones de la barra de vídeo se alcanzan con Tab.
+- Modo privacidad sin rutas ni recientes a la vista; pantalla completa devuelve los paneles como estaban;
+  1:1 real en fotos pequeñas y escala respecto al original; botones de Qt en español.
+- Hojas de contactos y manifiestos: nada publicado a medias al cancelar, ninguna escritura sobre originales
+  y huella de cada fuente.
+
+Novedades de la 0.10.1 (correcciones de la auditoría de la 0.10.0)
+------------------------------------------------------------------
+- ORIGINALES A SALVO: ninguna salida (hojas de contactos, listas, CSV, PDF, fichas) puede guardarse encima
+  de un original abierto o de la lista, tampoco mediante un alias o un enlace.
+- HUELLA COMPLETA antes de marcar: si la foto o el vídeo cambió aunque conserve fecha y tamaño, se avisa y
+  no se exporta. La copia se verifica ANTES de sustituir el destino y, si algo falla, se recupera el anterior.
+- COMPARTIR PROTEGIDO: exige al menos una cubierta efectiva (también elipses), sin sello identificativo y con
+  nombre neutro; la ficha y el registro dicen lo que de verdad se aplicó.
+- MARCADORES de un archivo distinto se muestran como «Identidad incompatible» (en rojo), sin tocar la nota.
+- VARIAS CÁMARAS: la sincronización se guarda por huella (dos archivos con el mismo nombre ya no la
+  comparten), se rechazan parejas imposibles y se distingue «t relativo» de «PTS».
+- HOJA DE CONTACTOS con la pista elegida, sin bloquear la ventana y por páginas; registra los archivos usados
+  y los omitidos.
+- MEDICIONES guardadas: si los tiempos ya no coinciden se ofrece revisarlas, nunca se recalculan en silencio;
+  avisos de intervalos atípicos según la cadencia de los fotogramas vecinos.
+- MANIFIESTO portable (referido a la carpeta del caso, que se puede localizar si se movió) y con versiones
+  sustituidas. Clasificación y notas no pasan de un caso a otro; los archivos dañados se conservan.
+- Navegación más ágil en listas grandes, exploraciones canceladas que no se mezclan, listas dañadas que no
+  vacían la actual, y «Restablecer ajustes» del editor que también deshace el giro.
+
+Novedades de la 0.10.0
+----------------------
+- ABRIR PRIMERO: por defecto (modalidad Visualización) el archivo se ve al instante; la huella se calcula
+  en segundo plano y el análisis completo solo cuando se pide (Ver > Modalidad > Analizar archivo,
+  Ctrl/Cmd+Mayús+A). Al pasar deprisa de un archivo a otro no se analiza nada de lo descartado.
+- LISTA DE ARCHIVOS mixta (vídeos y fotos) con orden natural, filtros, favoritos y estado de revisión por
+  caso; pestaña de exploración que se reutiliza y «Fijar pestaña» (ahora Ctrl/Cmd+Alt+P).
+- AÑADIR MARCAS: botón del lápiz junto a la cámara (o Ctrl/Cmd+Mayús+E). Flechas rectas y curvas, líneas,
+  rectángulos, elipses, polígonos, textos, llamadas, sellos 1-2-3, regla, dibujo libre, resaltador,
+  pixelado, desenfoque y cubierta opaca. Capas, deshacer/rehacer y borrador automático. Perfiles de
+  exportación; «Compartir protegido» entrega solo la imagen aplanada y comprueba que lo tapado queda
+  tapado. Todo queda en la cadena de custodia (sin el texto de las marcas).
+- MARCADORES TEMPORALES (N), cronología con instante cero, hoja de contactos (Exportar), repetición de los
+  últimos segundos (R) y cámara lenta mientras se mantiene S.
+- MEDIR: varias mediciones guardadas por archivo, A±1 / B±1 y «Sensibilidad…». COMPARAR original y
+  ajustada (Ctrl/Cmd+Alt+C), HISTOGRAMA (Ctrl/Cmd+Alt+I), preajustes Matrícula / Semáforo / Zona oscura,
+  deshacer ajustes (Ctrl/Cmd+Alt+Z) y copiar solo los ajustes elegidos.
+- CASOS: gestor de casos (Ctrl/Cmd+Alt+K), color del caso activo, sesión guardada para continuar,
+  plantilla de los datos impresos y manifiesto de derivados con verificación de huellas.
+- VARIAS CÁMARAS: Ver > Comparar cámaras sincronizadas (Ctrl/Cmd+Alt+2), con desfase y deriva de los
+  relojes y «Sin imagen» donde una cámara no grabó.
+- Reproducir hacia atrás (Ctrl/Cmd+R), jog/shuttle, espacios de trabajo, densidad de la interfaz, buscar
+  cualquier comando (Ctrl/Cmd+Mayús+P) y centro de tareas (Ctrl/Cmd+Alt+T).
+
+Novedades de la 0.9.2 (correcciones de la auditoría de la 0.9.1)
+---------------------------------------------------------------
+- PISTA CORRECTA: en archivos con varias pistas de vídeo, todas las exportaciones y el análisis usan la
+  misma pista que se ve en pantalla (antes algunas tomaban siempre la primera).
+- FOTOGRAMAS CON EL MISMO TIEMPO: si dos fotogramas tienen el mismo PTS, cada uno se exporta por su
+  número (antes se podía exportar el primero dos veces). El análisis lo avisa.
+- ARCHIVOS CORTADOS O DAÑADOS: el análisis avisa si FFmpeg encuentra errores de lectura, si faltan
+  fotogramas o si la duración declarada no coincide con la imagen. Ya no da «correcto» a un archivo
+  truncado. Los flujos sin contenedor (.264/.265 de DVR) se extraen contando fotogramas desde el principio.
+- ARCHIVO SUSTITUIDO: si el vídeo cambia en el disco tras abrirlo, no se exporta nada y se pide volver
+  a abrirlo; la huella ya calculada no se reutiliza.
+- EXPORTAR FOTOGRAMAS: todo se escribe en una carpeta provisional que solo toma su nombre final si
+  termina bien; al cancelar o fallar se borra entera. El CSV incluye la ruta y la huella de la copia con
+  datos. El registro guarda pista, PTS, campos impresos, posición y texto propio.
+- DATOS IMPRESOS: los valores largos (huella, fecha) se parten en varias líneas en vez de cortarse con
+  «…»; si el recuadro no cabe en la imagen se usa la banda exterior. El diálogo ya no se puede encoger
+  hasta aplastar las casillas. El texto propio se recuerda para cada caso, no para todos.
+- FECHA SIN ZONA HORARIA: ya no se supone UTC; se imprime «zona horaria desconocida».
+- REGISTRO DE CUSTODIA: cada anotación dice el motor que se usó de verdad (procesador o tarjeta
+  gráfica), las anotaciones de huella y análisis van al caso en que se abrió el archivo, una línea
+  dañada (también en la cola de pendientes) se conserva y se avisa, y la carpeta vigilada detecta una
+  nueva versión de un archivo con el mismo nombre.
+- El ajuste automático de todo el vídeo se descarta si mientras tanto se cambió de archivo.
+
+Novedades de la 0.9.1
+---------------------
+- FECHA SEGÚN LOS METADATOS (datos impresos al exportar): al marcarla aparece un aviso claro. Muchos
+  DVR, cámaras de vigilancia y programas guardan en los metadatos la hora en que se exportó o copió el
+  archivo, no la de grabación (en una prueba con un DVR real, 18 horas y media de diferencia). Hay que
+  compararla con el reloj impreso en la imagen. En la imagen se imprime como «Fecha metad. … (metadatos,
+  sin verificar)». Sigue desmarcada por defecto.
+
+Novedades de la 0.9.0
+---------------------
+- ZOOM CON LA RUEDA ARREGLADO: la rueda del ratón (y dos dedos en vertical en el trackpad) vuelve a
+  ampliar siempre, también con ratones que macOS trata como trackpad (p. ej. Magic Mouse). Dos dedos en
+  horizontal pasan fotogramas; pellizcar amplía; la imagen ampliada se mueve arrastrando.
+- TIPOS DE FOTOGRAMA (I, P, B): al pasar el ratón por el tipo de fotograma se explica qué es y qué se
+  puede (✓) y no se puede (✗) hacer con él. Clic, o Ayuda > Tipos de fotograma, para la explicación
+  completa con un cuadro resumen. En corto: los tres tipos sirven para medir tiempos y velocidades; un
+  recorte sin pérdida solo puede empezar en un I «clave»; un fotograma «Repetido» no aporta movimiento.
+- DATOS IMPRESOS EN LOS FOTOGRAMAS EXPORTADOS: al exportar un fotograma o todos, se elige qué datos se
+  imprimen (nº de fotograma, tiempo, PTS como ffprobe, tipo, repetido, duración, fecha de grabación
+  estimada, archivo, SHA-256, resolución, fecha de exportación, caso y un texto propio) y dónde: banda
+  negra debajo o encima de la imagen (no tapa nada; recomendado) o recuadro en una esquina o centrado.
+  En «Todos los fotogramas» se elige: limpias, con datos o ambas. El índice CSV incluye el PTS.
+  Se recuerda la última elección.
+- BOTÓN DE CÁMARA en la barra de reproducción: exporta el fotograma actual (también Cmd/Ctrl+E).
+- AJUSTE AUTOMÁTICO (panel Imagen): «Auto: este fotograma» y «Auto: todo el vídeo» (un único ajuste
+  calculado con 40 fotogramas repartidos por el vídeo). Ajusta negro, blanco y gamma; los controles
+  muestran los valores para retocarlos. Solo cambia la vista.
+- TEMAS (Ver > Tema): Oscuro, Claro, Grafito, Medianoche, Pastel, Nórdico, Arena y Alto contraste. La
+  zona del vídeo es siempre negra o gris neutro para no alterar la percepción de los colores.
+
+Novedades de la 0.8.10
+----------------------
+- El panel lateral (Imagen, Archivo, Tramo, Medir) vuelve a aparecer siempre a la derecha al abrir
+  la aplicación. Desde la 0.8.4, a partir del segundo arranque salía oculto por un fallo al recordar
+  el estado de la ventana.
+- Botón de acceso rápido en el extremo derecho de la barra superior (y tecla P) para ocultar o
+  mostrar el panel. También en Ver > Mostrar panel lateral.
+
+Novedades de la 0.8.9
+---------------------
+- GESTOS DEL TRACKPAD en portátiles (Mac y Windows con trackpad de precisión):
+  · Pellizcar: amplía o reduce la imagen hacia los dedos; sobre la línea de tiempo, la amplía.
+  · Dos dedos con la imagen ampliada: mueve la imagen (como arrastrar).
+  · Dos dedos a izquierda / derecha sin zoom: fotograma siguiente / anterior (en modo foto, foto
+    siguiente / anterior). Cada 60 px de recorrido es un fotograma; la inercia no pasa fotogramas.
+  · Dos dedos sobre la línea de tiempo ampliada: la desplaza.
+  · Doble toque con dos dedos (Mac): amplía ahí; otra vez, vuelve a ver la imagen completa.
+  · La rueda del ratón sigue ampliando como antes. Todo está en Ayuda > Atajos («?»).
+
+Novedades de la 0.8.8
+---------------------
+- Medido en un Mac con la tarjeta gráfica: el análisis de fotogramas y la exportación de muchos
+  fotogramas NO van más rápido con ella (hay que pasar cada fotograma al procesador igualmente).
+  Por eso ahora se hacen siempre por procesador, en cualquier modo, sin preguntar, y el registro
+  de custodia los anota como «pericial». Se quitan el botón «Repetir el análisis en modo
+  pericial» y el aviso al exportar fotogramas.
+- El modo rápido sigue aplicándose donde sí acelera: recodificar, recodificar varios, unir y GIF
+  (perfiles por tarjeta gráfica). Allí sigue la opción «Usar modo pericial aquí».
+
+Novedades de la 0.8.7
+---------------------
+- MODO RÁPIDO (por defecto) y MODO PERICIAL. Se cambia en Ver > Modo de trabajo o pulsando el
+  indicador «⚡ Modo rápido» / «⚖ Modo pericial» de la barra inferior.
+  · Rápido: la tarjeta gráfica decodifica y codifica en todo lo posible, también el análisis de
+    fotogramas y la exportación de muchos fotogramas.
+  · Pericial: el procesador hace lo que debe dar exactamente el mismo resultado en cualquier
+    equipo (análisis de cadencia, píxeles exportados, copias para prueba reproducibles).
+  · En modo rápido, donde importa la exactitud se avisa y se ofrece el modo pericial solo para
+    esa función: «Repetir el análisis en modo pericial» (pestaña Archivo), el aviso al exportar
+    fotogramas (con «No volver a preguntar») y «Usar modo pericial aquí» en Procesar vídeo y en
+    Recodificar varios.
+  · Cada anotación del registro de custodia indica el modo en que se hizo.
+  · Siempre por procesador: huellas SHA-256, fotograma suelto, corte inteligente, perfiles sin
+    pérdida y estabilizar / reducir ruido / invertir (no existen para la tarjeta gráfica).
+
+Novedades de la 0.8.6 (correcciones de la segunda auditoría externa)
+--------------------------------------------------------------------
+- NUEVO: EXPORTAR TODOS LOS FOTOGRAMAS (menú Exportar o pestaña Tramo): del vídeo entero o del
+  tramo marcado. Cada imagen lleva en el nombre su nº de fotograma y su marca de tiempo
+  (p. ej. video_f000125_t00-00-05.000.png) y se crea un índice CSV con el tiempo exacto y la
+  huella SHA-256 de cada imagen. Opcional: copia con el nº y el tiempo impresos debajo.
+- FOTOGRAMA CORRECTO tras un salto de tiempo: antes podía exportarse el fotograma anterior al
+  pedido. Las secuencias entregan exactamente los fotogramas del tramo (se comprueba el número).
+- Si FFmpeg no produce la imagen, se avisa y no se da por buena ninguna imagen anterior.
+- No se puede cambiar de caso con tareas en marcha: cada operación queda en el caso donde empezó.
+- El fotograma que se exporta se fija al abrir el diálogo (en pausa) y la ficha nunca queda con
+  «SHA-256 origen: None».
+- REGISTRO DE CUSTODIA: una línea dañada ya no desaparece: se muestra en rojo, con aviso en la
+  ventana, el PDF y el CSV. Lo que no se pueda guardar se conserva en disco y se recupera al
+  volver a abrir el caso. Las anotaciones de otro caso solo se mezclan si usted lo acepta.
+- Protección del original también frente a enlaces del sistema de archivos.
+- Semáforo: siempre indica cuántos fotogramas repetidos hay, aunque sean pocos. Un análisis
+  incompleto se marca como tal y no sustituye a la numeración.
+- MEDICIÓN: A y B se conservan tal como se marcaron, se indica el sentido, el intervalo se
+  llama «intervalo PTS» y la velocidad se presenta como media aproximada.
+- CARPETA VIGILADA: no admite guardar las salidas dentro de la carpeta vigilada, espera a que la
+  copia termine de verdad, se puede detener y reanudar sin errores y la ventana principal indica
+  que la vigilancia sigue activa.
+- RECORTE: no admite un recorte imposible y muestra el rectángulo que se aplicará.
+- Ventana usable desde 1100 px de ancho (la barra inferior pasa a dos filas si hace falta).
+- Cancelar con varias tareas pregunta cuál; al cancelar o fallar no quedan archivos a medias.
+- Copia «mejorada» incluye también el giro y el desentrelazado que se ven en pantalla.
+
+Novedades de la 0.8.5
+---------------------
+- FOTOGRAMA «MEJORADO»: al exportar un fotograma con ajustes de imagen activos (brillo, niveles,
+  curva…), además del original intacto se puede guardar una copia «_mejorado» con esos ajustes.
+  Su ficha .txt y el registro de custodia la marcan como COPIA DERIVADA y anotan los ajustes y
+  los filtros exactos, para poder reproducirla.
+- GRÁFICO DE INTERVALOS en la ficha técnica (pestaña Fotogramas): tiempo entre cada fotograma y
+  el siguiente. Línea plana = cámara estable; barras naranjas = saltos o fotogramas perdidos;
+  zonas rojas = congelado. Un clic en el gráfico, o doble clic en una fila de la tabla, lleva el
+  visor a ese fotograma.
+
+Novedades de la 0.8.4 (correcciones de la auditoría externa)
+------------------------------------------------------------
+- CADENA DE CUSTODIA: si se cambia de pestaña mientras una exportación o un proceso trabaja, el
+  registro anota siempre el archivo de origen correcto y su huella. Las huellas de los archivos
+  creados se calculan en segundo plano (la ventana ya no se congela con archivos grandes).
+- FOTOS MUY GRANDES: anotar y «Exportar vista» usan la resolución completa, no la vista reducida.
+- CADA PESTAÑA guarda también su velocidad, retardo de audio y subtítulos y distancia de medición.
+- CORTE INTELIGENTE: respeta las pistas elegidas y conserva subtítulos; ya no falla con .ts.
+- Las carátulas incrustadas (MP3/MP4 con portada) ya no se confunden con la pista de vídeo.
+- GIRO: coordenadas, medidas y lupa correctas en vídeos grabados en vertical; la lupa no se
+  deforma en los bordes.
+- Arrastrar varios archivos a la vez abre todos (hasta 20) en pestañas.
+- Negro y Blanco ya no pueden cruzarse; la normalización de audio se puede cancelar.
+- Tabla por fotograma de la ficha técnica sin límite de filas y mucho más rápida.
+- Panel lateral con desplazamiento en pantallas bajas; menús desactivados si no hay archivo;
+  salir de pantalla completa con el botón verde de macOS restaura el panel; las teclas escritas en
+  una casilla ya no marcan el tramo; atajos completos en la ayuda (?).
+- Línea de tiempo: el asa más cercana gana, el clic sin arrastrar no salta, desplazamiento
+  horizontal con el trackpad y hora al pasar el ratón.
+
+Novedades de la 0.8.3
+---------------------
+- AJUSTES POR ARCHIVO: brillo, contraste, niveles, curva, etc. afectan solo al archivo que se ve.
+  Cada pestaña guarda los suyos y un archivo nuevo se abre sin ajustes.
+- SATURACIÓN en todas las fotos: antes no hacía nada en PNG, HEIC, RAW y otras imágenes RGB.
+- AJUSTES SIN RETRASO: todos (también brillo, contraste, gamma, saturación y ecualizar histograma)
+  se calculan en la tarjeta gráfica; mover un control solo cambia un valor, sin recompilar nada.
+- ACELERACIÓN POR HARDWARE en todo lo posible: al recodificar, unir, estabilizar y crear GIF se
+  decodifica con la gráfica (si falla, se repite por software). El perfil de codificación por
+  hardware del equipo sale el primero y es el elegido por defecto. Solo usan el procesador, a
+  propósito, el análisis forense, los fotogramas exportados, el corte inteligente y las huellas,
+  porque deben dar exactamente el mismo resultado en cualquier equipo.
+
+Novedades de la 0.8.2
+---------------------
+- PESTAÑAS siempre visibles, con «+» (o Ctrl+T) para abrir otro archivo en una pestaña nueva.
+- AJUSTES DE IMAGEN instantáneos: niveles, curvas, grises y nitidez se calculan en la tarjeta
+  gráfica (antes se recalculaban con el procesador y tardaban). Solo «Ecualizar histograma»
+  sigue usando el procesador.
+- ACELERACIÓN POR HARDWARE: la barra de estado indica si el vídeo se decodifica en la gráfica
+  (⚡ GPU · VideoToolbox, Direct3D 11, NVIDIA…). Ayuda > Aceleración por hardware detalla qué va
+  por la gráfica y qué no, y qué codificadores por hardware tiene el equipo.
+- FOTOS > EXPORTAR: tal como se ve (con ajustes y giro), solo la zona ampliada, en otro formato,
+  anotada, copia sin la ubicación GPS o sin ningún metadato (la imagen queda idéntica),
+  ficha técnica y mapa.
+- ARCHIVOS GRANDES: las fotos enormes (más de 120 MP o más de 16384 px) se ven con una copia
+  reducida para ir fluido; exportaciones, ficha y huella usan siempre el original. HEIC, RAW y
+  fotos giradas se preparan en segundo plano sin congelar la ventana.
+- Icono nuevo.
+
+Uso básico
+----------
+- Arrastre un vídeo o una foto a la ventana. El original se abre solo en lectura y se calcula su
+  huella SHA-256, que queda anotada en el registro del caso.
+- FICHA TÉCNICA: formato, códec, frecuencia declarada y real, constante o variable, fotogramas
+  repetidos, saltos, metadatos EXIF y huellas. Exportable a PDF y CSV.
+- ← / →: fotograma anterior / siguiente. Mayús: de 10 en 10. Espacio: reproducir.
+  Puede mantener pulsada la flecha: la imagen sigue sin acumular retraso. Al arrastrar la línea
+  de tiempo o las asas naranjas la imagen sigue al ratón sin saltos (se ven miniaturas que el
+  programa prepara en segundo plano al abrir el vídeo); en cuanto se para o suelta el ratón se
+  ve el fotograma exacto de ese punto.
+- Rueda del ratón: ampliar. Mayús + arrastrar: ampliar una zona. Doble clic: ver todo.
+- I / O: marcar entrada y salida de un tramo para recortarlo sin pérdida, recodificarlo o
+  exportarlo como imágenes.
+- MEDIR (panel lateral): marque el punto A y el B (teclas A y B) para obtener el tiempo exacto
+  entre fotogramas; escriba la distancia en metros y verá la velocidad media en km/h y m/s.
+- TRAMO: puede añadir varios tramos y exportarlos por separado o unidos en un solo archivo.
+- EDITAR VÍDEO: unir vídeos, girar sin recodificar y recodificar varios archivos a la vez.
+- EXPORTAR: fotogramas (con copia anotada con los datos), audio y subtítulos.
+- VER: comparar con otro vídeo (lado a lado, diferencia o superpuesto) y detectar cambios de
+  escena (Re Pág / Av Pág para saltar entre ellos).
+- LUPA (tecla Z o panel Imagen): muestra los píxeles reales del fotograma bajo el puntero, con su
+  posición y su color. Alt + rueda cambia el aumento.
+- NIVELES Y CURVA (panel Imagen): punto negro, punto blanco y curvas para aclarar sombras o dar
+  contraste. Como el resto de ajustes, solo cambian lo que se ve en pantalla.
+- ANOTAR (Exportar > Anotar fotograma o foto, Ctrl+Mayús+E): flechas, rectángulos, elipses, texto
+  y medidas en píxeles sobre el fotograma. Se guarda el fotograma limpio y una copia anotada.
+- FOTOS RAW de cámara (CR2, CR3, NEF, ARW, DNG, RAF, ORF, RW2…): se abren y se convierten a
+  JPG/PNG/TIFF conservando los metadatos.
+- RECODIFICAR Y PROCESAR (Editar vídeo): además de cambiar de códec (H.264, H.265, AV1, VP9,
+  ProRes, DNxHR, FFV1…) permite recortar la imagen (también la zona ampliada en el visor),
+  estabilizar, reducir ruido, aplicar los ajustes de imagen del visor, cámara lenta o rápida,
+  cambiar los fps, invertir, e incrustar el tiempo del original, el nº de fotograma, el nombre del
+  archivo y un texto libre.
+- GIF animado de un tramo (Exportar) y vídeo a partir de una serie de imágenes (Editar vídeo).
+- AUDIO: forma de onda en la línea de tiempo, desfase de audio y subtítulos (y copia con el
+  desfase aplicado), sustituir o añadir una pista de audio, normalizar la sonoridad (copia para
+  escuchar) y detectar silencios.
+- PISTAS: al recortar o cambiar de formato puede elegir qué pistas se copian; también se pueden
+  extraer todas por separado (Exportar). «Reparar marcas de tiempo» ayuda con vídeos de DVR dañados.
+- VER > Detectar imagen negra / imagen congelada, con lista de eventos para saltar a cada uno.
+- FOTOS: conversión por lotes también a WebP y JPEG XL (calidad 100 = sin pérdida).
+- RECORTAR: además de empezar en el fotograma clave anterior, el «corte inteligente» corta en el
+  fotograma exacto recodificando solo los pocos fotogramas hasta la siguiente clave.
+- TRAMOS (panel Tramo): importar y guardar la lista en CSV (compatible con LosslessCut), invertir,
+  dividir en tramos de duración fija y crear una copia con un capítulo por tramo.
+- ARCHIVO > Abrir varios como lista de reproducción (Ctrl+Mayús+← / → para cambiar de archivo).
+- CASO > Carpeta vigilada: procesa automáticamente cada vídeo nuevo que se copie en una carpeta.
+- AYUDA: al dejar el ratón sobre un dato o un control aparece qué significa. F1 abre el glosario.
+- PESTAÑAS: cada archivo que abre (o que arrastra, puede soltar varios a la vez) se abre en su
+  pestaña. Al volver a una pestaña se recupera todo: huella, análisis, tramos, medidas, zoom y
+  posición. Ctrl+W cierra la pestaña; Ctrl+Tab pasa a la siguiente.
+- MODO FOTO: al abrir una foto la interfaz cambia: sin línea de tiempo ni reproducción, con su
+  barra (foto anterior / siguiente de la carpeta con ← y →, ajustar, píxeles reales 1:1, girar la
+  vista, lupa, convertir y anotar) y el menú «Foto». Abre JPG, PNG, HEIC/HEIF, AVIF, WebP, JPEG XL,
+  TIFF, GIF, BMP, JPEG 2000, PSD, TGA, QOI, EXR, HDR, DDS, ICO, PCX, PBM/PGM/PPM, SVG y los RAW de
+  cámara. Las fotos se muestran ya giradas según su orientación EXIF.
+- FICHA DE FOTOS: distingue foto de vídeo. En fotos muestra formato real (y avisa si la extensión no
+  coincide), resolución y megapíxeles, fechas de captura, digitalización y modificación, cámara,
+  número de serie, objetivo, exposición, apertura, ISO, focal, flash, perfil de color, miniatura
+  incrustada, indicios a tener en cuenta (programa de edición, fechas distintas, sin EXIF de cámara)
+  y todos los metadatos EXIF / XMP / IPTC.
+- UBICACIÓN: si la foto o el vídeo tiene GPS se muestran las coordenadas en grados decimales y en
+  grados, minutos y segundos, la altitud, la dirección de la cámara, la velocidad y la precisión,
+  con enlaces a OpenStreetMap y Google Maps (panel Archivo, ficha técnica y menú Foto).
+- EN LOTE: convertir fotos, cambiar el contenedor de varios vídeos sin recodificar (con opción de
+  reparar marcas de tiempo), recodificar varios vídeos, unir vídeos y crear vídeo con imágenes.
+- GUARDAR: cada vez que exporta algo se pregunta dónde guardarlo. Se propone la carpeta del caso
+  (menú Caso), donde también está el registro de custodia registro_custodia.jsonl. Nunca se
+  permite escribir encima del original.
+
+Componentes de terceros: libmpv (GPL/LGPL), FFmpeg (GPL), exiftool (Artistic/GPL),
+Qt / PySide6 (LGPL), Pillow, pillow-heif / libheif (LGPL).

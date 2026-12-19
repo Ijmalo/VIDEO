@@ -1,0 +1,103 @@
+name: Compilar
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg libimage-exiftool-perl libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+
+  windows:
+    needs: tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Anotar el commit compilado (se ve en Ayuda > Acerca de)
+        shell: bash
+        run: echo "COMMIT = \"${{ github.sha }}\"" > visorpericial/_build.py
+      - run: pyinstaller --noconfirm --clean packaging/visorpericial.spec
+      - name: Descargar libmpv, FFmpeg y exiftool
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: ./scripts/fetch_tools_windows.ps1 -Dest dist/VisorPericial/tools
+      - name: Comprobar el paquete
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath dist/VisorPericial/VisorPericial.exe -ArgumentList "--selftest", "$env:RUNNER_TEMP\selftest.json" -Wait -PassThru
+          Get-Content "$env:RUNNER_TEMP\selftest.json"
+          if ($p.ExitCode -ne 0) { throw "La comprobación del paquete ha fallado" }
+      - name: Crear ZIP portable
+        shell: pwsh
+        run: |
+          Copy-Item docs/LEEME.txt dist/VisorPericial/LEEME.txt
+          Compress-Archive -Path dist/VisorPericial -DestinationPath VisorPericial-Windows-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisorPericial-Windows-portable
+          path: VisorPericial-Windows-portable.zip
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: VisorPericial-Windows-portable.zip
+
+  macos:
+    needs: tests
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Solo Apple Silicon: la versión para Mac Intel se descartó (decisión de Lucas, 0.11.0)
+          - runner: macos-15
+            arch: AppleSilicon
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Anotar el commit compilado (se ve en Ayuda > Acerca de)
+        shell: bash
+        run: echo "COMMIT = \"${{ github.sha }}\"" > visorpericial/_build.py
+      - run: pyinstaller --noconfirm --clean packaging/visorpericial.spec
+      - name: Incluir libmpv, FFmpeg y exiftool
+        run: ./scripts/fetch_tools_macos.sh "dist/Visor Pericial.app/Contents/Frameworks/tools"
+      - name: Firmar (ad hoc) y comprobar
+        run: |
+          codesign --force --deep -s - "dist/Visor Pericial.app"
+          "dist/Visor Pericial.app/Contents/MacOS/VisorPericial" --selftest "$RUNNER_TEMP/selftest.json" || (cat "$RUNNER_TEMP/selftest.json"; exit 1)
+          cat "$RUNNER_TEMP/selftest.json"
+      - name: Empaquetar
+        run: |
+          cp docs/LEEME.txt dist/LEEME.txt
+          cd dist && ditto -c -k --sequesterRsrc --keepParent "Visor Pericial.app" "../VisorPericial-macOS-${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VisorPericial-macOS-${{ matrix.arch }}
+          path: VisorPericial-macOS-${{ matrix.arch }}.zip
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: VisorPericial-macOS-${{ matrix.arch }}.zip
