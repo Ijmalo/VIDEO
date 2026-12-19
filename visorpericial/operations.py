@@ -2324,7 +2324,8 @@ SMART_CODECS = {"h264": (["-c:v", "libx264", "-preset", "medium", "-crf", "10"],
 def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end: float, codec: str,
               pix_fmt: str | None = None, tmp_dir: Path | None = None, progress: Progress = None,
               cancelled: Cancelled = None, t_tail: float | None = None, n_tail: int = 0,
-              streams: list[int] | None = None, video_index: int | None = None) -> Result:
+              streams: list[int] | None = None, video_index: int | None = None,
+              n_copy: int | None = None) -> Result:
     """Corte inteligente: recodifica solo los `n_head` fotogramas desde la entrada hasta el siguiente
     fotograma clave (`t_key`) y, si se indica, los `n_tail` del final desde el último fotograma clave
     (`t_tail`); copia sin tocar todo lo demás. El audio se copia."""
@@ -2370,7 +2371,12 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
         if progress:
             progress(0.3)
         if copy_to > t_key + 1e-6:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(copy_to - t_key), "-map", vmap,
+            # La parte copiada acaba justo antes de un fotograma clave. Cortando por tiempo («-t»), FFmpeg
+            # se quedaba también ese clave y el siguiente P (sus marcas de decodificación caen antes del final
+            # por los fotogramas B): 2 fotogramas de más. Con el número exacto de fotogramas (en orden de
+            # decodificación, los de un GOP cerrado van seguidos) el corte es exacto (0.13.0).
+            limit = ["-frames:v", str(n_copy)] if n_copy else ["-t", fmt_t(copy_to - t_key)]
+            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, *limit, "-map", vmap,
                                     "-c:v", "copy", *bsf_args, "-f", "mpegts", str(tail)], None, None,
                                    cancelled, internal=True))
             parts.append(tail)

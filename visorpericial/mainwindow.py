@@ -9,7 +9,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
                                QDoubleSpinBox,
@@ -85,16 +85,54 @@ SHORTCUTS = [
                                ("Alt + dos dedos con la lupa", "Aumento de la lupa")]),
     ("Tramo y archivo", [("I / O", "Marcar entrada / salida"), (f"{MOD}+O", "Abrir"),
                          (f"{MOD}+I", "Ficha técnica"), (f"{MOD}+E", "Exportar fotograma"),
+                         (f"{MOD}+Alt+E", "Exportar fotograma como el anterior (mismas opciones y carpeta)"),
+                         ("Botón derecho en la línea de tiempo", "Marcar inicio o final, recortar, exportar"),
                          (f"{MOD}+K", "Recortar sin pérdida"), (f"{MOD}+Mayús+E", "Añadir marcas a la imagen"),
                          (f"{MOD}+Mayús+← / →", "Archivo anterior / siguiente de la lista"),
                          (f"{MOD}+Mayús+P", "Buscar cualquier comando"), (f"{MOD}+Alt+T", "Centro de tareas"),
-                         (f"{MOD}+Alt+K", "Gestor de casos"), ("?", "Esta ayuda")]),
+                         (f"{MOD}+Alt+K", "Gestor de casos"), ("?", "Esta lista de atajos"),
+                         ("F1", "Ayuda de la aplicación (con buscador)")]),
     ("Pestañas", [(f"{MOD}+T", "Abrir en una pestaña nueva"), (f"{MOD}+W", "Cerrar la pestaña"),
                   (f"{MOD}+Alt+P", "Fijar la pestaña"),
                   ("Ctrl+Tab / Ctrl+Mayús+Tab", "Pestaña siguiente / anterior")]),
     ("Audio y capítulos", [(f"{MOD} + ↑ / ↓", "Subir / bajar volumen"),
                            ("Mayús + Re Pág / Av Pág", "Capítulo anterior / siguiente")]),
 ]
+
+
+class SpaceKeyFilter(QObject):
+    """La barra espaciadora reproduce o pausa siempre que la ventana principal esté delante: también con el foco
+    en la lista de archivos, en un botón o en una pestaña, que antes se quedaban la tecla (0.13.0). No actúa
+    mientras se escribe en un campo de texto, con un menú abierto ni con otra ventana delante."""
+
+    TEXT = ("QLineEdit", "QTextEdit", "QPlainTextEdit", "QAbstractSpinBox", "QKeySequenceEdit")
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, e):
+        t = e.type()
+        if t not in (QEvent.ShortcutOverride, QEvent.KeyPress) or not hasattr(e, "key"):
+            return False
+        if e.key() != Qt.Key_Space or e.modifiers() & ~Qt.KeypadModifier:
+            return False
+        w = self.win
+        if getattr(w, "_closing", False) or QApplication.activeWindow() is not w \
+                or QApplication.activeModalWidget() is not None or QApplication.activePopupWidget() is not None:
+            return False
+        fw = QApplication.focusWidget()
+        if fw is not None and (any(fw.inherits(c) for c in self.TEXT)
+                               or (fw.inherits("QComboBox") and fw.isEditable())):
+            return False
+        if obj is not fw and fw is not None and t == QEvent.KeyPress:
+            return False  # el mismo evento llega primero al widget con el foco: se atiende solo una vez
+        if t == QEvent.ShortcutOverride:
+            e.accept()  # que ningún atajo ni widget se la quede: llegará como pulsación
+            return False
+        if not e.isAutoRepeat():
+            w.space_pressed()
+        return True
 
 
 def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name: str | None = None,
@@ -377,6 +415,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.sched = sched_mod.Scheduler(limit=lambda: perf.resolve(self.perf_key).secondary_jobs, parent=self)
         self._gen = 0  # generación del documento visible: los resultados de una anterior se descartan
         self.state = MediaState()
+        # «Exportar fotograma como el anterior»: opciones y carpeta del último fotograma exportado DE CADA vídeo
+        # (ruta → opciones), mientras la aplicación esté abierta (0.13.0)
+        self._frame_export_prefs: dict[str, dict] = {}
         self.tmp = Path(tempfile.mkdtemp(prefix="visorpericial_"))
         self.in_f: int | None = None
         self.out_f: int | None = None
@@ -431,6 +472,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             # versión 2 = paneles de la 0.11; las distribuciones guardadas por versiones anteriores
             # (paneles sueltos, apilados o movidos) se descartan
             self.restoreState(st, self.LAYOUT_VERSION)
+            self.toolbar.setVisible(True)  # la barra con los modos nunca queda oculta (0.13.0)
         self.ensure_on_screen()
         QTimer.singleShot(0, self.label_accessibility)
         # originales conocidos (pestañas, lista y el visible): ninguna salida puede escribir encima
@@ -581,6 +623,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # ocultar un panel; auditoría 0.11.1, U-02)
         from .ui.feedback import ToastAnchorWatcher
         self.video_area.installEventFilter(ToastAnchorWatcher(self))
+        # Espacio = reproducir/pausa en toda la ventana, tenga el foco quien lo tenga (la lista de archivos o un
+        # botón se lo quedaban), salvo mientras se escribe en un campo de texto (0.13.0)
+        from .ui import undo_keys
+        self._space_filter = undo_keys.add_key_filter(SpaceKeyFilter(self))
+        self._undo_keys = undo_keys.install(self, self.undo_any, self.redo_any)
         self.video_area.setObjectName("videoArea")
         self.video_area.setAttribute(Qt.WA_StyledBackground, True)
         grid = QGridLayout(self.video_area)
@@ -655,6 +702,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.timeline.seekRequested.connect(self.seek_now)
         self.timeline.scrubRequested.connect(self._scrub)
         self.timeline.rangeEdited.connect(self._range_dragged)
+        self.timeline.menuRequested.connect(self._timeline_menu)
         self.timeline.segmentClicked.connect(self._segment_clicked)
         self.timeline.segmentEdit.connect(self._segment_edit)
         self.timeline.segmentDelete.connect(self._segment_delete)
@@ -727,6 +775,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tr.addSpacing(8)
         self.snap_btn = _tb(icon="camera", tip=f"Exportar el fotograma actual ({MOD}+E)", slot=self.export_frame)
         tr.addWidget(self.snap_btn)
+        self.again_btn = _tb(icon="camera-repeat", tip="Exportar fotograma como el anterior "
+                             f"({MOD}+Alt+E): mismas opciones y misma carpeta que el último de este vídeo, sin "
+                             "preguntar. El primero de cada vídeo pregunta las opciones.",
+                             slot=lambda: self.export_frame_again())
+        tr.addWidget(self.again_btn)
 
         # controles de la derecha
         rt = QHBoxLayout(self.transport.rt_w)
@@ -939,6 +992,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tb.setObjectName("toolbar")
         tb.setMovable(False)
         tb.setIconSize(theme.icon_size())
+        # la barra principal no se puede ocultar: sin su casilla en el menú del botón derecho de la ventana
+        # (Lucas la quitó sin querer y desaparecieron los modos; 0.13.0)
+        tb.toggleViewAction().setVisible(False)
+        tb.toggleViewAction().setEnabled(False)
         self.toolbar = tb
         self._pericial_tb: list[QAction] = []  # acciones de la barra que solo se ven en modo Pericial
 
@@ -1027,6 +1084,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.a_frame = m_exp.addAction(theme.icon("image"), "Fotograma actual…", self.export_frame)
         self.a_frame.setShortcut("Ctrl+E")
         self.a_frame.setShortcutContext(Qt.WidgetShortcut)  # solo rótulo: lo atiende a_export_now
+        a = m_exp.addAction(theme.icon("camera-repeat"), "Fotograma actual como el anterior",
+                            lambda: self.export_frame_again())
+        a.setShortcut("Ctrl+Alt+E")
+        a.setShortcutContext(Qt.WidgetShortcut)  # solo rótulo: lo atiende a_export_again
+        a.setToolTip(self.AGAIN_TIP)
         self.a_seq = m_exp.addAction(theme.icon("images"), "Todos los fotogramas como imágenes (vídeo o tramo)…",
                                      self.export_sequence)
         self.a_gif = m_exp.addAction(theme.icon("film"), "Tramo como GIF animado…", self.export_gif)
@@ -1054,6 +1116,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.a_export_now.setShortcut("Ctrl+E")
         self.a_export_now.triggered.connect(lambda: self.export_frame())
         self.addAction(self.a_export_now)
+        self.a_export_again = QAction("Exportar fotograma como el anterior", self)
+        self.a_export_again.setShortcut("Ctrl+Alt+E")
+        self.a_export_again.triggered.connect(lambda: self.export_frame_again())
+        self.addAction(self.a_export_again)
 
         m_ph = QMenu(self)
         m_ph.addAction(self.sanitize_act)
@@ -1120,6 +1186,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.panel_btn.setChecked(True)
         self._pericial_tb.append(tb.addWidget(self.panel_btn))
         tb.addWidget(_tb(icon="keyboard", tip="Atajos de teclado (?)", slot=self.show_keys))
+        tb.addWidget(_tb(icon="circle-help", tip="Ayuda: qué es, para qué sirve cada modo y cómo hacer cada cosa, "
+                                                 "con buscador (F1)", slot=self.show_help, name="helpBtn"))
 
     def _build_side_panel(self):
         dock = QDockWidget("", self)
@@ -2152,8 +2220,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 elif t in video_only:
                     self._video_acts.append(act)
         h = mb.addMenu("A&yuda")
+        h.addAction(theme.icon("circle-help"), "Ayuda de Visor Pericial (con buscador)", self.show_help, "F1")
         h.addAction("Atajos de teclado", self.show_keys, "?")
-        h.addAction("¿Qué es cada cosa? (glosario)", self.show_glossary, "F1")
+        h.addAction("¿Qué es cada cosa? (glosario)", self.show_glossary, "Shift+F1")
         h.addAction("Tipos de fotograma (I, P, B): qué puedo hacer con cada uno…", self.show_frame_types)
         h.addAction("Aceleración por hardware…", self.show_hw)
         h.addSeparator()
@@ -2291,16 +2360,36 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         return isinstance(f, (QLineEdit, QTextEdit, QPlainTextEdit, QAbstractSpinBox))
 
     def undo_any(self):
-        if self._text_focus():
+        """Ctrl+Z. Con otra ventana de la aplicación delante (p. ej. el editor de marcas), es suya: en el Mac la
+        barra de menús lo mandaba aquí. Con el foco en un campo de texto, deshace el texto solo si hay algo
+        que deshacer en él; si no, deshace el último cambio de la ventana (0.13.0)."""
+        if self._forward_undo("undo"):
+            return
+        from .ui.undo_keys import text_can
+        if self._text_focus() and text_can(QApplication.focusWidget(), "undo"):
             QApplication.focusWidget().undo() if hasattr(QApplication.focusWidget(), "undo") else None
             return
         self._step_undo(self._undo_stack, self._redo_stack, "undo", "Deshecho")
 
     def redo_any(self):
-        if self._text_focus():
+        if self._forward_undo("redo"):
+            return
+        from .ui.undo_keys import text_can
+        if self._text_focus() and text_can(QApplication.focusWidget(), "redo"):
             QApplication.focusWidget().redo() if hasattr(QApplication.focusWidget(), "redo") else None
             return
         self._step_undo(self._redo_stack, self._undo_stack, "redo", "Rehecho")
+
+    def _forward_undo(self, kind: str) -> bool:
+        aw = QApplication.activeWindow()
+        if aw is None or aw is self:
+            return False
+        st = getattr(aw, "undo", None)
+        from PySide6.QtGui import QUndoStack
+        if isinstance(st, QUndoStack):
+            (st.undo if kind == "undo" else st.redo)()
+            return True
+        return False
 
     def _step_undo(self, src: list, dst: list, key: str, word: str):
         from .ui.feedback import toast
@@ -3928,6 +4017,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         st = self._fs_restore.get("state")
         if st is not None:
             self.restoreState(st, self.LAYOUT_VERSION)
+            self.toolbar.setVisible(True)  # la barra con los modos nunca queda oculta (0.13.0)
         for d, on in self._fs_restore.get("docks", []):
             try:
                 d.setVisible(on)
@@ -4038,6 +4128,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             pass
 
     # ------------------------------------------------------------------ teclado
+    def space_pressed(self):
+        """Barra espaciadora: reproducir/pausa (en foto, la siguiente)."""
+        if not self.state.path:
+            return
+        if self.state.is_image:
+            self.photo_step(1)
+        else:
+            self.toggle_play()
+
     def keyPressEvent(self, e):
         k, mod = e.key(), e.modifiers()
         fw = QApplication.focusWidget()
@@ -4050,6 +4149,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         ctrl = bool(mod & (Qt.ControlModifier | Qt.MetaModifier))
         if k in (Qt.Key_PageDown, Qt.Key_PageUp) and not big:
             self.file_step(1 if k == Qt.Key_PageDown else -1)
+            return
+        if k == Qt.Key_Space:
+            self.space_pressed()
             return
         if self.state.is_image and k in (Qt.Key_Right, Qt.Key_Left, Qt.Key_Home, Qt.Key_End, Qt.Key_Space):
             if k in (Qt.Key_Right, Qt.Key_Space):
@@ -4480,6 +4582,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a = m.addAction(theme.icon("camera"), "Exportar fotograma actual…", self.export_frame)
             a.setShortcut("Ctrl+E")
             a.setShortcutContext(Qt.WidgetShortcut)
+            a = m.addAction(theme.icon("camera-repeat"), "Exportar fotograma como el anterior",
+                            lambda: self.export_frame_again())
+            a.setShortcut("Ctrl+Alt+E")
+            a.setShortcutContext(Qt.WidgetShortcut)
             m.addAction("Copiar fotograma, tiempo y PTS", self.copy_time)
             a = m.addAction("Añadir marcador temporal aquí", self.add_marker)
             a.setShortcut("N")
@@ -4668,7 +4774,17 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self._export_frame_dialog()
 
-    def _export_frame_dialog(self):
+    def export_frame_again(self):
+        """Exporta el fotograma actual como el último de ESTE vídeo (mismas opciones y carpeta), sin preguntar.
+        Si aún no se ha exportado ninguno de este vídeo, o su carpeta ya no existe, pregunta como siempre."""
+        if not self.state.path:
+            return
+        if self.state.is_image:
+            self.export_photo_view()
+            return
+        self._export_frame_dialog(repeat=True)
+
+    def _export_frame_dialog(self, repeat: bool = False):
         if not self._need_video():
             return
         # Se fija UNA sola vez qué fotograma se exporta (en pausa), antes de mostrar el diálogo: el
@@ -4686,26 +4802,39 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         skip = idx.tie_skip(i)
         st_ctx = self._stamp_context(None, idx)  # instantánea única, antes del diálogo
         chain = self.view_filter_chain(full=True)
-        dlg = ExportFrameDialog(i, self, adjusted=bool(chain),
-                                has_date=media.recording_start(self.state.info or {}) is not None)
-        if not dlg.exec():
-            return
-        if self.state.index is not idx:
-            QMessageBox.information(self, "Exportar fotograma",
-                                    "Mientras estaba abierto el diálogo terminó el análisis y el índice de "
-                                    "fotogramas ha cambiado. Para que la imagen, su número y sus datos coincidan, "
-                                    "vuelva a pulsar Exportar fotograma. No se ha exportado nada.")
-            return
-        fmt, annotate = dlg.fmt.currentText(), dlg.annotate.isChecked()
-        st_keys, st_pos, st_text = dlg.stamp_opts.fields(), dlg.stamp_opts.position(), dlg.stamp_opts.free_text()
-        chain = chain if dlg.enhanced.isChecked() else []
+        prev = self._frame_export_prefs.get(self.state.path) if repeat else None
+        if prev is not None and not Path(prev["folder"]).is_dir():
+            prev = None  # la carpeta de la vez anterior ya no existe: se pregunta
+        if prev is None:
+            dlg = ExportFrameDialog(i, self, adjusted=bool(chain),
+                                    has_date=media.recording_start(self.state.info or {}) is not None)
+            if not dlg.exec():
+                return
+            if self.state.index is not idx:
+                QMessageBox.information(self, "Exportar fotograma",
+                                        "Mientras estaba abierto el diálogo terminó el análisis y el índice de "
+                                        "fotogramas ha cambiado. Para que la imagen, su número y sus datos "
+                                        "coincidan, vuelva a pulsar Exportar fotograma. No se ha exportado nada.")
+                return
+            opts = {"fmt": dlg.fmt.currentText(), "annotate": dlg.annotate.isChecked(),
+                    "st_keys": dlg.stamp_opts.fields(), "st_pos": dlg.stamp_opts.position(),
+                    "st_text": dlg.stamp_opts.free_text(), "enhanced": dlg.enhanced.isChecked()}
+        else:
+            opts = prev
+        fmt, annotate = opts["fmt"], opts["annotate"]
+        st_keys, st_pos, st_text = opts["st_keys"], opts["st_pos"], opts["st_text"]
+        chain = chain if opts["enhanced"] else []
         adj_desc = self._adjust_description(full=True) if chain else ""
         ext = ops.IMAGE_FORMATS[fmt]
         case = self.case  # el caso se fija al lanzar: el registro va siempre al caso de origen
-        out = ask_file(self, case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{i:06d}{ext}",
-                       "Guardar fotograma", [self.state.path])
+        name = f"{Path(self.state.path).stem}_f{i:06d}{ext}"
+        if prev is not None:
+            out = ops.unique_path(Path(prev["folder"]) / name)  # nunca escribe encima de uno anterior
+        else:
+            out = ask_file(self, case.sub("fotogramas") / name, "Guardar fotograma", [self.state.path])
         if out is None:
             return
+        self._frame_export_prefs[self.state.path] = {**opts, "folder": str(out.parent)}
         vs = media.main_video_stream(self.state.info or {}) or {}
         src, sha0 = self.state.path, self.sha_of(self.state.path)
 
@@ -5017,6 +5146,93 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if r:
             CutDialog(self.state, self.case, r[0], r[1], self).exec()
 
+    # ------------------------------------------------------------------ menú del botón derecho de la línea de tiempo
+    def _timeline_menu(self, t: float, gpos):
+        """Botón derecho sobre la línea de tiempo (0.13.0): marcar el inicio o el final del tramo en ese punto,
+        recortar sin pérdida de dos maneras (cada una se explica al dejar el ratón encima), exportar el
+        fotograma y añadir un marcador."""
+        from .dialogs.ops_dialogs import CutDialog
+        st = self.state
+        idx = st.index
+        video = bool(st.path) and not st.is_image and len(idx) > 0
+        m = QMenu(self)
+        m.setToolTipsVisible(True)
+        m.setObjectName("timelineMenu")
+
+        def add(text, slot, tip="", enabled=True, icon=None):
+            a = m.addAction(theme.icon(icon), text, slot) if icon else m.addAction(text, slot)
+            a.setToolTip(tip)
+            a.setEnabled(bool(enabled))
+            return a
+
+        f = idx.frame_at(t) if video else None
+        here = f" ({human_time(idx.times[f])}, fotograma {f})" if video else ""
+        add("Ir a este punto" + here, lambda: self.goto_frame(f), enabled=video, icon="crosshair")
+        m.addSeparator()
+        add("Marcar el inicio del tramo aquí", lambda: self._mark_at("in", f), enabled=video,
+            icon="arrow-right-to-line", tip="Lo mismo que la tecla I, pero en el punto donde ha pulsado.")
+        add("Marcar el final del tramo aquí", lambda: self._mark_at("out", f), enabled=video,
+            icon="arrow-left-to-line", tip="Lo mismo que la tecla O, pero en el punto donde ha pulsado.")
+        rng = self._range() if video else None
+        add("Quitar el tramo", self.clear_range, enabled=rng, icon="x")
+        m.addSeparator()
+        smart_ok = bool(rng) and CutDialog.smart_possible(st, rng[0])
+        add("Recortar sin pérdida: corte inteligente (exacto)", lambda: self.quick_cut("smart"),
+            enabled=smart_ok, icon="scissors", tip=self.CUT_TIPS["smart"] if smart_ok or not rng else
+            self.CUT_TIPS["smart"] + "\n\nNo disponible con este vídeo: su formato de compresión no lo permite.")
+        add("Recortar sin pérdida: sin recodificar nada", lambda: self.quick_cut("snap"), enabled=rng,
+            icon="scissors", tip=self.CUT_TIPS["snap"])
+        add("Recortar con más opciones…", self.cut, enabled=rng,
+            tip="Abre la ventana de recorte: formato de salida, pistas y forma de empezar el corte.")
+        if not rng and video:
+            add("(para recortar, arrastre las asas de los extremos o marque inicio y final)", lambda: None,
+                enabled=False)
+        m.addSeparator()
+        add("Exportar este fotograma…", lambda: (self.goto_frame(f), self.export_frame()), enabled=video,
+            icon="camera")
+        prev = self._frame_export_prefs.get(st.path) if video else None
+        add("Exportar este fotograma como el anterior", lambda: (self.goto_frame(f), self.export_frame_again()),
+            enabled=video, icon="camera",
+            tip=self.AGAIN_TIP if prev else self.AGAIN_TIP + "\n\nEs el primero de este vídeo: se preguntarán "
+                                                             "las opciones.")
+        add("Añadir un marcador aquí", lambda: (self.goto_frame(f), self.add_marker()), enabled=video, icon="flag")
+        self._last_timeline_menu = m
+        m.popup(gpos)
+
+    CUT_TIPS = {
+        "smart": "Corte inteligente: el vídeo empieza y termina justo en los fotogramas que ha marcado. Para "
+                 "conseguirlo se recodifican solo los pocos fotogramas que hay desde el inicio hasta el siguiente "
+                 "fotograma clave (y, si hace falta, los del final); todo lo demás se copia tal cual, sin pérdida.",
+        "snap": "Sin recodificar nada: se copia todo tal cual, con la calidad idéntica al original y muy rápido. "
+                "A cambio, el corte empieza en el fotograma clave anterior al inicio marcado, que puede estar "
+                "hasta unos segundos antes.",
+    }
+    AGAIN_TIP = ("Exporta el fotograma actual con las mismas opciones y en la misma carpeta que el último fotograma "
+                 "exportado de ESTE vídeo, sin preguntar nada. Si aún no ha exportado ninguno de este vídeo, se "
+                 "preguntan las opciones.")
+
+    def _mark_at(self, key: str, f: int | None):
+        """Inicio o final del tramo en el fotograma f (menú de la línea de tiempo)."""
+        if f is None:
+            return
+        self.goto_frame(f)
+        (self.mark_in if key == "in" else self.mark_out)()
+
+    def quick_cut(self, mode: str):
+        """Recorte sin pérdida directo, sin la ventana de opciones: «smart» (corte inteligente, exacto) o
+        «snap» (copia tal cual desde el fotograma clave anterior). Solo pregunta dónde guardarlo."""
+        if not self._need_video():
+            return
+        r = self._need_range("Recortar")
+        if not r:
+            return
+        from .dialogs.ops_dialogs import CutDialog
+        d = CutDialog(self.state, self.case, r[0], r[1], self)
+        self._quick_cut_dlg = d  # sigue viva hasta que termine el trabajo (registra el resultado)
+        if not d.run_preset(mode):
+            QMessageBox.information(self, "Recortar", "El corte inteligente no es posible con este vídeo. Use "
+                                                      "«sin recodificar nada» o «Recortar con más opciones».")
+
     def remux(self):
         if self._need_video():
             RemuxDialog(self.state, self.case, self).exec()
@@ -5242,6 +5458,21 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.dup_chip.setSizePolicy(sp)
         if not on:
             self.dup_chip.hide()
+
+    def show_help(self, query: str = ""):
+        """Ayuda de la aplicación con buscador (0.13.0). Una sola ventana: si ya está abierta, se trae delante."""
+        from .dialogs.help_dialog import HelpDialog
+        d = getattr(self, "_help_dlg", None)
+        if d is None:
+            d = HelpDialog(self, query if isinstance(query, str) else "")
+            d.setAttribute(Qt.WA_DeleteOnClose)
+            d.destroyed.connect(lambda *_: setattr(self, "_help_dlg", None))
+            self._help_dlg = d
+        elif isinstance(query, str) and query:
+            d.search.setText(query)
+        d.show()
+        d.raise_()
+        d.activateWindow()
 
     def show_glossary(self):
         from PySide6.QtWidgets import QLineEdit, QTextBrowser, QVBoxLayout
@@ -5690,7 +5921,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         per = self.ui_mode == "pericial"
         tools = self.ui_mode != "ver"  # Editar: todo lo de editar y exportar, sin el caso (U-01)
-        # barra superior
+        # barra superior (siempre visible, aunque una distribución guardada la tuviera oculta)
+        if not self.isFullScreen():
+            self.toolbar.setVisible(True)
+        # Editar y Pericial: asas de inicio y final en los extremos de la línea de tiempo para recortar (0.13.0)
+        self.timeline.set_edge_handles(tools)
         for a in self._pericial_tb:
             a.setVisible(tools)
         if hasattr(self, "_case_tb"):
@@ -6745,6 +6980,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # nada pendiente puede hablar ya con los reproductores cerrados (un ajuste de imagen en cola llegaba a
         # mpv ya terminado y cerraba el programa de golpe)
         self._closing = True
+        from .ui import undo_keys
+        undo_keys.remove_key_filter(getattr(self, "_space_filter", None))
+        undo_keys.remove_key_filter(getattr(self, "_undo_keys", None))
         for t in (getattr(self, "_adj_timer", None),):
             if t is not None:
                 t.stop()

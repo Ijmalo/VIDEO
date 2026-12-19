@@ -1237,6 +1237,10 @@ class MarksEditor(QDialog):
         self.redo_act.setShortcuts([QKeySequence("Ctrl+Shift+Z"), QKeySequence.Redo])
         self.addAction(self.undo_act)
         self.addAction(self.redo_act)
+        # Ctrl+Z / Ctrl+Mayús+Z llegan siempre al editor cuando está delante (en el Mac chocaban con el
+        # «Deshacer» de la barra de menús de la ventana principal y no hacía nada; 0.13.0)
+        from ..ui import undo_keys
+        self._undo_keys = undo_keys.install(self, self.undo.undo, self.undo.redo)
         for act, icon in ((self.undo_act, "undo-2"), (self.redo_act, "redo-2")):
             b = QToolButton()
             b.setDefaultAction(act)
@@ -2195,6 +2199,8 @@ class MarksEditor(QDialog):
                 e.ignore()
                 return
         shutil.rmtree(self.work, ignore_errors=True)  # temporales propios
+        from ..ui import undo_keys
+        undo_keys.remove_key_filter(getattr(self, "_undo_keys", None))
         if getattr(self.host, "marks_editor", None) is self:
             self.host.marks_editor = None
         # No se llama a QDialog.closeEvent: este llama a reject(), que aquí vuelve a pedir close(); Qt corta

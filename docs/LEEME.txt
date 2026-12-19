@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.12.1 (prototipo)
+VISOR PERICIAL 0.13.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,28 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.13.0
+----------------------
+- AYUDA con buscador: botón «?» (círculo) de la barra superior o F1. Explica qué es la aplicación, para qué
+  sirve cada modo y cómo hacer cada cosa. El glosario pasa a Mayús+F1 (y también se busca desde la ayuda).
+- RECORTAR ARRASTRANDO: en Editar y Pericial las asas de inicio y final están siempre en los extremos de la
+  línea de tiempo; arrástrelas hacia dentro para elegir el tramo.
+- BOTÓN DERECHO EN LA LÍNEA DE TIEMPO: ir a ese punto, marcar ahí el inicio o el final del tramo, quitar el
+  tramo, recortar sin pérdida de dos formas (corte inteligente exacto, o sin recodificar nada desde el
+  fotograma clave anterior; al dejar el ratón encima se explica cada una), exportar ese fotograma (también
+  «como el anterior») y añadir un marcador.
+- EXPORTAR FOTOGRAMA COMO EL ANTERIOR (botón de la cámara con flecha, Ctrl+Alt+E; Cmd+Alt+E en Mac): mismas
+  opciones y misma carpeta que el último fotograma exportado de ESE vídeo, sin preguntar. El primero de cada
+  vídeo pregunta. Nunca escribe encima de otro.
+- La BARRA ESPACIADORA reproduce o pausa siempre que la ventana esté delante, aunque se haya pulsado en la
+  lista de archivos o en un botón (no mientras se escribe en un campo de texto).
+- CTRL+Z funciona en el editor de marcas (en el Mac no hacía nada porque chocaba con el menú de la ventana
+  principal). En la ventana principal, con el foco en un campo sin nada que deshacer, deshace el último
+  cambio (marcadores, tramo, segmentos…).
+- La BARRA SUPERIOR con los modos ya no se puede ocultar sin querer con el botón derecho (y si estaba
+  oculta, vuelve a aparecer).
+- El corte inteligente es ahora exacto también al final: antes podían salir 2 fotogramas de más.
 
 Novedades de la 0.12.1
 ----------------------
