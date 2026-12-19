@@ -57,6 +57,8 @@ class ProcessDialog(QDialog):
         self.scale = QComboBox()
         self.scale.addItems(list(ops.SCALES))
         f.addRow("Tamaño:", self.scale)
+        from .ops_dialogs import VideoQualityRows
+        self.qrows = VideoQualityRows(f)
         self.audio = QComboBox()
         self.audio.addItem("Según el perfil", "preset")
         self.audio.addItem("Copiar sin recodificar (si no se cambia la velocidad)", "copy")
@@ -239,7 +241,8 @@ class ProcessDialog(QDialog):
             reverse=self.reverse.isChecked(),
             overlay=[k for k, cb in self.ov.items() if cb.isChecked()] or None,
             overlay_text=self.ov_text.text(), overlay_pos=self.ov_pos.currentText(), overlay_size=self.ov_size.value(),
-            start_offset=start or 0.0, start_frame=start_frame, file_name=Path(self.state.path).name)
+            start_offset=start or 0.0, start_frame=start_frame, file_name=Path(self.state.path).name,
+            **self.qrows.values())
 
     def go(self):
         preset = self.preset.currentText()

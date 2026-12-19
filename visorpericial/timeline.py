@@ -189,14 +189,14 @@ class Timeline(QWidget):
             return
         if getattr(self, "ord_times", None):
             f0 = QFont(self.font())
-            f0.setPointSize(theme.FONT_S - 2)
+            f0.setPixelSize(theme.FONT_S - 2)
             p.setFont(f0)
             p.setPen(QColor("#f59e0b"))
             p.drawText(QRectF(self.width() - 170, 2, 160, 14), Qt.AlignRight | Qt.AlignVCenter,
                        "escala por fotograma (no por tiempo)")
         # regla
         f = QFont(self.font())
-        f.setPointSize(theme.FONT_S - 2)
+        f.setPixelSize(theme.FONT_S - 2)
         p.setFont(f)
         span = self._span()
         target = span / max(1, (self.width() - 2 * M) / 90)

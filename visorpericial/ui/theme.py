@@ -123,7 +123,7 @@ def mono_font(size: int | None = None) -> QFont:
     f = QFont()
     f.setFamilies(["SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
     f.setStyleHint(QFont.Monospace)
-    f.setPointSize(size)
+    f.setPixelSize(size)  # en píxeles: igual en Windows y en Mac (los puntos son un 33 % mayores en Windows)
     return f
 
 
@@ -131,7 +131,7 @@ def stylesheet() -> str:
     c = colors()
     return f"""
     QMainWindow, QDialog {{ background: {c['bg']}; }}
-    QWidget {{ color: {c['text']}; font-size: {FONT_M}pt; }}
+    QWidget {{ color: {c['text']}; font-size: {FONT_M}px; }}
     QToolTip {{ background: {c['panel2']}; color: {c['text']}; border: 1px solid {c['border']}; padding: 4px; }}
     QToolBar {{ background: {c['panel']}; border: none; border-bottom: 1px solid {c['border']}; padding: 4px 8px;
                spacing: 4px; }}
@@ -190,9 +190,9 @@ def stylesheet() -> str:
                    max-height: 6px; font-size: 1px; }}
     QProgressBar::chunk {{ background: {c['accent']}; border-radius: 3px; }}
     QStatusBar {{ background: {c['panel']}; border-top: 1px solid {c['border']}; color: {c['muted']}; }}
-    QStatusBar QLabel {{ color: {c['muted']}; font-size: {FONT_S}pt; }}
-    QLabel#muted {{ color: {c['muted']}; font-size: {FONT_S}pt; }}
-    QLabel#section {{ color: {c['muted']}; font-size: {FONT_S}pt; font-weight: 600; text-transform: uppercase; }}
+    QStatusBar QLabel {{ color: {c['muted']}; font-size: {FONT_S}px; }}
+    QLabel#muted {{ color: {c['muted']}; font-size: {FONT_S}px; }}
+    QLabel#section {{ color: {c['muted']}; font-size: {FONT_S}px; font-weight: 600; text-transform: uppercase; }}
     QLabel#chip {{ background: {c['panel2']}; border-radius: 6px; padding: 0 8px; min-height: {SMALL + 4}px; }}
     QLabel#chipWarn {{ background: {c['warn']}; color: black; border-radius: 6px; padding: 0 8px;
                       min-height: {SMALL + 4}px; font-weight: 600; }}

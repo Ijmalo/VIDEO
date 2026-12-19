@@ -209,6 +209,8 @@ class BatchEncodeDialog(_Base):
         self.scale = QComboBox()
         self.scale.addItems(list(ops.SCALES))
         form.addRow("Tamaño:", self.scale)
+        from .ops_dialogs import VideoQualityRows
+        self.qrows = VideoQualityRows(form)
         self.deint = QCheckBox("Desentrelazar")
         form.addRow(self.deint)
         lay.addLayout(form)
@@ -219,6 +221,7 @@ class BatchEncodeDialog(_Base):
         if not files:
             return
         preset, scale, deint = self.preset.currentText(), self.scale.currentText(), self.deint.isChecked()
+        qv = self.qrows.values()
         ext = ops.ENCODE_PRESETS[preset]["ext"]
         out_dir = ask_dir(self, self.case.sub("recodificados"), "¿Dónde guardar los vídeos recodificados?")
         if out_dir is None:
@@ -241,7 +244,7 @@ class BatchEncodeDialog(_Base):
                     h0 = sha256_stable(f, cancelled=cancelled)  # versión que se va a procesar
                     with ops.source_bound(f, h0, cancelled):  # se publica solo si el original no cambió
                         r = ops.encode(f, out, preset, scale=scale, deinterlace=deint, duration=dur, progress=sub,
-                                       cancelled=cancelled)
+                                       cancelled=cancelled, **qv)
                     r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001
@@ -252,7 +255,7 @@ class BatchEncodeDialog(_Base):
             done, errors = res
             for f, r in done:
                 _log_many(case, "Recodificación por lotes (derivado)", r, [f], {"perfil": preset, "escala": scale,
-                                                                                "desentrelazado": deint}, modo=mode)
+                                                                                "desentrelazado": deint, **qv}, modo=mode)
             from ..ui.feedback import toast
             toast(parent, f"{len(done)} de {len(files)} archivos recodificados", "; ".join(errors[:3]),
                   level="warn" if errors else "ok", folder=str(out_dir), timeout_ms=0 if errors else 9000)

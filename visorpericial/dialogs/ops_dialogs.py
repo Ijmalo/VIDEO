@@ -157,6 +157,34 @@ def sanitize_details(res, details: dict | None) -> dict | None:
     return {**(details or {}), "metadatos": "eliminados de la copia (opción «Limpiar metadatos»)"}
 
 
+class VideoQualityRows:
+    """Opciones de compresión de vídeo comunes a «Recodificar», «Procesar» y los lotes: calidad (cuánto se
+    comprime), peso objetivo del archivo y tasa de audio. El tamaño de imagen va aparte («Tamaño»)."""
+
+    def __init__(self, form):
+        self.quality = QComboBox()
+        self.quality.addItems(list(ops.VIDEO_QUALITY))
+        self.quality.setToolTip("Cuánto se comprime la imagen con los perfiles con pérdida (H.264, H.265, AV1, VP9, "
+                                "MPEG-4). Más baja = archivo más pequeño. Los perfiles sin pérdida no cambian.")
+        form.addRow("Calidad:", self.quality)
+        self.target = QDoubleSpinBox()
+        self.target.setRange(0, 100000)
+        self.target.setDecimals(1)
+        self.target.setSuffix(" MB")
+        self.target.setSpecialValueText("No (según la calidad)")
+        self.target.setToolTip("Peso aproximado que debe tener cada archivo. Se calcula la tasa de bits a partir de "
+                               "la duración. Si se indica, manda sobre «Calidad».")
+        form.addRow("Peso objetivo:", self.target)
+        self.audio = QComboBox()
+        self.audio.addItems(list(ops.AUDIO_KBPS))
+        self.audio.setToolTip("Tasa del audio comprimido (AAC, Opus, MP3). FLAC y PCM no cambian.")
+        form.addRow("Tasa de audio:", self.audio)
+
+    def values(self) -> dict:
+        return {"quality": self.quality.currentText(), "target_mb": float(self.target.value()),
+                "audio_kbps": ops.AUDIO_KBPS[self.audio.currentText()]}
+
+
 class SanitizeCheck(QCheckBox):
     """Casilla «Limpiar metadatos», la misma en todas las ventanas de exportación y en lote: marcarla aquí
     la marca en todas (es una sola preferencia, que se recuerda)."""
@@ -438,7 +466,7 @@ class PhotoDialog(QDialog):
         super().__init__(parent)
         self.case = case
         self.setWindowTitle("Convertir fotografías")
-        self.resize(620, 460)
+        self.resize(680, 640)
         lay = QVBoxLayout(self)
         self.list = QListWidget()
         for f in initial or []:
@@ -457,32 +485,236 @@ class PhotoDialog(QDialog):
         row.addStretch(1)
         lay.addLayout(row)
         form = QFormLayout()
+        self.form = form
+        from PySide6.QtWidgets import QSpinBox, QStackedWidget
         self.fmt = QComboBox()
         self.fmt.addItems(list(ops.PHOTO_FORMATS))
         form.addRow("Convertir a:", self.fmt)
+        self.preset = QComboBox()
+        self.preset.addItems(list(ops.PHOTO_PRESETS) + ["Personalizado"])
+        self.preset.setToolTip("Combinaciones listas de calidad y tamaño. Al tocar cualquier control pasa a "
+                               "«Personalizado».")
+        form.addRow("Preajuste:", self.preset)
+        # calidad 1–100 (antes 70–100)
         self.quality = QSlider(Qt.Horizontal)
-        self.quality.setRange(70, 100)
+        self.quality.setRange(1, 100)
         self.quality.setValue(95)
-        self.qlabel = QLabel("95")
-        self.quality.valueChanged.connect(lambda v: self.qlabel.setText(str(v)))
+        self.qspin = QSpinBox()
+        self.qspin.setRange(1, 100)
+        self.qspin.setValue(95)
+        self.quality.valueChanged.connect(self.qspin.setValue)
+        self.qspin.valueChanged.connect(self.quality.setValue)
+        self.qlabel = self.qspin  # compatibilidad
         qrow = QHBoxLayout()
-        qrow.addWidget(self.quality)
-        qrow.addWidget(self.qlabel)
+        qrow.setContentsMargins(0, 0, 0, 0)
+        qrow.addWidget(self.quality, 1)
+        qrow.addWidget(self.qspin)
         qw = QWidget()
         qw.setLayout(qrow)
-        form.addRow("Calidad (JPG, WebP, JPEG XL; 100 = sin pérdida en WebP y JPEG XL):", qw)
+        form.addRow("Calidad:", qw)
+        self.q_row = qw
+        # reducción de tamaño (nunca se amplía)
+        self.resize_mode = QComboBox()
+        for k, t in (("original", "Tamaño original"), ("percent", "Porcentaje"), ("long", "Lado largo máximo"),
+                     ("box", "Ancho y alto máximos"), ("mp", "Megapíxeles máximos")):
+            self.resize_mode.addItem(t, k)
+        self.resize_stack = QStackedWidget()
+        self.resize_stack.addWidget(QWidget())
+        self.pct = QSpinBox()
+        self.pct.setRange(1, 100)
+        self.pct.setValue(50)
+        self.pct.setSuffix(" %")
+        self.long_side = QSpinBox()
+        self.long_side.setRange(16, 100000)
+        self.long_side.setValue(1920)
+        self.long_side.setSuffix(" px")
+        bw = QWidget()
+        bl = QHBoxLayout(bw)
+        bl.setContentsMargins(0, 0, 0, 0)
+        self.box_w, self.box_h = QSpinBox(), QSpinBox()
+        for sb, v in ((self.box_w, 1920), (self.box_h, 1080)):
+            sb.setRange(16, 100000)
+            sb.setValue(v)
+            sb.setSuffix(" px")
+        bl.addWidget(self.box_w)
+        bl.addWidget(QLabel("×"))
+        bl.addWidget(self.box_h)
+        self.mp = QDoubleSpinBox()
+        self.mp.setRange(0.1, 500)
+        self.mp.setValue(2.0)
+        self.mp.setSuffix(" MP")
+        for wdg in (self.pct, self.long_side, bw, self.mp):
+            self.resize_stack.addWidget(wdg)
+        self.resize_mode.currentIndexChanged.connect(self.resize_stack.setCurrentIndex)
+        rrow = QHBoxLayout()
+        rrow.setContentsMargins(0, 0, 0, 0)
+        rrow.addWidget(self.resize_mode)
+        rrow.addWidget(self.resize_stack, 1)
+        rw = QWidget()
+        rw.setLayout(rrow)
+        form.addRow("Reducir tamaño:", rw)
+        self.target = QSpinBox()
+        self.target.setRange(0, 1000000)
+        self.target.setSuffix(" KB")
+        self.target.setSpecialValueText("No")
+        self.target.setToolTip("Peso máximo de cada foto. Se busca la mejor calidad que cabe y, si no basta, "
+                               "se reduce también el tamaño.")
+        form.addRow("Peso máximo:", self.target)
+        self.t_row = self.target
+        # opciones propias de cada formato
+        self.progressive = QCheckBox("JPG progresivo (se ve antes al cargar en internet)")
+        self.subsampling = QComboBox()
+        for k, t in (("auto", "Automático"), ("4:4:4", "4:4:4 (color completo)"), ("4:2:0", "4:2:0 (más pequeño)")):
+            self.subsampling.addItem(t, k)
+        form.addRow(self.progressive)
+        form.addRow("Color JPG:", self.subsampling)
+        self.png_level = QSpinBox()
+        self.png_level.setRange(0, 9)
+        self.png_level.setValue(6)
+        self.png_level.setToolTip("0 = más rápido y más grande, 9 = más pequeño. Siempre sin pérdida.")
+        form.addRow("Compresión PNG:", self.png_level)
+        self.png_colors = QComboBox()
+        for n in (0, 256, 128, 64, 32, 16, 8):
+            self.png_colors.addItem("Todos (sin pérdida)" if not n else f"{n} colores (con pérdida)", n)
+        form.addRow("Colores PNG:", self.png_colors)
+        self.tiff = QComboBox()
+        for t, v in ops.TIFF_COMPRESSION.items():
+            self.tiff.addItem(t, v)
+        form.addRow("Compresión TIFF:", self.tiff)
+        self.estimate = QLabel("")
+        self.estimate.setObjectName("muted")
+        self.estimate.setWordWrap(True)
+        form.addRow("Resultado:", self.estimate)
         # Antes: «Conservar metadatos EXIF». Ahora la misma casilla que en todas las exportaciones.
         self.sanitize = SanitizeCheck()
         form.addRow(self.sanitize)
-        note = QLabel("JPG vuelve a comprimir la imagen. Para no perder calidad, use PNG o TIFF.")
-        note.setStyleSheet("color:#999")
-        form.addRow(note)
+        self.note = QLabel("")
+        self.note.setStyleSheet("color:#999")
+        self.note.setWordWrap(True)
+        form.addRow(self.note)
+        self._apply_preset()
+        self.preset.currentIndexChanged.connect(self._apply_preset)
+        for sig in (self.quality.valueChanged, self.resize_mode.currentIndexChanged, self.pct.valueChanged,
+                    self.long_side.valueChanged, self.box_w.valueChanged, self.box_h.valueChanged,
+                    self.mp.valueChanged, self.target.valueChanged):
+            sig.connect(self._custom)
+        for sig in (self.fmt.currentIndexChanged, self.progressive.toggled, self.subsampling.currentIndexChanged,
+                    self.png_level.valueChanged, self.png_colors.currentIndexChanged, self.tiff.currentIndexChanged,
+                    self.quality.valueChanged, self.resize_mode.currentIndexChanged, self.pct.valueChanged,
+                    self.long_side.valueChanged, self.box_w.valueChanged, self.box_h.valueChanged,
+                    self.mp.valueChanged, self.target.valueChanged):
+            sig.connect(self._changed)
+        self.list.model().rowsInserted.connect(self._changed)
+        from PySide6.QtCore import QTimer
+        self._est_timer = QTimer(self)
+        self._est_timer.setSingleShot(True)
+        self._est_timer.setInterval(350)
+        self._est_timer.timeout.connect(self._estimate)
+        self._est_gen = 0
+        self._changed()
         lay.addLayout(form)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Convertir")
         bb.accepted.connect(self.go)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    # ------------------------------------------------------------------ opciones
+    def _apply_preset(self):
+        name = self.preset.currentText()
+        if name not in ops.PHOTO_PRESETS:
+            return
+        q, side = ops.PHOTO_PRESETS[name]
+        self._setting = True
+        try:
+            self.quality.setValue(q)
+            if side:
+                self.resize_mode.setCurrentIndex(self.resize_mode.findData("long"))
+                self.long_side.setValue(side)
+            else:
+                self.resize_mode.setCurrentIndex(self.resize_mode.findData("original"))
+        finally:
+            self._setting = False
+
+    def _custom(self, *_):
+        if not getattr(self, "_setting", False) and self.preset.currentText() != "Personalizado":
+            self.preset.blockSignals(True)
+            self.preset.setCurrentIndex(self.preset.count() - 1)
+            self.preset.blockSignals(False)
+
+    def options(self) -> ops.PhotoOptions:
+        return ops.PhotoOptions(
+            quality=self.quality.value(), resize=self.resize_mode.currentData(), percent=self.pct.value(),
+            long_side=self.long_side.value(), box=(self.box_w.value(), self.box_h.value()),
+            megapixels=float(self.mp.value()), target_kb=self.target.value(), png_level=self.png_level.value(),
+            png_colors=int(self.png_colors.currentData() or 0), tiff_compression=self.tiff.currentData(),
+            progressive=self.progressive.isChecked(), subsampling=self.subsampling.currentData())
+
+    def _changed(self, *_):
+        ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
+        lossy = ext in ops.PHOTO_LOSSY or (ext in (".tif", ".tiff") and self.tiff.currentData() == "jpeg")
+        f = self.form
+        for wdg, on in ((self.q_row, lossy), (self.t_row, ext in ops.PHOTO_LOSSY),
+                        (self.progressive, ext in (".jpg", ".jpeg")), (self.subsampling, ext in (".jpg", ".jpeg")),
+                        (self.png_level, ext == ".png"), (self.png_colors, ext == ".png"),
+                        (self.tiff, ext in (".tif", ".tiff"))):
+            f.setRowVisible(wdg, on)
+        notes = {".jpg": "JPG vuelve a comprimir la imagen. Para no perder nada, use PNG o TIFF.",
+                 ".webp": "Calidad 100 = sin pérdida.", ".jxl": "Calidad 100 = sin pérdida.",
+                 ".avif": "AVIF: muy pequeño con buena calidad; algunos programas antiguos no lo abren.",
+                 ".heic": "HEIC: el formato de las fotos de iPhone. En Windows puede necesitar una extensión.",
+                 ".png": "PNG nunca pierde calidad salvo si se reducen los colores.",
+                 ".bmp": "BMP no comprime: archivos muy grandes."}
+        self.note.setText(notes.get(ext, ""))
+        if hasattr(self, "_est_timer"):
+            self._est_timer.start()
+
+    def _estimate(self):
+        """Tamaño y peso que tendrá la primera foto de la lista con estas opciones (en segundo plano)."""
+        if self.list.count() == 0:
+            self.estimate.setText("Añada fotos para ver el tamaño y el peso que tendrán.")
+            return
+        src = self.list.item(0).text()
+        ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
+        o = self.options()
+        self._est_gen += 1
+        gen = self._est_gen
+        self.estimate.setText("Calculando…")
+
+        def work(progress=None, cancelled=None):
+            import os
+            import shutil
+            import tempfile
+            d = tempfile.mkdtemp(prefix="vp_estimar_")
+            try:
+                img = ops.open_image(src)
+                w0, h0 = img.size
+                out = Path(d) / ("prueba" + ext)
+                res = ops.convert_photo(src, out, o.quality, True, o)
+                from PIL import Image
+                try:
+                    w, h = Image.open(out).size
+                except Exception:  # noqa: BLE001 - formato que Pillow escribe pero no lee aquí
+                    w, h = ops.photo_target_size(w0, h0, o)
+                return (w0, h0, os.path.getsize(src), w, h, out.stat().st_size, res.notes)
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+
+        def done(r):
+            if gen != self._est_gen:
+                return
+            w0, h0, b0, w, h, b, notes = r
+
+            def kb(n):
+                return f"{n / 1024:.0f} KB" if n < 1024 * 1024 else f"{n / 1024 / 1024:.1f} MB"
+            pct = 100 * b / max(1, b0)
+            self.estimate.setText(f"{Path(src).name}: {w0}×{h0}, {kb(b0)} → {w}×{h}, {kb(b)} ({pct:.0f} %)"
+                                  + (f". {notes.splitlines()[-1]}" if notes and "objetivo" in notes else ""))
+
+        def fail(msg):
+            if gen == self._est_gen:
+                self.estimate.setText("No se pudo calcular: " + str(msg).splitlines()[0])
+        jobs.start(work, on_done=done, on_fail=fail)
 
     def add_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Fotografías", "",
@@ -504,6 +736,7 @@ class PhotoDialog(QDialog):
             return
         ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
         q, keep = self.quality.value(), not self.sanitize.isChecked()
+        opts = self.options()
         out_dir = ask_dir(self, self.case.sub("fotos"), "¿Dónde guardar las fotos convertidas?")
         if out_dir is None:
             return
@@ -518,7 +751,7 @@ class PhotoDialog(QDialog):
                     break
                 try:
                     out = ops.unique_path(out_dir / (Path(f).stem + ext))
-                    res = ops.convert_photo(f, out, q, keep)
+                    res = ops.convert_photo(f, out, q, keep, opts)
                     if not keep:
                         ops.sanitize_result(res)
                     done.append((f, sha256(f), res, ops.outputs_with_hash(res.outputs)))
@@ -533,7 +766,8 @@ class PhotoDialog(QDialog):
             for f, h, res, outs in done:
                 case.log("Conversión de fotografía", entrada=f, entrada_sha256=h,
                          salidas=outs, comando=res.command,
-                         detalles=sanitize_details(res, {"formato": ext, "calidad": q, "exif": keep}))
+                         detalles=sanitize_details(res, {"formato": ext, "calidad": q, "exif": keep,
+                                                                **opts.describe()}))
             from ..ui.feedback import toast
             msg = f"{len(done)} foto(s) en {out_dir.name}"
             if errors:

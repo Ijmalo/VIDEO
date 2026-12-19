@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.11.0 (prototipo)
+VISOR PERICIAL 0.11.1 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,20 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.11.1
+----------------------
+- CONVERTIR FOTOS (una o varias): calidad de 1 a 100, preajustes (de «Máxima calidad» a «Mínimo peso»),
+  reducir el tamaño por porcentaje, lado largo, ancho y alto máximos o megapíxeles, peso máximo en KB,
+  compresión y colores de PNG, compresión de TIFF, JPG progresivo. Formatos nuevos: AVIF, HEIC y BMP. La
+  ventana muestra el tamaño y el peso que tendrá la primera foto antes de convertir.
+- RECODIFICAR Y PROCESAR VÍDEO (uno o en lote): más tamaños (de 4K a 320 px y del 75 % al 10 %), calidad
+  (de «Máxima» a «Muy baja»), peso objetivo del archivo en MB y tasa del audio.
+- WINDOWS: la interfaz salía un tercio más grande que en el Mac (la letra iba en puntos). Ahora va en
+  píxeles y se ve igual en los dos. Si aún la quiere más pequeña: Ver > Densidad de la interfaz > Compacta.
+- Exportar desde el editor de marcas, avisos discretos con historial (campana), arrastrar abre solo ese
+  archivo, histograma editable en Ajustes, forma de onda visible, Ctrl/Cmd+Z en toda la ventana y lista de
+  archivos reordenable arrastrando.
 
 Novedades de la 0.11.0 (rediseño en dos modos)
 ----------------------------------------------

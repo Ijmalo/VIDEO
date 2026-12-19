@@ -122,6 +122,12 @@ def main():
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
     app.setStyle("Fusion")
+    # letra en píxeles, no en puntos: en Windows un punto mide 1,33 px y toda la interfaz salía un tercio más
+    # grande que en el Mac (como si la pantalla tuviera poca resolución). Así se ve igual en los dos.
+    from .ui import theme as _theme
+    f = app.font()
+    f.setPixelSize(_theme.FONT_M)
+    app.setFont(f)
     install_translations(app)
     from .ui import fit as ui_fit
     ui_fit.install(app)  # ningún diálogo mayor que la pantalla (U03)

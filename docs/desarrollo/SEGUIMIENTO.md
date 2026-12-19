@@ -418,3 +418,23 @@ Pruebas automatizadas: 376 pytest correctas (Linux, offscreen).
 | Lista: varios a la vez, quitar con botón derecho, reordenar arrastrando | Selección múltiple y «Quitar» existían; arrastrar no | Arrastrar filas cambia el orden de reproducción (también en miniaturas), Supr quita los seleccionados, y todo se puede deshacer. Quitar avisa y nunca borra del disco |
 
 Pruebas: `tests/test_v0110_uso.py` (7) y dos nuevas en `tests/test_v0110_botones.py`. 385 pytest correctas.
+
+## 0.11.1: compresión y tamaño de la interfaz en Windows (19-12-2026) ✓
+
+Petición de Lucas: al pasar una foto HEIC a JPG solo se podía bajar al 80 %; más opciones de compresión y
+reducción en todos los formatos; en Windows la interfaz se veía demasiado grande.
+
+- ✓ Fotos (`PhotoDialog`, `ops.PhotoOptions`): formatos nuevos AVIF, HEIC y BMP; preajustes (de «Máxima
+  calidad» a «Mínimo peso»); calidad 1–100; reducir por porcentaje, lado largo, caja ancho×alto o
+  megapíxeles (nunca amplía); peso máximo en KB (busca la calidad y, si no basta, reduce el tamaño); JPG
+  progresivo y submuestreo de color; PNG nivel de compresión y paleta de colores; TIFF con compresión; cálculo
+  previo del resultado (tamaño y peso) en segundo plano.
+- ✓ Vídeo (convertir, convertir en lote, procesar): escalas de 4K a 320 px y 10–75 %; calidad en seis niveles
+  (CRF por códec); peso objetivo en MB (tasa media con tope); tasa de audio de 32 a 320 kb/s. Los códecs sin
+  pérdida no cambian.
+- ✓ Windows: las letras iban en puntos y Windows usa 96 ppp (1 pt = 1,33 px) frente a los 72 del Mac, así que
+  todo salía un tercio más grande. Ahora la interfaz usa píxeles (el informe PDF sigue en puntos).
+- ✓ Con la letra en píxeles, la fila de la lanzadera abarcaba 5 columnas también en 2 y 3 filas y Qt
+  sumaba el espaciado de las vacías: los botones se montaban (R07). Ahora ocupa solo las columnas en uso.
+- ✓ `CLAUDE.md`: subir la versión en cada cambio y subirlo siempre a GitHub.
+- **[código]** `tests/test_v0111_compresion.py` (17 pruebas); `test_f7` (densidad en píxeles); R07.

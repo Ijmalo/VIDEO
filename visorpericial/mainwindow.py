@@ -200,7 +200,10 @@ class _Transport(QWidget):
                 self.grid.setColumnStretch(0, 1)
                 last = 3
             if self.jog_w is not None:
-                self.grid.addWidget(self.jog_w, last, 0, 1, 5, Qt.AlignCenter)
+                # la lanzadera ocupa solo las columnas en uso: con 5 columnas en 2 o 3 filas, Qt sumaba el
+                # espaciado de columnas vacías y la fila de botones quedaba más estrecha que su mínimo y los
+                # botones se montaban (0.11.1, con la letra en píxeles)
+                self.grid.addWidget(self.jog_w, last, 0, 1, {1: 5, 2: 3, 3: 1}[rows], Qt.AlignCenter)
             self.updateGeometry()
 
     def _plan(self, width: int) -> tuple[int, list[bool]]:
@@ -841,7 +844,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         cl = QVBoxLayout(card)
         cl.setContentsMargins(24, 24, 24, 24)
         cl.setSpacing(12)
-        title = QLabel(f"<span style='font-size:{theme.FONT_L + 5}pt;font-weight:600'>{APP_NAME}</span>")
+        title = QLabel(f"<span style='font-size:{theme.FONT_L + 5}px;font-weight:600'>{APP_NAME}</span>")
         cl.addWidget(title)
         sub = QLabel("Arrastre aquí un vídeo o una fotografía, o ábralo desde el botón.")
         sub.setObjectName("muted")
@@ -1656,7 +1659,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         lay.addLayout(_section_row("Archivo", _copy_btn("Copiar la ruta completa del archivo",
                                                         lambda: self.state.path or "")))
         self.file_name = WrapLabel("Ningún archivo abierto")
-        self.file_name.setStyleSheet(f"font-size:{theme.FONT_L}pt;font-weight:600")
+        self.file_name.setStyleSheet(f"font-size:{theme.FONT_L}px;font-weight:600")
         lay.addWidget(self.file_name)
         self.file_dir = WrapLabel("")
         self.file_dir.setObjectName("muted")
@@ -1823,7 +1826,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         row.addWidget(self.dist, 1)
         lay.addLayout(row)
         self.speed_out = QLabel("—")
-        self.speed_out.setStyleSheet(f"font-size:{theme.FONT_L + 2}pt;font-weight:600")
+        self.speed_out.setStyleSheet(f"font-size:{theme.FONT_L + 2}px;font-weight:600")
         self.speed_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.speed_out)
         note = QLabel("El tiempo se calcula con las marcas de tiempo reales de cada fotograma, no con los fps "

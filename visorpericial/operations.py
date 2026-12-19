@@ -561,8 +561,61 @@ def has_filter(name: str) -> bool:
 def available_presets() -> list[str]:
     return [k for k, v in ENCODE_PRESETS.items() if not v.get("needs") or has_encoder(v["needs"])]
 
-SCALES = {"Original": None, "1920 px de ancho": 1920, "1280 px de ancho": 1280, "960 px de ancho": 960,
-          "50 %": 0.5}
+SCALES = {"Original": None, "3840 px de ancho (4K)": 3840, "2560 px de ancho": 2560, "1920 px de ancho": 1920,
+          "1600 px de ancho": 1600, "1280 px de ancho": 1280, "1024 px de ancho": 1024, "960 px de ancho": 960,
+          "854 px de ancho": 854, "640 px de ancho": 640, "480 px de ancho": 480, "320 px de ancho": 320,
+          "75 %": 0.75, "50 %": 0.5, "33 %": 1 / 3, "25 %": 0.25, "10 %": 0.1}
+
+# Calidad de vídeo: cuánto se comprime con los perfiles con pérdida (H.264, H.265, AV1, VP9, MPEG-4).
+# «Del perfil» deja el valor del perfil. Los perfiles sin pérdida (FFV1, ProRes, DNxHR, H.264 sin pérdida) no
+# cambian: ahí lo que reduce es el tamaño de imagen.
+VIDEO_QUALITY = {"Del perfil": None, "Máxima (casi sin pérdida)": 0, "Muy alta": 1, "Alta": 2, "Media": 3,
+                 "Baja (archivo pequeño)": 4, "Muy baja (archivo mínimo)": 5}
+_CRF = {"libx264": (12, 16, 19, 23, 28, 34), "libx265": (14, 18, 22, 26, 31, 36),
+        "libsvtav1": (18, 24, 28, 34, 42, 50), "libvpx-vp9": (18, 24, 30, 36, 44, 52)}
+_MPEG4_Q = (1, 2, 3, 5, 8, 12)
+AUDIO_KBPS = {"Del perfil": 0, "320 kb/s": 320, "256 kb/s": 256, "192 kb/s": 192, "160 kb/s": 160, "128 kb/s": 128,
+              "96 kb/s": 96, "64 kb/s": 64, "32 kb/s (solo voz)": 32}
+
+
+def _video_codec_args(v: list[str], quality: str | None, target_kbps: int = 0) -> list[str]:
+    """Argumentos de vídeo del perfil con la calidad elegida o con una tasa de bits para un peso objetivo."""
+    v = list(v)
+    codec = v[v.index("-c:v") + 1] if "-c:v" in v else ""
+    lossless = codec in ("ffv1", "prores_ks", "dnxhd") or ("-qp" in v and v[v.index("-qp") + 1] == "0")
+    if lossless:
+        return v
+
+    def drop(flag):
+        while flag in v:
+            i = v.index(flag)
+            del v[i:i + 2]
+    if target_kbps > 0:
+        for f in ("-crf", "-q:v", "-b:v", "-maxrate", "-bufsize"):
+            drop(f)
+        k = int(target_kbps)
+        return v + ["-b:v", f"{k}k", "-maxrate", f"{int(k * 1.5)}k", "-bufsize", f"{k * 2}k"]
+    lvl = VIDEO_QUALITY.get(quality or "Del perfil")
+    if lvl is None:
+        return v
+    if codec in _CRF:
+        drop("-crf")
+        v += ["-crf", str(_CRF[codec][lvl])]
+    elif codec == "mpeg4":
+        drop("-q:v")
+        v += ["-q:v", str(_MPEG4_Q[lvl])]
+    return v
+
+
+def _audio_args(a: list[str], kbps: int) -> list[str]:
+    if not kbps or "-c:a" not in a or a[a.index("-c:a") + 1] in ("flac", "pcm_s16le", "copy"):
+        return a
+    a = list(a)
+    for f in ("-b:a", "-q:a"):
+        while f in a:
+            i = a.index(f)
+            del a[i:i + 2]
+    return a + ["-b:a", f"{kbps}k"]
 
 
 # Ajustes de vista (solo en pantalla)
@@ -627,6 +680,9 @@ class Processing:
     start_offset: float = 0.0                        # tiempo del primer fotograma procesado
     start_frame: int = 0
     file_name: str = ""
+    quality: str = "Del perfil"                      # VIDEO_QUALITY
+    target_mb: float = 0.0                           # peso objetivo del archivo (MB); 0 = según la calidad
+    audio_kbps: int = 0                              # 0 = la del perfil
 
     def describe(self) -> dict:
         from dataclasses import asdict, fields
@@ -749,12 +805,14 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
            scale: str = "Original", deinterlace: bool = False, eq: str | None = None,
            audio: str = "preset", progress: Progress = None, cancelled: Cancelled = None,
            duration: float | None = None, processing: Processing | None = None,
-           tmp_dir: Path | None = None) -> Result:
+           tmp_dir: Path | None = None, quality: str = "Del perfil", target_mb: float = 0.0,
+           audio_kbps: int = 0) -> Result:
     p = ENCODE_PRESETS[preset]
     pr = processing or Processing()
     if processing is None:
         pr.deinterlace, pr.scale = deinterlace, scale
         pr.view_filters = [eq] if eq else None
+        pr.quality, pr.target_mb, pr.audio_kbps = quality, target_mb, audio_kbps
     pre, post = [], []
     total = duration
     if start is not None and end is not None:
@@ -783,10 +841,16 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
     elif audio == "copy" and not af:
         a = ["-c:a", "copy"]
     else:
-        a = p["a"] + (["-af", ",".join(af)] if af else [])
+        a = _audio_args(p["a"], pr.audio_kbps) + (["-af", ",".join(af)] if af else [])
+    target_kbps = 0
+    if pr.target_mb and total:
+        # tasa de bits para que el archivo pese lo pedido (vídeo + audio, con un 3 % para el contenedor)
+        akbps = 0 if "-an" in a else (pr.audio_kbps or 160)
+        target_kbps = max(50, int(pr.target_mb * 8192 * 0.97 / total - akbps))
+    vargs = _video_codec_args(p["v"], pr.quality, target_kbps)
     rate = ["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode else ["-fps_mode", "passthrough"]
     args = (hw_in() + pre + ["-i", src] + post + ["-map", vsel(src), "-map", "0:a?", "-map_metadata", "0"]
-            + (["-vf", ",".join(vf)] if vf else []) + p["v"] + a + rate + [str(out)])
+            + (["-vf", ",".join(vf)] if vf else []) + vargs + a + rate + [str(out)])
     try:
         cmd = run_ffmpeg(args, total, progress, cancelled)
     finally:
@@ -989,7 +1053,8 @@ def write_frame_index(csv_path: Path, frames: list[int], times: list[float], fil
 
 # --------------------------------------------------------------------------- fotografías
 
-PHOTO_FORMATS = {"JPG": ".jpg", "PNG": ".png", "TIFF": ".tiff", "WebP": ".webp", "JPEG XL": ".jxl"}
+PHOTO_FORMATS = {"JPG": ".jpg", "PNG": ".png", "TIFF": ".tiff", "WebP": ".webp", "JPEG XL": ".jxl", "AVIF": ".avif",
+                 "HEIC": ".heic", "BMP": ".bmp"}
 
 
 def _register_heif():
@@ -1048,8 +1113,123 @@ def copy_metadata(src: str, dst: str) -> bool:
         return False
 
 
-def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True) -> Result:
-    """Convierte una foto (HEIC, PNG, TIFF, JPG…) conservando EXIF y perfil de color."""
+# Opciones de compresión de las fotos (revisión de uso del 19-12-2026: solo se podía bajar la calidad a 70 y no
+# se podía reducir el tamaño). Calidad 1–100 en los formatos con pérdida; reducción por porcentaje, lado largo,
+# caja máxima o megapíxeles (nunca se amplía); peso objetivo; nivel de PNG y colores; compresión de TIFF.
+PHOTO_LOSSY = {".jpg", ".jpeg", ".webp", ".jxl", ".avif", ".heic"}
+PHOTO_PRESETS = {  # nombre: (calidad, lado largo máximo o 0)
+    "Máxima calidad": (95, 0), "Alta": (88, 0), "Equilibrada": (80, 0), "Compacta (correo, mensajería)": (72, 2560),
+    "Muy compacta (web)": (65, 1600), "Mínimo peso": (45, 1024)}
+TIFF_COMPRESSION = {"LZW (sin pérdida)": "tiff_lzw", "ZIP / Deflate (sin pérdida)": "tiff_adobe_deflate",
+                    "Sin comprimir": None, "JPEG (con pérdida)": "jpeg"}
+
+
+@dataclass
+class PhotoOptions:
+    quality: int = 95                 # 1–100 (formatos con pérdida); 100 = sin pérdida en WebP, JPEG XL y AVIF
+    resize: str = "original"          # original | percent | long | box | mp
+    percent: int = 100
+    long_side: int = 0
+    box: tuple[int, int] = (0, 0)
+    megapixels: float = 0.0
+    target_kb: int = 0                # peso objetivo (formatos con pérdida); 0 = no
+    png_level: int = 6                # 0–9, siempre sin pérdida
+    png_colors: int = 0               # 0 = todos; 256, 128, 64… reduce colores (con pérdida)
+    tiff_compression: str | None = "tiff_lzw"
+    progressive: bool = False         # JPG progresivo (se ve antes al cargar por internet)
+    subsampling: str = "auto"         # auto | 4:4:4 | 4:2:0 (JPG)
+
+    def describe(self) -> dict:
+        from dataclasses import asdict, fields
+        d0 = {f.name: f.default for f in fields(self)}
+        return {k: v for k, v in asdict(self).items() if v != d0.get(k)}
+
+
+def photo_target_size(w: int, h: int, o: PhotoOptions) -> tuple[int, int]:
+    """Tamaño final con la reducción elegida (nunca más grande que el original)."""
+    f = 1.0
+    if o.resize == "percent" and 0 < o.percent < 100:
+        f = o.percent / 100.0
+    elif o.resize == "long" and o.long_side > 0:
+        f = o.long_side / max(w, h)
+    elif o.resize == "box" and (o.box[0] > 0 or o.box[1] > 0):
+        fw = o.box[0] / w if o.box[0] > 0 else 1e9
+        fh = o.box[1] / h if o.box[1] > 0 else 1e9
+        f = min(fw, fh)
+    elif o.resize == "mp" and o.megapixels > 0:
+        f = (o.megapixels * 1e6 / (w * h)) ** 0.5
+    f = min(1.0, f)
+    return max(1, round(w * f)), max(1, round(h * f))
+
+
+def _photo_bytes(img, ext: str, q: int, o: PhotoOptions, kw: dict) -> bytes:
+    import io
+    buf = io.BytesIO()
+    kw = dict(kw)
+    if ext in (".jpg", ".jpeg"):
+        if img.mode not in ("RGB", "L", "CMYK"):
+            img = img.convert("RGB")
+        sub = {"4:4:4": 0, "4:2:0": 2}.get(o.subsampling, 0 if q >= 90 else 2)
+        kw.update(quality=q, subsampling=sub, optimize=True, progressive=bool(o.progressive))
+        img.save(buf, "JPEG", **kw)
+    elif ext == ".png":
+        kw.pop("xmp", None)
+        if o.png_colors:
+            from PIL import Image
+            img = img.convert("RGBA" if "A" in img.mode else "RGB").quantize(
+                colors=int(o.png_colors), method=Image.Quantize.FASTOCTREE if "A" in img.mode else
+                Image.Quantize.MEDIANCUT, dither=Image.Dither.FLOYDSTEINBERG)
+        img.save(buf, "PNG", compress_level=int(o.png_level), optimize=o.png_level >= 9, **kw)
+    elif ext in (".tif", ".tiff"):
+        kw.pop("xmp", None)
+        if o.tiff_compression == "jpeg":
+            if img.mode not in ("RGB", "L", "CMYK"):
+                img = img.convert("RGB")
+            kw["quality"] = q
+        if o.tiff_compression:
+            kw["compression"] = o.tiff_compression
+        img.save(buf, "TIFF", **kw)
+    elif ext in (".webp", ".jxl", ".avif", ".heic"):
+        if img.mode not in ("RGB", "RGBA", "L"):
+            img = img.convert("RGB")
+        if ext == ".avif" and img.mode == "L":
+            img = img.convert("RGB")
+        if q >= 100 and ext != ".heic":
+            kw["lossless"] = True
+            if ext == ".avif":
+                kw["quality"] = 100
+        else:
+            kw["quality"] = q
+        if ext == ".webp":
+            kw["method"] = 6
+            img.save(buf, "WEBP", **kw)
+        elif ext == ".jxl":
+            _register_heif()
+            img.save(buf, "JXL", **kw)
+        elif ext == ".avif":
+            kw.pop("lossless", None)
+            kw.pop("xmp", None)
+            img.save(buf, "AVIF", **kw)
+        else:
+            _register_heif()
+            kw.pop("lossless", None)
+            img.save(buf, "HEIF", **kw)
+    elif ext == ".bmp":
+        if img.mode not in ("RGB", "L", "P", "1"):
+            img = img.convert("RGB")
+        img.save(buf, "BMP")
+    else:
+        img.save(buf, **kw)
+    return buf.getvalue()
+
+
+def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True,
+                  options: PhotoOptions | None = None) -> Result:
+    """Convierte una foto (HEIC, PNG, TIFF, JPG, RAW…) conservando EXIF y perfil de color, con la calidad, la
+    reducción y el peso que se pidan. Se escribe en un temporal y se publica sin pisar nada que aparezca."""
+    from PIL import Image
+    o = options or PhotoOptions(quality=quality)
+    q = max(1, min(100, int(o.quality)))
     img = open_image(src)
     exif = img.info.get("exif") if keep_exif else None
     icc = img.info.get("icc_profile")
@@ -1060,45 +1240,62 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
         kw["icc_profile"] = icc
     if exif:
         kw["exif"] = exif
-    if ext in (".jpg", ".jpeg"):
-        if img.mode not in ("RGB", "L", "CMYK"):
-            img = img.convert("RGB")
-        kw.update(quality=quality, subsampling=0 if quality >= 90 else 2, optimize=True)
-        if xmp:
-            kw["xmp"] = xmp
-        img.save(out, "JPEG", **kw)
-    elif ext == ".png":
-        img.save(out, "PNG", **kw)
-    elif ext in (".tif", ".tiff"):
-        kw["compression"] = "tiff_lzw"
-        img.save(out, "TIFF", **kw)
-    elif ext in (".webp", ".jxl"):
-        if img.mode not in ("RGB", "RGBA", "L"):
-            img = img.convert("RGB")
-        if xmp:
-            kw["xmp"] = xmp
-        if quality >= 100:
-            kw["lossless"] = True
-        else:
-            kw["quality"] = quality
-        if ext == ".webp":
-            kw["method"] = 6
-            img.save(out, "WEBP", **kw)
-        else:
-            _register_heif()
-            img.save(out, "JXL", **kw)
-    else:
-        img.save(out, **kw)
-    cmd = ["Pillow", "convert", src, str(out), f"quality={quality}", f"exif={keep_exif}"]
+    if xmp and ext in (".jpg", ".jpeg", ".webp", ".jxl"):
+        kw["xmp"] = xmp
+    w0, h0 = img.size
+    w, h = photo_target_size(w0, h0, o)
+    if (w, h) != (w0, h0):
+        img = img.resize((w, h), Image.LANCZOS, reducing_gap=3.0)
+    data = _photo_bytes(img, ext, q, o, kw)
     notes = []
-    from .media import RAW_EXTS
-    if Path(src).suffix.lower() in RAW_EXTS:
-        cmd[0] = "LibRaw(rawpy) + Pillow"
-        if keep_exif:
-            if copy_metadata(src, str(out)):
-                cmd.append("exiftool -TagsFromFile")
+    if o.target_kb and ext in PHOTO_LOSSY and len(data) > o.target_kb * 1024:
+        # peso objetivo: la mejor calidad que cabe; si ni con calidad 10 cabe, se reduce también el tamaño
+        lo, hi, best = 10, q, None
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            d = _photo_bytes(img, ext, mid, o, kw)
+            if len(d) <= o.target_kb * 1024:
+                best, lo = (mid, d), mid + 1
             else:
-                notes.append("Sin exiftool no se pudieron copiar los metadatos del RAW.")
+                hi = mid - 1
+        cur = img
+        while best is None and min(cur.size) > 64:
+            cur = cur.resize((max(1, round(cur.width * 0.8)), max(1, round(cur.height * 0.8))), Image.LANCZOS)
+            d = _photo_bytes(cur, ext, 40, o, kw)
+            if len(d) <= o.target_kb * 1024:
+                best = (40, d)
+                w, h = cur.size
+        if best is not None:
+            q, data = best
+            notes.append(f"Peso objetivo {o.target_kb} KB: calidad {q}" + (f", {w}×{h} px" if (w, h) != img.size
+                                                                          else "") + ".")
+        else:
+            notes.append(f"No se ha podido llegar a {o.target_kb} KB: se guarda lo más pequeño posible.")
+    if (w, h) != (w0, h0):
+        notes.insert(0, f"Reducida de {w0}×{h0} a {w}×{h} px (no es el original: es una copia reducida).")
+    import tempfile
+    fd, tmp = tempfile.mkstemp(prefix=".vp_foto_", suffix=ext, dir=str(out.parent))
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        from .media import RAW_EXTS
+        cmd = ["Pillow", "convert", src, str(out), f"calidad={q}", f"exif={keep_exif}", f"tamaño={w}x{h}"] + \
+            [f"{k}={v}" for k, v in o.describe().items() if k != "quality"]
+        if Path(src).suffix.lower() in RAW_EXTS:
+            cmd[0] = "LibRaw(rawpy) + Pillow"
+            if keep_exif:
+                if copy_metadata(src, tmp):
+                    cmd.append("exiftool -TagsFromFile")
+                else:
+                    notes.append("Sin exiftool no se pudieron copiar los metadatos del RAW.")
+        from .services import guard
+        guard.check_dest(out, [src])
+        _publish(Path(tmp), out, file_ident(out))
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     return Result([str(out)], cmd, "\n".join(notes))
 
 

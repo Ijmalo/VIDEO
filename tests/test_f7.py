@@ -56,7 +56,7 @@ def test_density_scales_theme():
     from visorpericial.ui import theme
     try:
         theme.set_density("ampliada")
-        assert theme.CTRL > 32 and theme.FONT_M > 13 and theme.mono_font().pointSize() == theme.FONT_M
+        assert theme.CTRL > 32 and theme.FONT_M > 13 and theme.mono_font().pixelSize() == theme.FONT_M
         theme.set_density("compacta")
         assert theme.CTRL < 32
     finally:
