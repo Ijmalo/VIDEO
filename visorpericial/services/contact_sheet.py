@@ -103,14 +103,23 @@ def build(samples: list[Sample], out: Path, cols: int = 4, fmt: str = "PNG", thu
             d = ImageDraw.Draw(page)
             d.text((pad, 10), title, fill=(0, 0, 0), font=f_head)
             d.text((pad, 36), note, fill=(150, 30, 30), font=f_small)
+            # las miniaturas de la página se sacan en paralelo (hasta 4 procesos a la vez): antes, una detrás
+            # de otra, una hoja de 600 muestras eran 600 arranques de FFmpeg en serie (auditoría 0.11.1, R-04)
+            def grab(k):
+                if cancelled and cancelled():
+                    return None
+                try:
+                    return _thumb(samples[k], thumb_w)
+                except Exception:
+                    return None
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=max(1, min(4, os.cpu_count() or 1))) as pool:
+                thumbs = list(pool.map(grab, chunk))
             for j, k in enumerate(chunk):
                 if cancelled and cancelled():
                     raise RuntimeError("Operación cancelada")
                 s = samples[k]
-                try:
-                    im = _thumb(s, thumb_w)
-                except Exception:
-                    im = None
+                im = thumbs[j]
                 if im is not None and im.height > th:
                     im.thumbnail((thumb_w, th))  # se reduce entera (nunca se recorta)
                 ps = per_src.setdefault(s.src, {"archivo": s.src, "muestras": 0, "sin_imagen": 0,

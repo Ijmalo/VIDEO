@@ -1369,8 +1369,15 @@ class MarksEditor(QDialog):
         self._layer_sig = sig
         base = self.raw_small if self.compare else self.corr_small
         mp = self.view_map
-        img = R.image_layer(base, None if self.compare else self.doc.image, self.doc.marks, mp,
-                            corrections=not self.compare, privacy=True)
+        dimg = None if self.compare else self.doc.image
+        # la base corregida y girada se guarda: mover una ocultación solo rehace las ocultaciones (R-08)
+        bkey = (id(base), json.dumps(dimg, sort_keys=True), mp.rot, tuple(mp.crop), mp.scale, mp.rw, mp.rh,
+                self.compare)
+        cache = getattr(self, "_base_cache", None)
+        if cache is None or cache[0] != bkey:
+            cache = self._base_cache = (bkey, R.image_base(base, dimg, mp, corrections=not self.compare))
+        img = R.image_layer(base, dimg, self.doc.marks, mp, corrections=not self.compare, privacy=True,
+                            prepared=cache[1])
         self.canvas.layer = R.pil_to_qimage(img)
         self.canvas.update()
 
@@ -1975,15 +1982,15 @@ class MarksEditor(QDialog):
             base.load()
             q = R.compose(base, image if edit else None, marks, mp, corrections=edit, with_marks=with_marks,
                           privacy=priv)
-            img = R.qimage_to_pil(q)
             if stamp_rows:
-                tmp = work / f"{sel.session}_sello_in.png"
-                tmp2 = work / f"{sel.session}_sello_out.png"
-                img.save(tmp, "PNG")
-                ops.stamp_image(str(tmp), tmp2, stamp_rows, o["stamp_pos"], stamp_title)
-                img = Image.open(tmp2).convert("RGB")
-                tmp.unlink(missing_ok=True)
-                tmp2.unlink(missing_ok=True)
+                # sellado en memoria (antes: PIL → PNG en disco → QImage → PNG en disco → PIL; auditoría 0.11.1,
+                # R-04). Mismo resultado: la imagen se pasa a RGB de 32 bits como al leer el PNG.
+                from PySide6.QtGui import QImage
+                q = ops.stamp_qimage(q.convertToFormat(QImage.Format_RGB32), stamp_rows, o["stamp_pos"],
+                                     stamp_title)
+                img = R.qimage_to_pil(q).convert("RGB")
+            else:
+                img = R.qimage_to_pil(q)
             if cancelled and cancelled():
                 raise RuntimeError("Operación cancelada")
 

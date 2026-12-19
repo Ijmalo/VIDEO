@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.11.1 (prototipo)
+VISOR PERICIAL 0.12.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,40 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.12.0
+----------------------
+- MODO EDITAR, entre Ver y Pericial (Ctrl+3; Cmd+3 en Mac): recortar, ajustar la imagen, exportar, convertir
+  y trabajar en lote con la tarjeta gráfica, sin análisis automáticos al abrir cada archivo ni herramientas del
+  caso a la vista. La huella se calcula al exportar y todo queda en el registro de custodia. Ver (Ctrl+1) y
+  Pericial (Ctrl+2) siguen igual.
+- TRANSPORTE J / K / L, como en los editores de vídeo: L adelante (cada pulsación dobla la velocidad, hasta
+  8×), J hacia atrás y K pausa; con K pulsada, J y L van fotograma a fotograma. El bucle del tramo pasa a
+  Ctrl+L (Cmd+L en Mac).
+- RUEDA JOG nueva: una cinta que se arrastra a izquierda o derecha (cada 8 píxeles, un fotograma), también
+  con la rueda del ratón y con las flechas.
+- SEGMENTOS EN LA LÍNEA DE TIEMPO: los de «Varios segmentos» se ven como bloques numerados. Clic para
+  elegirlo, doble clic para ajustar sus asas y Supr para quitarlo (Ctrl+Z lo deshace).
+- Calidad y peso objetivo funcionan también con la tarjeta gráfica (Apple, NVIDIA, Intel, AMD); con un perfil
+  sin pérdida se desactivan. Con un peso objetivo se muestra la tasa resultante y se avisa si es muy baja.
+  Los MP4 y MOV salen con el índice al principio (se pueden ver antes de copiarlos enteros).
+- Corte inteligente: ya funciona con vídeos de móvil en los que el audio es la primera pista.
+- Unir vídeos: si uno no tiene sonido se le pone silencio (antes se quitaba el audio de todos).
+- Lista de archivos: reordenar con una búsqueda o un filtro ya no desordena los archivos ocultos, y deshacer
+  vuelve al orden natural.
+- Buscar comando (Ctrl+Mayús+P) encuentra también recortar, exportar, GIF, unir, convertir…
+- GIF animado, Imágenes a vídeo y Sustituir audio piden todo en una sola ventana.
+- Densidad de la interfaz (Ver > Densidad) se aplica al momento.
+- Aspecto: casillas con ✓, botones de opción con punto, barras de desplazamiento finas, desplegables con
+  flecha, el foco ya no hace «bailar» los botones y los avisos aparecen y se van con una transición suave.
+- Visor: con la imagen ampliada ya no se puede sacar del todo de la pantalla y a más de 3× aparece un
+  minimapa; la inercia del trackpad ya no amplía sin querer.
+- Más fluido: el histograma no copia el fotograma si no cambió (antes, 3 veces por segundo aunque estuviera
+  en pausa), el cabezal se mueve a 50 imágenes por segundo y en pausa casi no gasta, la línea de tiempo no
+  se redibuja entera en cada fotograma, la hoja de contactos saca las miniaturas en paralelo y la
+  exportación de fotogramas limpios usa una sola llamada a ExifTool.
+- Correcciones: veredicto de la ficha técnica con letra legible, invertir avisa de la memoria que necesita,
+  temporales fuera de la carpeta de entrega, salida de pantalla completa con el botón verde del Mac.
 
 Novedades de la 0.11.1
 ----------------------

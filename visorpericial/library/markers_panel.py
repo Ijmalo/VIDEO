@@ -153,7 +153,10 @@ class MarkersPanel(QWidget):
             cat = it.data(Qt.UserRole + 1)
             if cat in CATEGORIES:
                 self.store.update(mid, category=cat)
-                self.refresh()
+                # después de cerrar el editor de la celda: rehacer la tabla dentro de su propia señal es
+                # inseguro (F-14)
+                from PySide6.QtCore import QTimer
+                QTimer.singleShot(0, self.refresh)
         self.changed.emit()
 
     def selected_id(self) -> str | None:

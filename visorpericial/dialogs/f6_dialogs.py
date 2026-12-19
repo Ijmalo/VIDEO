@@ -204,9 +204,26 @@ class Histogram(QWidget):
     def refresh(self, force: bool = False):
         if not self.isVisible():
             return
+        # Primero solo la clave (instante, archivo, ajustes): si no cambió, no se copia el fotograma. Antes se
+        # copiaba entero (4K: 33 MB; 100 MP: 400 MB) cada 350 ms aunque el vídeo estuviera en pausa (auditoría
+        # 0.11.1, R-01). Reproduciendo, como mucho una copia por segundo (solo cambia el instante).
+        import time
+        try:
+            _none, key = self.grab(True)
+        except TypeError:
+            key = None
+        if key is not None and not force:
+            if key == self._key:
+                return
+            only_time = (self._key is not None and len(key) == len(self._key)
+                         and tuple(key[1:]) == tuple(self._key[1:]))
+            if only_time and time.monotonic() - getattr(self, "_last_grab", 0.0) < 1.0:
+                return
+        self._last_grab = time.monotonic()
         img, key = self.grab()
         if img is None:
             self.hist = None
+            self._key = None
             self.update()
             return
         if key == self._key and not force:
@@ -355,7 +372,7 @@ class HistogramPanel(QWidget):
         self.src_lbl.setObjectName("muted")
         lay.addWidget(self.src_lbl)
 
-    def _grab(self):
+    def _grab(self, key_only: bool = False):
         w = self.win
         if not w.state.path:
             self.src_lbl.setText("")
@@ -364,6 +381,8 @@ class HistogramPanel(QWidget):
             key = (w.p.time_pos, w.state.path, tuple(w.view_filter_chain()))
         except Exception:
             key = None
+        if key_only:
+            return None, key
         img = w.view.grab_current_frame()
         shaders = bool(getattr(w, "_shader_src", None))
         self.src_lbl.setText("Muestra: imagen decodificada a resolución original"

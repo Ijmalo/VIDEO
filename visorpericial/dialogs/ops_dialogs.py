@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QVBoxLayout, QWidget)
 
 from .. import jobs, media, operations as ops, report
+from ..ui import theme
 from .save import ask_dir, ask_file
 from ..hashing import sha256
 from ..media import human_time
@@ -179,6 +180,54 @@ class VideoQualityRows:
         self.audio.addItems(list(ops.AUDIO_KBPS))
         self.audio.setToolTip("Tasa del audio comprimido (AAC, Opus, MP3). FLAC y PCM no cambian.")
         form.addRow("Tasa de audio:", self.audio)
+        self._note = QLabel()
+        self._note.setWordWrap(True)
+        self._note.setStyleSheet(f"color:{theme.colors()['muted']}")
+        self._note.hide()
+        form.addRow("", self._note)
+        # estimación inmediata con un peso objetivo: tasa de bits resultante y aviso si es demasiado baja
+        # (auditoría 0.11.1, U-04)
+        self._est = QLabel()
+        self._est.setWordWrap(True)
+        self._est.setStyleSheet(f"color:{theme.colors()['muted']}")
+        self._est.hide()
+        form.addRow("", self._est)
+        self._dur = 0.0
+        self._pixels = 0
+        self.target.valueChanged.connect(self._estimate)
+        self.audio.currentTextChanged.connect(self._estimate)
+
+    def set_source(self, duration: float | None, width: int = 0, height: int = 0):
+        """Duración (s) y tamaño del vídeo de origen, para estimar la tasa con un peso objetivo."""
+        self._dur = float(duration or 0.0)
+        self._pixels = int(width or 0) * int(height or 0)
+        self._estimate()
+
+    def _estimate(self, *_):
+        mb = float(self.target.value())
+        if not mb or self._dur <= 0 or not self.target.isEnabled():
+            self._est.hide()
+            return
+        akbps = ops.AUDIO_KBPS[self.audio.currentText()] or 160
+        vk = max(50, int(mb * 8192 * 0.97 / self._dur - akbps))
+        txt = f"Para {self._dur:.0f} s: vídeo a unos {vk} kb/s y audio a {akbps} kb/s."
+        # menos de ~0,03 bits por píxel y fotograma (a 30 fps) se ve muy degradado
+        if self._pixels and vk * 1000 / (self._pixels * 30) < 0.03:
+            txt += " Es poco para este tamaño de imagen: se verá con bloques; reduzca también el tamaño."
+        self._est.setText(txt)
+        self._est.show()
+
+    def bind(self, preset_combo: QComboBox):
+        """Desactiva «Calidad» y «Peso objetivo» con un perfil sin pérdida, donde no se aplican (F-01)."""
+        def upd(name):
+            lossless = ops.is_lossless_preset(name)
+            self.quality.setEnabled(not lossless)
+            self.target.setEnabled(not lossless)
+            self._note.setText("Perfil sin pérdida: la calidad y el peso no se aplican; para un archivo más "
+                               "pequeño reduzca el tamaño o elija un perfil H.264/H.265.")
+            self._note.setVisible(lossless)
+        preset_combo.currentTextChanged.connect(upd)
+        upd(preset_combo.currentText())
 
     def values(self) -> dict:
         return {"quality": self.quality.currentText(), "target_mb": float(self.target.value()),
@@ -674,6 +723,14 @@ class PhotoDialog(QDialog):
         if self.list.count() == 0:
             self.estimate.setText("Añada fotos para ver el tamaño y el peso que tendrán.")
             return
+        job = getattr(self, "_est_job", None)
+        if job is not None and job.isRunning():
+            # ya hay un cálculo en marcha: no se lanza otro en paralelo; al terminar se repite con lo último
+            # (auditoría 0.11.1, R-06: se acumulaban trabajos al mover el control de calidad)
+            self._est_again = True
+            self._est_gen += 1
+            return
+        self._est_again = False
         src = self.list.item(0).text()
         ext = ops.PHOTO_FORMATS[self.fmt.currentText()]
         o = self.options()
@@ -700,6 +757,12 @@ class PhotoDialog(QDialog):
             finally:
                 shutil.rmtree(d, ignore_errors=True)
 
+        def again():
+            # al terminar del todo el hilo (no antes: seguiría «en marcha» y no se repetiría)
+            if getattr(self, "_est_again", False):
+                self._est_again = False
+                self._estimate()
+
         def done(r):
             if gen != self._est_gen:
                 return
@@ -714,7 +777,8 @@ class PhotoDialog(QDialog):
         def fail(msg):
             if gen == self._est_gen:
                 self.estimate.setText("No se pudo calcular: " + str(msg).splitlines()[0])
-        jobs.start(work, on_done=done, on_fail=fail)
+        self._est_job = jobs.start(work, on_done=done, on_fail=fail)
+        self._est_job.finished.connect(again)
 
     def add_files(self):
         files, _ = QFileDialog.getOpenFileNames(self, "Fotografías", "",

@@ -113,9 +113,39 @@ class F7Mixin:
 
     # ================================================================== accesibilidad
     def set_density(self, key: str):
+        """Compacta / Normal / Ampliada al momento, sin cerrar el programa (auditoría 0.11.1, U-03): tamaños de
+        controles y letra (hoja de estilo), iconos de las barras y paneles recolocados."""
+        from PySide6.QtWidgets import QApplication, QToolBar, QToolButton
+        from .ui import theme
+        from .ui.feedback import toast
         self.settings.setValue("ui/density", key)
-        QMessageBox.information(self, "Densidad de la interfaz", "La nueva densidad se aplicará al volver a abrir "
-                                                                 "el programa.")
+        old = theme.ICON
+        theme.set_density(key)
+        app = QApplication.instance()
+        f = app.font()
+        f.setPixelSize(theme.FONT_M)
+        app.setFont(f)
+        theme.apply_theme(app, str(self.settings.value("theme", "oscuro")))
+        for tb in self.findChildren(QToolBar):
+            tb.setIconSize(theme.icon_size())
+        for b in self.findChildren(QToolButton):
+            if b.iconSize().width() == old:
+                b.setIconSize(theme.icon_size())
+            ic = b.property("iconName")
+            if ic:
+                b.setIcon(theme.icon(ic, "#ffffff" if b.objectName() in ("play", "primary") else None))
+        if hasattr(self, "transport"):
+            self.transport.relayout()
+        if hasattr(self, "timeline"):
+            self.timeline.update()
+        if hasattr(self, "_fit_side_panel"):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self._fit_side_panel)
+        if hasattr(self, "_fit_to_screen"):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(50, self._fit_to_screen)
+        names = {"compacta": "Compacta", "ampliada": "Ampliada"}
+        toast(self, "Densidad de la interfaz", f"{names.get(key, 'Normal')}: aplicada.")
 
     def label_accessibility(self):
         """Nombre accesible para cada botón que solo tiene icono (el lector de pantalla lee su ayuda)."""

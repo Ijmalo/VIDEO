@@ -104,7 +104,9 @@ def _pixmap(name: str, color: str, px: int) -> QPixmap:
     return pm
 
 
-def icon(name: str, color: str | None = None, size: int = ICON) -> QIcon:
+def icon(name: str, color: str | None = None, size: int | None = None) -> QIcon:
+    # el tamaño por defecto se lee al llamar: con «size=ICON» se quedaba el de la densidad al importar (F-12)
+    size = ICON if size is None else size
     c = colors()
     col = color or c["text"]
     ic = QIcon()
@@ -127,8 +129,33 @@ def mono_font(size: int | None = None) -> QFont:
     return f
 
 
+def _qss_image(name: str, color: str, px: int) -> str:
+    """Ruta (con barras «/») de un PNG del icono para usarlo en la hoja de estilo (casillas, desplegables).
+    Se guarda en una carpeta temporal propia de esta ejecución; PNG y no SVG para no depender del complemento
+    de imágenes SVG en las versiones empaquetadas."""
+    import os
+    import tempfile
+    d = Path(tempfile.gettempdir()) / f"visorpericial_qss_{os.getpid()}"
+    if not d.exists():
+        import atexit
+        import shutil
+        d.mkdir()
+        atexit.register(shutil.rmtree, d, True)
+    f = d / f"{name}_{color.lstrip('#')}_{px}.png"
+    if not f.exists():
+        _pixmap(name, color, px).save(str(f), "PNG")
+    return f.as_posix()
+
+
 def stylesheet() -> str:
     c = colors()
+    try:
+        check = _qss_image("check", "#ffffff", 28)
+        down = _qss_image("chevron-down", c["muted"], 24)
+        up = _qss_image("chevron-up", c["muted"], 24)
+    except OSError:
+        check = down = up = ""
+    img = (lambda path: f"image: url(\"{path}\");" if path else "")
     return f"""
     QMainWindow, QDialog {{ background: {c['bg']}; }}
     QWidget {{ color: {c['text']}; font-size: {FONT_M}px; }}
@@ -136,12 +163,12 @@ def stylesheet() -> str:
     QToolBar {{ background: {c['panel']}; border: none; border-bottom: 1px solid {c['border']}; padding: 4px 8px;
                spacing: 4px; }}
     QToolBar::separator {{ background: {c['border']}; width: 1px; margin: 6px 6px; }}
-    QToolButton {{ min-height: {CTRL}px; max-height: {CTRL}px; padding: 0 8px; border: none; border-radius: 6px;
-                  background: transparent; }}
+    QToolButton {{ min-height: {CTRL}px; max-height: {CTRL}px; padding: 0 6px; border: 2px solid transparent;
+                  border-radius: 6px; background: transparent; }}
     QToolButton:hover {{ background: {c['hover']}; }}
     QToolButton:pressed, QToolButton:checked {{ background: {c['panel2']}; }}
     QToolButton:disabled {{ color: {c['muted']}; }}
-    QToolButton:focus {{ border: 2px solid {c['accent']}; }}
+    QToolButton:focus {{ border-color: {c['accent']}; }}
     QToolButton::menu-indicator {{ image: none; width: 0; }}
     QToolButton[popupMode="1"] {{ padding-right: 20px; }}
     QToolButton::menu-button {{ border: none; width: 16px; border-left: 1px solid {c['border']}; }}
@@ -154,13 +181,15 @@ def stylesheet() -> str:
                        border-radius: {PLAY // 2}px; background: {c['accent']}; padding: 0; }}
     QToolButton#play:hover {{ background: {c['accent_hover']}; }}
     QToolButton#play:disabled {{ background: {c['panel2']}; }}
-    QToolButton#play:focus, QToolButton#primary:focus {{ border: 2px solid {c['text']}; }}
-    QToolButton#small {{ min-height: {SMALL}px; max-height: {SMALL}px; min-width: {SMALL}px; padding: 0 4px;
+    QToolButton#play:focus, QToolButton#primary:focus {{ border-color: {c['text']}; }}
+    QToolButton#small {{ min-height: {SMALL}px; max-height: {SMALL}px; min-width: {SMALL}px; padding: 0 2px;
                         border-radius: 4px; }}
-    QToolBar QToolButton:checked {{ background: {c['panel2']}; border: 1px solid {c['accent']}; }}
+    QToolBar QToolButton:checked {{ background: {c['panel2']}; border-color: {c['accent']}; }}
     QWidget#modeSeg {{ border: 1px solid {c['border']}; border-radius: 8px; }}
-    QToolButton#modeBtn {{ border: none; border-radius: 7px; padding: 0 12px; }}
-    QToolButton#modeBtn:checked {{ background: {c['accent']}; color: white; font-weight: 600; border: none; }}
+    QToolButton#modeBtn {{ border: 2px solid transparent; border-radius: 7px; padding: 0 10px; }}
+    QToolButton#modeBtn:checked {{ background: {c['accent']}; color: white; font-weight: 600;
+                                  border-color: {c['accent']}; }}
+    QToolButton#modeBtn:focus {{ border-color: {c['text']}; }}
     QLabel#readout {{ background: {c['panel2']}; border-radius: 5px; padding: 2px 8px; }}
     QPushButton {{ min-height: {CTRL}px; padding: 0 12px; border: 1px solid {c['border']}; border-radius: 6px;
                   background: {c['panel2']}; }}
@@ -171,7 +200,29 @@ def stylesheet() -> str:
     QPushButton#primary:disabled {{ background: {c['panel2']}; color: {c['muted']}; }}
     QComboBox, QSpinBox, QDoubleSpinBox, QLineEdit {{ min-height: {SMALL + 4}px; padding: 0 6px;
         border: 1px solid {c['border']}; border-radius: 6px; background: {c['panel2']}; }}
-    QComboBox:hover, QSpinBox:hover, QLineEdit:hover {{ border-color: {c['muted']}; }}
+    QComboBox:hover, QSpinBox:hover, QDoubleSpinBox:hover, QLineEdit:hover {{ border-color: {c['muted']}; }}
+    QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QLineEdit:focus {{ border-color: {c['accent']}; }}
+    QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 20px;
+        border: none; }}
+    QComboBox::down-arrow {{ {img(down)} width: 12px; height: 12px; }}
+    QComboBox::down-arrow:on {{ {img(up)} }}
+    QComboBox QAbstractItemView {{ background: {c['panel']}; border: 1px solid {c['border']}; border-radius: 6px;
+        padding: 4px; selection-background-color: {c['hover']}; selection-color: {c['text']}; outline: none; }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button, QSpinBox::down-button, QDoubleSpinBox::down-button {{
+        subcontrol-origin: border; width: 18px; border: none; background: transparent; }}
+    QSpinBox::up-button, QDoubleSpinBox::up-button {{ subcontrol-position: top right; }}
+    QSpinBox::down-button, QDoubleSpinBox::down-button {{ subcontrol-position: bottom right; }}
+    QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover, QSpinBox::down-button:hover,
+    QDoubleSpinBox::down-button:hover {{ background: {c['hover']}; border-radius: 4px; }}
+    QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{ {img(up)} width: 10px; height: 10px; }}
+    QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{ {img(down)} width: 10px; height: 10px; }}
+    QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+    QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+    QScrollBar::handle:vertical {{ background: {c['border']}; border-radius: 3px; min-height: 28px; margin: 0 1px; }}
+    QScrollBar::handle:horizontal {{ background: {c['border']}; border-radius: 3px; min-width: 28px; margin: 1px 0; }}
+    QScrollBar::handle:hover {{ background: {c['muted']}; }}
+    QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
+    QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
     QSpinBox#frame {{ min-width: 72px; }}
     QMenu {{ background: {c['panel']}; border: 1px solid {c['border']}; padding: 4px; }}
     QMenu::item {{ padding: 6px 24px 6px 12px; border-radius: 4px; }}
@@ -208,8 +259,11 @@ def stylesheet() -> str:
         background: {c['panel2']}; }}
     QCheckBox::indicator {{ border-radius: 3px; }}
     QRadioButton::indicator {{ border-radius: 8px; }}
-    QCheckBox::indicator:checked, QRadioButton::indicator:checked {{ background: {c['accent']};
-        border: 1px solid {c['accent']}; }}
+    QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {c['text']}; }}
+    QCheckBox::indicator:checked {{ background: {c['accent']}; border: 1px solid {c['accent']}; {img(check)} }}
+    QRadioButton::indicator:checked {{ border: 1px solid {c['accent']};
+        background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #ffffff, stop:0.38 #ffffff,
+                                    stop:0.46 {c['accent']}, stop:1 {c['accent']}); }}
     QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ border-color: {c['border']}; }}
     QFrame#toast {{ background: {c['panel2']}; border: 1px solid {c['border']}; border-radius: 13px; }}
     QWidget#welcome, QWidget#videoArea {{ background: {c['video_bg']}; }}

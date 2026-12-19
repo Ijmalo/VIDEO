@@ -57,7 +57,10 @@ SHORTCUTS = [
                       (f"{MOD} + ← / →", "Fotograma clave anterior / siguiente"),
                       ("↑ / ↓", "1 segundo adelante / atrás"), ("Inicio / Fin", "Primer / último fotograma"),
                       ("Re Pág / Av Pág", "Cambio de escena anterior / siguiente"),
-                      (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"), ("L", "Repetir el tramo en bucle"),
+                      (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"),
+                      ("J / K / L", "Atrás / pausa / adelante (cada pulsación dobla la velocidad; con K pulsada, "
+                                    "fotograma a fotograma)"),
+                      (f"{MOD}+L", "Repetir el tramo en bucle"),
                       ("R", "Repetir los últimos segundos y volver al punto"),
                       ("Mantener S", "Cámara lenta mientras se mantiene pulsada"),
                       (f"{MOD}+R", "Reproducir hacia atrás / parar")]),
@@ -365,7 +368,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # (Antes «workspace/last» lo escribían a la vez la modalidad y los espacios de trabajo, y el programa
         # podía arrancar en un modo que no se había elegido.)
         from .services import cache as idx_cache, perf, scheduler as sched_mod
-        self.ui_mode = "pericial" if str(self.settings.value("ui/mode", "ver")) == "pericial" else "ver"
+        _m = str(self.settings.value("ui/mode", "ver"))
+        self.ui_mode = _m if _m in ("ver", "editar", "pericial") else "ver"
         self.modality = "analisis" if self.ui_mode == "pericial" else "vista"
         ops.MODE = "pericial" if self.ui_mode == "pericial" else "rapido"
         self.perf_key = str(self.settings.value("perf/profile", "auto") or "auto")
@@ -486,6 +490,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         v.swipeStep.connect(only_visible(self._swipe_step))
         v.zoomChanged.connect(only_visible(self._zoom_changed))
         v.seekSettled.connect(only_visible(self._seek_settled), Qt.QueuedConnection)
+        v.pauseChanged.connect(only_visible(self._tick), Qt.QueuedConnection)  # el refresco en pausa es lento
         v.magnifierChanged.connect(only_visible(lambda on: self._mag_changed(on)))
         self._views.append(v)
         return v
@@ -572,6 +577,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
         # zona de vídeo con capas: visor, pantalla de inicio y datos sobre el vídeo
         self.video_area = QWidget()
+        # los avisos siguen a la esquina del visor también cuando cambia sin cambiar la ventana (al mostrar u
+        # ocultar un panel; auditoría 0.11.1, U-02)
+        from .ui.feedback import ToastAnchorWatcher
+        self.video_area.installEventFilter(ToastAnchorWatcher(self))
         self.video_area.setObjectName("videoArea")
         self.video_area.setAttribute(Qt.WA_StyledBackground, True)
         grid = QGridLayout(self.video_area)
@@ -646,6 +655,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.timeline.seekRequested.connect(self.seek_now)
         self.timeline.scrubRequested.connect(self._scrub)
         self.timeline.rangeEdited.connect(self._range_dragged)
+        self.timeline.segmentClicked.connect(self._segment_clicked)
+        self.timeline.segmentEdit.connect(self._segment_edit)
+        self.timeline.segmentDelete.connect(self._segment_delete)
         v.addWidget(self.timeline)
 
         self.transport = _Transport()
@@ -728,7 +740,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.speed.setFocusPolicy(Qt.TabFocus)  # con el tabulador sí; con el ratón no roba las flechas
         self.speed.currentIndexChanged.connect(lambda _: setattr(self.p, "speed", self.speed.currentData()))
         rt.addWidget(self.speed)
-        self.loop_btn = _tb(icon="repeat", tip="Repetir el tramo en bucle (L)", checkable=True)
+        self.loop_btn = _tb(icon="repeat", tip=f"Repetir el tramo en bucle ({MOD}+L)", checkable=True)
         self.loop_btn.toggled.connect(self._apply_loop)
         self.loop_btn.setEnabled(False)  # hasta que haya un tramo
         rt.addWidget(self.loop_btn)
@@ -750,7 +762,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         rt.addWidget(self.fs_btn)
         self._build_jog(None)
         self.transport.set_jog(self.jog)
-        per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
+        per = lambda: getattr(self, "ui_mode", "pericial") != "ver"  # noqa: E731  (Editar y Pericial)
         for wdg in (self.delta_chip, self.type_chip):
             sp = wdg.sizePolicy()
             sp.setRetainSizeWhenHidden(False)
@@ -797,7 +809,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.photo_zoom = self._readout("—", "Escala actual: píxeles de pantalla por cada 100 píxeles del original",
                                         "Ajustada · 00000 % ·R")
         h.addWidget(self.photo_zoom)
-        per = lambda: getattr(self, "ui_mode", "pericial") == "pericial"  # noqa: E731
+        per = lambda: getattr(self, "ui_mode", "pericial") != "ver"  # noqa: E731  (Editar y Pericial)
         # la escala va primero (la más útil); si la ventana es muy estrecha también se pliega
         for w, ok in ((self.photo_zoom, lambda: True), (self.photo_size, per)):
             sp = w.sizePolicy()
@@ -942,6 +954,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         for key, text, icon, tip in (
                 ("ver", "Ver", "eye", "Modo Ver: abrir, recorrer, ampliar y reproducir, sin nada más en pantalla. "
                                       f"No se calcula nada en segundo plano ({MOD}+1)"),
+                ("editar", "Editar", "scissors", "Modo Editar: recortar, ajustar, exportar y convertir con la "
+                                                 "tarjeta gráfica, sin análisis automáticos ni herramientas del "
+                                                 f"caso ({MOD}+3)"),
                 ("pericial", "Pericial", "scale", "Modo Pericial: huella, índice exacto, procesamiento exacto "
                                                   f"por procesador y todas las herramientas del caso ({MOD}+2)")):
             b = _tb(text, icon, tip, name="modeBtn", checkable=True)
@@ -1091,7 +1106,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.case_btn = _tb("Caso  ▾", "folder-cog", "Carpeta del caso y registro de cadena de custodia")
         self.case_btn.setMenu(m_case)
         self.case_btn.setPopupMode(QToolButton.InstantPopup)
-        self._pericial_tb.append(tb.addWidget(self.case_btn))
+        self._case_tb = tb.addWidget(self.case_btn)  # solo en Pericial (en Editar no hay caso a la vista)
 
         # paneles y atajos
         spacer = QWidget()
@@ -1462,7 +1477,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 hidden_now.append(prefer)
             if prefer is None:  # ¿hay sitio para volver a mostrar lo que se ocultó automáticamente?
                 for k in [k for k in ("right", "left") if k in self._auto_hidden]:
-                    if k == "right" and self.ui_mode != "pericial":
+                    if k == "right" and self.ui_mode == "ver":
                         self._auto_hidden.discard(k)
                         continue
                     dock, setter = panels[k]
@@ -1757,6 +1772,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.seg_list = QListWidget()
         self.seg_list.setMaximumHeight(120)
         self.seg_list.itemDoubleClicked.connect(lambda it: self.goto_frame(self.segments[self.seg_list.row(it)][0]))
+        self.seg_list.currentRowChanged.connect(
+            lambda r: self.timeline.set_segments(self.timeline.segments, r if r >= 0 else None))
         lay.addWidget(self.seg_list)
         row = QHBoxLayout()
         add = QPushButton("  Añadir tramo")
@@ -1943,13 +1960,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.ui_mode_acts = {}
         g_ui = QActionGroup(self)
         for key, text, sc in (("ver", "Ver: solo mirar, sin análisis ni herramientas del caso", "Ctrl+1"),
+                              ("editar", "Editar: recortar, ajustar y exportar con la tarjeta gráfica", "Ctrl+3"),
                               ("pericial", "Pericial: análisis, huella y todas las herramientas", "Ctrl+2")):
             a = um.addAction(text, lambda k=key: self.set_ui_mode(k), sc)
             a.setCheckable(True)
             g_ui.addAction(a)
             self.ui_mode_acts[key] = a
         um.addSeparator()
-        um.addAction("¿Qué cambia entre los dos modos?", self.show_mode_help)
+        um.addAction("¿Qué cambia entre los modos?", self.show_mode_help)
         um.addAction("Restablecer la distribución de los paneles", self.reset_layout)
         dm = v.addMenu("Densidad de la interfaz")
         g9 = QActionGroup(self)
@@ -2789,6 +2807,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.in_f = self.out_f = None
         self.segments = []
         self.seg_list.clear()
+        self.timeline.set_segments([])
         self.scenes = []
         self.timeline.set_scenes([])
         self.events = []
@@ -3234,6 +3253,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if getattr(self, "meas", None):
             self.meas = {k: m(v) for k, v in self.meas.items()}
         self.segments = [(m(x), m(y)) for x, y in (self.segments or []) if m(x) is not None and m(y) is not None]
+        if self.segments or self.timeline.segments:
+            self._refresh_segments()
 
     def _update_file_meta(self):
         info = self.state.info or {}
@@ -3361,8 +3382,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return -1
         return self.state.index.frame_at(t)
 
+    def _tick_rate(self, paused: bool):
+        """Ritmo del refresco: 50 por segundo reproduciendo (cabezal fluido, antes 20) y 8 en pausa o con la
+        ventana minimizada (casi sin gasto en reposo; auditoría 0.11.1, R-02). Un salto o un cambio de pausa
+        refresca al momento."""
+        ms = 125 if (paused or self.isMinimized()) else 20
+        if self.timer.interval() != ms:
+            self.timer.setInterval(ms)
+
     def _tick(self):
+        if getattr(self, "_closing", False):
+            return
         if not self.state.path:
+            self._tick_rate(True)
             return
         self._hw_n = getattr(self, "_hw_n", 0) + 1
         if self._hw_n % 20 == 1:
@@ -3372,6 +3404,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             paused = self.p.pause
         except Exception:
             return
+        self._tick_rate(bool(paused))
         self._reverse_tick(paused)
         if getattr(self, "_replay_until", None) is not None:
             self._check_replay(self._time())
@@ -3516,6 +3549,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._seek_settled()
 
     def _seek_settled(self):
+        QTimer.singleShot(0, self._tick)  # posición nueva al momento aunque el refresco en pausa sea lento
         self._seek_guard.stop()
         self._step_poll.stop()
         self._step_target = None
@@ -3701,7 +3735,40 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if e.key() == Qt.Key_S and not e.isAutoRepeat():
             self._slow_hold(False)
             return
+        if e.key() == Qt.Key_K and not e.isAutoRepeat():
+            self._k_down = False
+            return
         super().keyReleaseEvent(e)
+
+    def _jkl_key(self, k, repeat: bool):
+        """Transporte J / K / L de los editores de vídeo (auditoría 0.11.1, U-03): L adelante y cada pulsación
+        dobla la velocidad (1×, 2×, 4×, 8×); J igual hacia atrás; K pausa. Con K pulsada, J y L van fotograma a
+        fotograma. El bucle del tramo pasa a {MOD}+L."""
+        if not self.state.path or self.state.is_image:
+            return
+        if k == Qt.Key_K:
+            if not repeat:
+                self._k_down = True
+                self._jkl = 0.0
+                self._on_shuttle(0.0)
+            return
+        sign = 1 if k == Qt.Key_L else -1
+        if getattr(self, "_k_down", False):
+            self.step(sign)
+            return
+        if repeat:
+            return
+        cur = getattr(self, "_jkl", 0.0)
+        try:
+            playing = not self.p.pause
+        except Exception:
+            playing = False
+        if not playing:
+            cur = 0.0
+        nxt = sign * 1.0 if cur * sign <= 0 else max(-8.0, min(8.0, cur * 2))
+        self._jkl = nxt
+        self._on_shuttle(nxt)
+        toast(self, f"{'Adelante' if nxt > 0 else 'Atrás'} {abs(nxt):g}×", "J / L cambian la velocidad, K pausa.")
 
     def goto_event(self, kind: str, d: int):
         """Congelación (imagen repetida) o discontinuidad (salto de tiempo) siguiente / anterior."""
@@ -3811,25 +3878,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         solo se recordaba el derecho: auditoría 0.10.1, U08)."""
         if self.isFullScreen():
             self.showNormal() if not self._fs_restore.get("max") else self.showMaximized()
-            self.toolbar.show()
-            self.statusBar().show()
-            st = self._fs_restore.get("state")
-            if st is not None:
-                self.restoreState(st, self.LAYOUT_VERSION)
-            for d, on in self._fs_restore.get("docks", []):
-                try:
-                    d.setVisible(on)
-                except RuntimeError:
-                    pass
-            self.files_btn.setChecked(self.files_dock.isVisible())
-            self._set_right_shown(self.dock.isVisible())
-            if "left_tab" in self._fs_restore:
-                self.left_tabs.setCurrentIndex(self._fs_restore["left_tab"])
-            if "side_tab" in self._fs_restore:
-                self.tabs.setCurrentIndex(self._fs_restore["side_tab"])
-            if not IS_MAC:
-                self.menuBar().show()
-            self._fs_icons(False)
+            self._restore_after_fullscreen()
         else:
             docks = self._aux_docks()
             self._fs_restore = {"max": self.isMaximized(), "state": self.saveState(self.LAYOUT_VERSION),
@@ -3845,6 +3894,30 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self._fs_icons(True)
         from .ui.feedback import _relayout
         QTimer.singleShot(150, lambda: _relayout(self))
+
+    def _restore_after_fullscreen(self):
+        """Vuelve a poner lo que había antes de la pantalla completa: barras, paneles, pestañas. La usan el
+        botón de la aplicación y el del sistema (el verde de macOS; antes este mostraba el panel derecho aunque
+        estuviera en modo Ver y dejaba oculto el izquierdo: auditoría 0.11.1, F-10)."""
+        self.toolbar.show()
+        self.statusBar().show()
+        st = self._fs_restore.get("state")
+        if st is not None:
+            self.restoreState(st, self.LAYOUT_VERSION)
+        for d, on in self._fs_restore.get("docks", []):
+            try:
+                d.setVisible(on)
+            except RuntimeError:
+                pass
+        self.files_btn.setChecked(self.files_dock.isVisible())
+        self._set_right_shown(self.dock.isVisible())
+        if "left_tab" in self._fs_restore:
+            self.left_tabs.setCurrentIndex(self._fs_restore["left_tab"])
+        if "side_tab" in self._fs_restore:
+            self.tabs.setCurrentIndex(self._fs_restore["side_tab"])
+        if not IS_MAC:
+            self.menuBar().show()
+        self._fs_icons(False)
 
     def _fs_icons(self, full: bool):
         name = "minimize" if full else "maximize"
@@ -3985,11 +4058,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.mark_in()
         elif k == Qt.Key_O and not ctrl:
             self.mark_out()
-        elif k == Qt.Key_L:
+        elif k == Qt.Key_L and ctrl:
             if self._range():
                 self.loop_btn.toggle()
             else:
                 self._apply_loop(True)  # explica que falta el tramo; no marca nada
+        elif k in (Qt.Key_J, Qt.Key_K, Qt.Key_L) and not big:
+            self._jkl_key(k, e.isAutoRepeat())
         elif k == Qt.Key_A and not ctrl:
             self.mark_measure("a")
         elif k == Qt.Key_B and not ctrl:
@@ -4021,6 +4096,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._adj_timer.start()
 
     def _apply_filters_now(self):
+        if getattr(self, "_closing", False):
+            return
         self._update_status_chips()
         self._adj_note()
         self._apply_filters_now2()
@@ -4990,12 +5067,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if b - a > 60 and QMessageBox.question(self, "GIF animado", f"El tramo dura {b - a:.0f} s y el GIF será muy "
                                                                     "grande. ¿Continuar?") != QMessageBox.Yes:
             return
-        fps, ok = QInputDialog.getInt(self, "GIF animado", "Fotogramas por segundo:", 10, 1, 30)
-        if not ok:
+        from .dialogs.quick_form import ask_form
+        v = ask_form(self, "GIF animado", [("fps", "Fotogramas por segundo:", "int", (10, 1, 30, 1, "")),
+                                           ("width", "Ancho máximo:", "int", (640, 120, 1920, 40, " px"))],
+                     f"Tramo de {b - a:.1f} s. Menos fotogramas por segundo o menos ancho = GIF más ligero.")
+        if v is None:
             return
-        width, ok = QInputDialog.getInt(self, "GIF animado", "Ancho máximo (px):", 640, 120, 1920, 40)
-        if not ok:
-            return
+        fps, width = v["fps"], v["width"]
         out = ask_file(self, self.case.sub("fotogramas") / f"{Path(self.state.path).stem}_f{r[0]:06d}-f{r[1]:06d}.gif",
                        "Guardar GIF animado")
         if out is None:
@@ -5013,14 +5091,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         files = sorted(files, key=lambda f: [int(t) if t.isdigit() else t.lower()
                                              for t in re.split(r"(\d+)", Path(f).name)])
-        fps, ok = QInputDialog.getDouble(self, "Imágenes a vídeo", f"{len(files)} imágenes. Fotogramas por segundo:",
-                                         25.0, 0.1, 240.0, 3)
-        if not ok:
-            return
+        from .dialogs.quick_form import ask_form
         presets = ops.available_presets()
-        preset, ok = QInputDialog.getItem(self, "Imágenes a vídeo", "Perfil:", presets, 0, False)
-        if not ok:
+        v = ask_form(self, "Imágenes a vídeo", [("fps", "Fotogramas por segundo:", "float", (25.0, 0.1, 240.0, 3, "")),
+                                               ("preset", "Perfil:", "choice", (presets, 0))],
+                     f"{len(files)} imágenes, en orden natural de nombre.")
+        if v is None:
             return
+        fps, preset = v["fps"], v["preset"]
         out = ask_file(self, self.case.sub("recodificados") / (Path(files[0]).stem + "_secuencia"
                                                              + ops.ENCODE_PRESETS[preset]["ext"]), "Guardar vídeo")
         if out is None:
@@ -5067,12 +5145,54 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.segments.pop(row)
             self._refresh_segments()
 
-    def _refresh_segments(self):
+    def _refresh_segments(self, selected: int | None = None):
         idx = self.state.index
         self.seg_list.clear()
+        spans = []
         for n, (a, b) in enumerate(self.segments):
-            ta, tb = idx.times[a], idx.times[b] + idx.duration_of(b)
+            try:
+                ta, tb = idx.times[a], idx.times[b] + idx.duration_of(b)
+            except (IndexError, TypeError):
+                continue
+            spans.append((ta, tb))
             self.seg_list.addItem(f"{n + 1}.  {a}–{b}   ({human_time(ta)} · {tb - ta:.2f} s)")
+        self.timeline.set_segments(spans, selected)
+        if selected is not None and 0 <= selected < self.seg_list.count():
+            self.seg_list.setCurrentRow(selected)
+
+    def _segment_clicked(self, n: int):
+        """Clic en un segmento de la línea de tiempo: queda elegido también en la lista del panel."""
+        if 0 <= n < self.seg_list.count():
+            self.seg_list.setCurrentRow(n)
+
+    def _segment_edit(self, n: int):
+        """Doble clic en un segmento: pasa a ser el tramo (con sus asas) para ajustarlo y volver a añadirlo."""
+        if not (0 <= n < len(self.segments)):
+            return
+        a, b = self.segments.pop(n)
+        self._refresh_segments()
+        self.in_f, self.out_f = a, b
+        self._update_range()
+        self.goto_frame(a)
+        toast(self, f"Segmento {n + 1} en edición", "Ajuste las asas naranjas y pulse «Añadir tramo» para "
+                                                   "volver a guardarlo. Ctrl+Z lo deshace.")
+        if hasattr(self, "push_undo"):
+            self.push_undo("Editar segmento", lambda: self._segment_restore(n, a, b), lambda: None)
+
+    def _segment_restore(self, n, a, b):
+        self.segments.insert(min(n, len(self.segments)), (a, b))
+        self.segments.sort()
+        self._refresh_segments()
+
+    def _segment_delete(self, n: int):
+        if not (0 <= n < len(self.segments)):
+            return
+        a, b = self.segments.pop(n)
+        self._refresh_segments()
+        toast(self, f"Segmento {n + 1} quitado", "Ctrl+Z lo vuelve a poner.")
+        if hasattr(self, "push_undo"):
+            self.push_undo("Quitar segmento", lambda: self._segment_restore(n, a, b),
+                           lambda: self._segment_delete(min(n, len(self.segments) - 1)))
 
     def export_segments(self):
         if not self._need_video():
@@ -5469,12 +5589,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         "<b>Ver</b>: para mirar fotos y vídeos sin distracciones. Solo se ven la lista de archivos, la imagen y "
         "la barra de reproducción o de la foto. Al abrir un archivo no se calcula nada en segundo plano y la "
         "tarjeta gráfica decodifica y codifica (más rápido).<br><br>"
+        "<b>Editar</b>: para recortar, ajustar la imagen, exportar y convertir con agilidad. Se ven el panel "
+        "derecho, el editor de marcas, las exportaciones y el trabajo en lote, sin marcadores ni caso a la vista. "
+        "No se calcula nada al abrir cada archivo: la huella y el índice se calculan cuando se exporta (y quedan "
+        "en el registro de custodia). La tarjeta gráfica decodifica y codifica.<br><br>"
         "<b>Pericial</b>: el trabajo de caso. Al abrir cada archivo se calculan la huella SHA-256, el índice "
         "exacto de fotogramas y la cadencia; se ven el panel derecho (Imagen, Archivo, Tramo, Medir), los "
         "marcadores, la ficha técnica, el editor de marcas, las exportaciones, el trabajo en lote y el caso. "
         "Las copias se decodifican y codifican por procesador, con resultado reproducible en cualquier "
         "equipo.<br><br>"
-        "Siempre por procesador, en los dos modos: el análisis de fotogramas, la exportación de fotogramas, las "
+        "Siempre por procesador, en los tres modos: el análisis de fotogramas, la exportación de fotogramas, las "
         "huellas, el corte inteligente, los perfiles sin pérdida y los filtros que no existen para la gráfica."
         "<br><br>Cambiar de modo no recarga nada: se conservan archivo, posición, zoom, ajustes y tramos. Cada "
         "anotación del registro de custodia indica el modo en que se hizo.")
@@ -5494,10 +5618,23 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         "Desfase de audio…", "Desfase de subtítulos…", "Deshacer cambio de ajustes", "Rehacer cambio de ajustes",
     }
 
+    # Lo que también se ve en modo Editar (lo de editar y ver la imagen; no lo del caso ni lo que necesita el
+    # análisis completo)
+    _EDIT_MENUS = {"Subtítulos"}
+    _EDIT_ACTIONS = {
+        "Ficha técnica", "Comparar original y ajustada…", "Histograma", "Detectar cambios de escena",
+        "Cambio de escena siguiente", "Cambio de escena anterior", "Detectar imagen negra",
+        "Detectar imagen congelada", "Detectar silencios", "Lista de eventos detectados…", "Mostrar panel lateral",
+        "Guardar copia con el desfase de audio aplicado…", "Sustituir o añadir audio (copia)…",
+        "Normalizar sonoridad (copia para escuchar)…", "Desfase de audio…", "Desfase de subtítulos…",
+        "Deshacer cambio de ajustes", "Rehacer cambio de ajustes", "Comparar con otro vídeo…",
+        "Terminar comparación",
+    }
+
     def set_ui_mode(self, mode: str, quiet: bool = False, startup: bool = False):
         """Ver ⇄ Pericial sin recargar nada. El modo decide lo que se ve (_apply_ui_mode), lo que se calcula
         al abrir cada archivo (modalidad) y cómo se procesa (tarjeta gráfica o procesador)."""
-        if mode not in ("ver", "pericial"):
+        if mode not in ("ver", "editar", "pericial"):
             return
         changed = mode != getattr(self, "ui_mode", None) or startup
         self.ui_mode = mode
@@ -5512,10 +5649,17 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.set_modality("analisis" if per else "vista")
         self._apply_ui_mode(startup=startup)
         if changed and not quiet:
-            toast(self, "Modo Pericial" if per else "Modo Ver",
-                  "Huella, índice exacto, procesamiento por procesador y todas las herramientas del caso."
-                  if per else "Solo mirar: sin análisis en segundo plano ni herramientas del caso. "
-                              f"{MOD}+2 vuelve a Pericial.")
+            toast(self, {"pericial": "Modo Pericial", "editar": "Modo Editar", "ver": "Modo Ver"}[mode],
+                  {"pericial": "Huella, índice exacto, procesamiento por procesador y todas las herramientas del "
+                               "caso.",
+                   "editar": "Recortar, ajustar, exportar y convertir con la tarjeta gráfica. Sin análisis "
+                             "automáticos: la huella se calcula al exportar.",
+                   "ver": f"Solo mirar: sin análisis en segundo plano ni herramientas del caso. {MOD}+3 "
+                          f"para editar, {MOD}+2 para Pericial."}[mode])
+
+    def tools_mode(self) -> bool:
+        """Editar o Pericial: herramientas de edición y exportación a la vista (U-01)."""
+        return getattr(self, "ui_mode", "pericial") in ("editar", "pericial")
 
     def _left_key(self) -> str:
         return f"ui/{self.ui_mode}/left"
@@ -5526,9 +5670,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not hasattr(self, "files_dock"):
             return
         per = self.ui_mode == "pericial"
+        tools = self.ui_mode != "ver"  # Editar: todo lo de editar y exportar, sin el caso (U-01)
         # barra superior
         for a in self._pericial_tb:
-            a.setVisible(per)
+            a.setVisible(tools)
+        if hasattr(self, "_case_tb"):
+            self._case_tb.setVisible(per)
         self._apply_mode()  # botones de vídeo o de foto según lo abierto (y el modo)
         # panel izquierdo: Archivos siempre; Marcadores solo en Pericial
         self.left_tabs.setTabVisible(1, per)
@@ -5536,12 +5683,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.left_tabs.setCurrentIndex(0)
         narrow = (self.screen().availableGeometry().width() if self.screen() else 1600) < 1280
         lv = str(self.settings.value(self._left_key(), "auto"))
-        show_left = lv == "true" or (lv == "auto" and not (narrow and per))
+        show_left = lv == "true" or (lv == "auto" and not (narrow and tools))
         self.files_dock.setVisible(show_left)
         self.files_btn.setChecked(show_left)
-        # panel derecho: en Pericial siempre visible al entrar; en Ver nunca
-        self.panel_act.setEnabled(per)
-        if per:
+        # panel derecho: en Pericial y Editar siempre visible al entrar; en Ver nunca
+        self.panel_act.setEnabled(tools)
+        if tools:
             self.dock.show()
             self.panel_act.setChecked(True)
             QTimer.singleShot(0, self._fit_side_panel)
@@ -5553,13 +5700,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             if getattr(self, "_info_dlg", None) is not None:
                 self._info_dlg.hide()
         # barras inferiores y de estado
-        for w in (self.case_lbl, self.idx_chip, self.hw_lbl):
-            w.setVisible(per)
+        self.case_lbl.setVisible(per)
+        for w in (self.idx_chip, self.hw_lbl):
+            w.setVisible(tools)
         self._update_status_chips()
         if hasattr(self, "photo_bar"):
             self.photo_bar.relayout()
         if getattr(self, "snap_btn", None) is not None:
-            self.snap_btn.setVisible(per)
+            self.snap_btn.setVisible(tools)
         if hasattr(self, "transport"):
             self.transport.relayout()  # lecturas opcionales según el modo y el ancho
         if not per and hasattr(self, "dup_chip"):
@@ -5567,16 +5715,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # menús: lo pericial se oculta (y sus atajos dejan de funcionar)
         mb = self.menuBar()
         for top in mb.actions():
-            self._mode_menu_visibility(top, per)
+            self._mode_menu_visibility(top, self.ui_mode)
         self._menu_state()
         self._auto_hidden.clear()
         QTimer.singleShot(0, self._fit_to_screen)
 
-    def _mode_menu_visibility(self, act: QAction, per: bool):
+    def _mode_menu_visibility(self, act: QAction, mode):
+        if isinstance(mode, bool):  # compatibilidad: True = Pericial
+            mode = "pericial" if mode else "ver"
+        per = mode == "pericial"
+        edit = mode == "editar"
         text = act.text().replace("&", "")
         menu = act.menu()
         if menu is not None:
-            hide = text in self._PERICIAL_MENUS and not per
+            hide = text in self._PERICIAL_MENUS and not per and not (edit and text in self._EDIT_MENUS)
             act.setVisible(not hide)
             for sub in menu.actions():
                 if hide:
@@ -5585,16 +5737,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                         for x in sub.menu().actions():
                             x.setVisible(False)
                 else:
-                    self._mode_menu_visibility(sub, per)
+                    self._mode_menu_visibility(sub, mode)
             return
         if text in self._PERICIAL_ACTIONS:
-            act.setVisible(per)
+            act.setVisible(per or (edit and text in self._EDIT_ACTIONS))
         elif not act.isSeparator():
             act.setVisible(True)
 
     def reset_layout(self):
         """Vuelve a la distribución de paneles de fábrica en los dos modos."""
-        for k in ("windowState", "ui/ver/left", "ui/pericial/left", "files/visible"):
+        for k in ("windowState", "ui/ver/left", "ui/editar/left", "ui/pericial/left", "files/visible"):
             self.settings.remove(k)
         if getattr(self, "histogram_dock", None) is not None:
             self.histogram_dock.hide()
@@ -5702,7 +5854,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return False
 
     def show_mode_help(self):
-        QMessageBox.information(self, "Modos Ver y Pericial", self.MODE_HELP)
+        QMessageBox.information(self, "Modos Ver, Editar y Pericial", self.MODE_HELP)
 
     def set_work_mode(self, mode: str):
         """Cómo se procesa: «rapido» (tarjeta gráfica) o «pericial» (procesador). Va con el modo."""
@@ -5744,7 +5896,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if self.isVisible():
             QTimer.singleShot(0, self._fit_to_screen)  # bienvenida, foto y vídeo no miden lo mismo
         self.photo_bar.setVisible(img)
-        per = getattr(self, "ui_mode", "pericial") == "pericial"
+        per = self.tools_mode()  # Editar y Pericial
         for a in self._video_tb:
             a.setVisible(per and not img)
         for a in self._photo_tb:
@@ -6079,14 +6231,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                                            "*.mov *.mkv);;Todos (*)")
         if not f:
             return
-        mode, ok = QInputDialog.getItem(self, "Sustituir o añadir audio", "Qué hacer:",
-                                        ["Sustituir el audio original", "Añadir como pista adicional"], 0, False)
-        if not ok:
+        from .dialogs.quick_form import ask_form
+        v = ask_form(self, "Sustituir o añadir audio",
+                     [("mode", "Qué hacer:", "choice", (["Sustituir el audio original", "Añadir como pista adicional"],
+                                                       0)),
+                      ("off", "Desfase del audio nuevo:", "float", (0.0, -600000.0, 600000.0, 1, " ms"))],
+                     f"Audio nuevo: {Path(f).name}. Desfase positivo = suena más tarde.")
+        if v is None:
             return
-        off, ok = QInputDialog.getDouble(self, "Sustituir o añadir audio", "Desfase del audio nuevo (ms):", 0,
-                                         -600000, 600000, 1)
-        if not ok:
-            return
+        mode, off = v["mode"], v["off"]
         m = "replace" if mode.startswith("Sustituir") else "add"
         ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
         out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_audio_{m}{ext}",
@@ -6477,7 +6630,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             try:
                 txt = (f"{ok} Disponibles: " + "; ".join(found)) if found else \
                       f"{no} Este equipo no tiene codificadores por hardware compatibles"
-                t.setItem(5, 1, QTableWidgetItem(txt))
+                # la fila «Codificar al exportar» (antes se escribía en la 5 y se perdía «Recodificar…»; F-09)
+                t.setItem(next(i for i, (k, _v) in enumerate(rows) if k == "Codificar al exportar"), 1,
+                          QTableWidgetItem(txt))
                 t.resizeRowsToContents()
             except RuntimeError:
                 pass
@@ -6568,6 +6723,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.settings.setValue("windowState", self.saveState(self.LAYOUT_VERSION))
         jobs.cancel_all()
         self.timer.stop()
+        # nada pendiente puede hablar ya con los reproductores cerrados (un ajuste de imagen en cola llegaba a
+        # mpv ya terminado y cerraba el programa de golpe)
+        self._closing = True
+        for t in (getattr(self, "_adj_timer", None),):
+            if t is not None:
+                t.stop()
         for v in list(self._views):
             v.shutdown()
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -6576,10 +6737,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def event(self, e):
         if e.type() == QEvent.WindowStateChange and not self.isFullScreen() and self.toolbar.isHidden():
             # salida de pantalla completa con el botón del sistema (p. ej. el verde de macOS)
-            self.toolbar.show()
-            self.statusBar().show()
-            self.dock.setVisible(getattr(self, "_fs_restore", {}).get("dock", True))
-            if not IS_MAC:
-                self.menuBar().show()
-            self._fs_icons(False)
+            self._restore_after_fullscreen()
+            from .ui.feedback import _relayout
+            QTimer.singleShot(150, lambda: _relayout(self))
         return super().event(e)

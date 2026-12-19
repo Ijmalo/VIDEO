@@ -28,6 +28,8 @@ class FilesPanel(QWidget):
     openRequested = Signal(object, bool)  # (MediaEntry, fijar en pestaña propia)
     listChanged = Signal()
 
+    _manual_before: bool | None = None  # tipo de orden antes del último cambio (para deshacerlo)
+
     def __init__(self, scheduler, settings, parent=None, icon_fn=None):
         super().__init__(parent)
         self.sched = scheduler
@@ -476,6 +478,13 @@ class FilesPanel(QWidget):
     def _double(self, ix):
         e = self.entry_at(ix)
         if e is not None:
+            # «doubleClicked» y «activated» llegan los dos en un mismo doble clic (Windows, Linux): se abre
+            # una sola vez (auditoría 0.11.1, F-11)
+            import time
+            now = time.monotonic()
+            if getattr(self, "_last_double", (None, 0.0))[0] == e.id and now - self._last_double[1] < 0.4:
+                return
+            self._last_double = (e.id, now)
             self._open_timer.stop()
             self.current_id = e.id
             self.openRequested.emit(e, True)
@@ -588,8 +597,10 @@ class FilesPanel(QWidget):
         return None
 
     def edge(self, last: bool) -> MediaEntry | None:
-        vis = self.visible()
-        for e in (reversed(vis) if last else vis):
+        # recorre desde el extremo sin construir la lista entera de visibles (R-05)
+        n = self.proxy.rowCount()
+        for j in (range(n - 1, -1, -1) if last else range(n)):
+            e = self._vis_entry(j)
             e.refresh_stat()
             if not e.missing:
                 return e
@@ -705,10 +716,16 @@ class FilesPanel(QWidget):
         if not moving:
             return
         before = [e.id for e in self.model.entries]
+        self._manual_before = self.model.manual_order
         anchor = next((i for i in vis_ids[row:] if i not in set(moving)), None)
         rest = [i for i in vis_ids if i not in set(moving)]
         pos = rest.index(anchor) if anchor is not None else len(rest)
-        order = rest[:pos] + moving + rest[pos:]
+        new_vis = rest[:pos] + moving + rest[pos:]
+        # con un filtro o una búsqueda solo se reordenan los visibles, en los huecos que ya ocupaban: los
+        # ocultos se quedan en su sitio (auditoría 0.11.1, F-03: antes pasaban todos al final)
+        vis_set = set(vis_ids)
+        it = iter(new_vis)
+        order = [next(it) if i in vis_set else i for i in before]
         if self.model.set_order(order):
             self._after_move(moving[0])
             self._select_ids(moving)
@@ -731,16 +748,30 @@ class FilesPanel(QWidget):
         if not hasattr(win, "push_undo"):
             return
         after_ids = [e.id for e in self.model.entries]
+        after_manual = self.model.manual_order
+        before_manual = self._manual_before if self._manual_before is not None else after_manual
+        self._manual_before = None
 
-        def restore(ids, put_back, take_out):
+        def restore(ids, put_back, take_out, manual):
             if put_back:
                 self.model.restore_entries(put_back)
             if take_out:
                 self.model.remove_ids({e.id for e in take_out})
             self.model.set_order(ids)
-            self._after_move(ids[0] if ids else None)
+            # se vuelve también al tipo de orden que había: deshacer en una lista en orden natural no la deja
+            # en orden manual para siempre (F-03)
+            self.model.manual_order = manual
+            if not manual:
+                self.model.resort()
+                self.table.sortByColumn(0, Qt.AscendingOrder)
+                self.proxy.invalidate()
+                self.select_id(ids[0] if ids else None, scroll=True)
+                self.listChanged.emit()
+            else:
+                self._after_move(ids[0] if ids else None)
             self._update_pos()
-        win.push_undo(label, lambda: restore(before_ids, removed, None), lambda: restore(after_ids, None, removed))
+        win.push_undo(label, lambda: restore(before_ids, removed, None, before_manual),
+                      lambda: restore(after_ids, None, removed, after_manual))
 
     def _after_move(self, eid):
         self.table.sortByColumn(-1, Qt.AscendingOrder)
@@ -754,6 +785,7 @@ class FilesPanel(QWidget):
         if not entries:
             return
         before = [e.id for e in self.model.entries]
+        self._manual_before = self.model.manual_order
         for e in entries:
             self.thumbs.forget(e.id)
         self.model.remove_ids({e.id for e in entries})

@@ -60,6 +60,7 @@ class ThumbCache(QObject):
         self.budget = budget
         self._img: OrderedDict[int, QImage] = OrderedDict()
         self._failed: set[int] = set()
+        self._pm: dict[int, object] = {}
         self._pending: OrderedDict[int, object] = OrderedDict()
         self.max_pending = 48
         self.enabled = True
@@ -67,11 +68,17 @@ class ThumbCache(QObject):
     def bytes(self) -> int:
         return sum(i.sizeInBytes() for i in self._img.values())
 
-    def get(self, entry) -> QImage | None:
+    def get(self, entry):
+        """Miniatura lista para pintar (QPixmap, convertida una sola vez: con QImage, Qt la convertía en cada
+        repintado al desplazar la lista; auditoría 0.11.1, R-05) o None mientras se calcula."""
         img = self._img.get(entry.id)
         if img is not None:
             self._img.move_to_end(entry.id)
-            return img
+            pm = self._pm.get(entry.id)
+            if pm is None:
+                from PySide6.QtGui import QPixmap
+                pm = self._pm[entry.id] = QPixmap.fromImage(img)
+            return pm
         if self.enabled and entry.id not in self._failed and entry.id not in self._pending and not entry.missing:
             self._request(entry)
         return None
@@ -95,8 +102,10 @@ class ThumbCache(QObject):
             self._failed.add(eid)
             return
         self._img[eid] = img
+        self._pm.pop(eid, None)
         while self.bytes() > self.budget and len(self._img) > 1:
-            self._img.popitem(last=False)
+            old, _i = self._img.popitem(last=False)
+            self._pm.pop(old, None)
         self.ready.emit(eid)
 
     def _fail(self, eid: int):
@@ -111,10 +120,12 @@ class ThumbCache(QObject):
     def clear(self):
         self.cancel_all()
         self._img.clear()
+        self._pm.clear()
         self._failed.clear()
 
     def forget(self, eid: int):
         self._img.pop(eid, None)
+        self._pm.pop(eid, None)
         self._failed.discard(eid)
 
 

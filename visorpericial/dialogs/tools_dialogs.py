@@ -211,6 +211,7 @@ class BatchEncodeDialog(_Base):
         form.addRow("Tamaño:", self.scale)
         from .ops_dialogs import VideoQualityRows
         self.qrows = VideoQualityRows(form)
+        self.qrows.bind(self.preset)
         self.deint = QCheckBox("Desentrelazar")
         form.addRow(self.deint)
         lay.addLayout(form)

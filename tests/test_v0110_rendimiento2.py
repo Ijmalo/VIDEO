@@ -366,6 +366,8 @@ def test_1_frame_sequence_cleaned_outside_delivery(tmp_path, dirty, monkeypatch)
     parents = []
     real = ops._clean_in_place
     monkeypatch.setattr(ops, "_clean_in_place", lambda p: parents.append(Path(p).parent) or real(p))
+    real_dir = ops._sanitize_dir  # 0.12.0: una sola llamada a ExifTool para toda la secuencia (R-04)
+    monkeypatch.setattr(ops, "_sanitize_dir", lambda d, e: parents.append(Path(d)) or real_dir(d, e))
     monkeypatch.setattr(ops, "sanitize_result", lambda r: pytest.fail("limpieza después de publicar"))
     res = _hashing(ops.export_sequence)(str(dirty), deliver, "img", ".jpg", 0.0, 0.1, 0, 0.04, count=3)
     assert len(res.outputs) == 3 and res.sanitized

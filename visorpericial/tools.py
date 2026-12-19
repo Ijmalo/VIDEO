@@ -56,6 +56,7 @@ def unbind_job() -> None:
 def _track(proc: subprocess.Popen) -> None:
     procs = getattr(_LOCAL, "procs", None)
     if procs is not None:
+        procs[:] = [p for p in procs if p.poll() is None]  # los ya terminados no se guardan (F-07)
         procs.append(proc)
         # si el trabajo ya estaba cancelado cuando se lanzó el proceso, se detiene enseguida
         c = getattr(_LOCAL, "cancelled", None)

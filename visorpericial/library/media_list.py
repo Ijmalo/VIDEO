@@ -232,7 +232,12 @@ class MediaListModel(QAbstractTableModel):
             e = self._by_path.get(ap)
             if e is None:
                 e = MediaEntry(ap)
-                e.refresh_stat()
+                hint = _STAT_HINT.pop(p, None) or _STAT_HINT.pop(ap, None)
+                if hint is not None:  # tamaño y fecha ya leídos al explorar, fuera de la interfaz (R-05)
+                    e.meta["size"], e.meta["mtime"] = hint
+                    e.missing = False
+                else:
+                    e.refresh_stat()
                 if self.classify_hook is not None:
                     self.classify_hook(e)  # clasificación guardada en el caso (favorito, estado, nota)
                 new.append(e)
@@ -577,6 +582,10 @@ class MediaFilterProxy(QSortFilterProxyModel):
 
 
 # ---------------------------------------------------------------- exploración de carpetas
+# Tamaño y fecha leídos al explorar (hilo aparte): al añadir a la lista no se vuelve a leer el disco en el
+# hilo de la interfaz, que con carpetas de red o USB lentas la congelaba (auditoría 0.11.1, R-05)
+_STAT_HINT: dict[str, tuple[int, float]] = {}
+
 def scan(folder: str, recursive: bool = False, on_batch: Callable[[list[str]], None] | None = None,
          cancelled: Callable[[], bool] | None = None, batch: int = 200, skip_prefixes=("visorpericial_",)) -> dict:
     """Recorre una carpeta buscando fotos y vídeos. Evita ciclos de enlaces, carpetas ocultas, las
@@ -617,6 +626,12 @@ def scan(folder: str, recursive: bool = False, on_batch: Callable[[list[str]], N
                         subdirs.append(x.path)
                     continue
                 if x.is_file(follow_symlinks=True) and media.is_media(x.path):
+                    try:
+                        st = x.stat()  # aquí, en el hilo de exploración (en Windows no cuesta nada)
+                        if len(_STAT_HINT) < 200000:
+                            _STAT_HINT[x.path] = (st.st_size, st.st_mtime)
+                    except OSError:
+                        pass
                     buf.append(x.path)
                     found += 1
                     if on_batch and len(buf) >= batch:

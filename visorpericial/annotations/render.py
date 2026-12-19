@@ -160,17 +160,24 @@ def qimage_to_pil(q: QImage) -> Image.Image:
     return Image.frombuffer("RGB", (w, h), buf, "raw", "RGB", bpl, 1).copy()
 
 
-def image_layer(base: Image.Image, doc_image: dict | None, marks: list[Mark], mp: G.Mapping,
-                corrections: bool = True, privacy: bool = True) -> Image.Image:
-    """Capa de imagen de la salida: base (a la escala de `mp`), correcciones, giro, recorte, ocultaciones."""
+def image_base(base: Image.Image, doc_image: dict | None, mp: G.Mapping, corrections: bool = True) -> Image.Image:
+    """Base corregida, girada y recortada (sin ocultaciones). Es la parte cara y no depende de las marcas: el
+    editor la guarda y al arrastrar una ocultación solo rehace las ocultaciones (auditoría 0.11.1, R-08)."""
     img = base
     if img.mode not in ("RGB",):
         img = img.convert("RGB")
     if corrections:
         img = adjust(img, doc_image)
-    img = geometry_step(img, mp.rot, tuple(int(round(v * mp.scale)) for v in mp.crop)
-                        if mp.crop != (0, 0, mp.rw, mp.rh) else None)
-    if img is base:
+    return geometry_step(img, mp.rot, tuple(int(round(v * mp.scale)) for v in mp.crop)
+                         if mp.crop != (0, 0, mp.rw, mp.rh) else None)
+
+
+def image_layer(base: Image.Image, doc_image: dict | None, marks: list[Mark], mp: G.Mapping,
+                corrections: bool = True, privacy: bool = True, prepared: Image.Image | None = None) -> Image.Image:
+    """Capa de imagen de la salida: base (a la escala de `mp`), correcciones, giro, recorte, ocultaciones.
+    `prepared`: resultado ya calculado de `image_base` para esa misma base y opciones."""
+    img = prepared if prepared is not None else image_base(base, doc_image, mp, corrections)
+    if img is base or img is prepared:
         img = img.copy()
     if privacy:
         img = apply_privacy(img, marks, mp)

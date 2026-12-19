@@ -38,6 +38,8 @@ class Job(QThread):
         tools.bind_job(self.is_cancelled, self._procs)
         try:
             res = self._fn(*self._args, progress=self.progress.emit, cancelled=self.is_cancelled, **self._kwargs)
+            # Si se canceló pero la función devolvió algo, se entrega igualmente: los lotes devuelven lo que ya
+            # publicaron (y hay que registrarlo en la custodia) y la tira de miniaturas se continúa después.
             self.done.emit(res)
         except Exception as e:  # noqa: BLE001
             if self._cancel:  # cancelado a propósito: no es un error que mostrar

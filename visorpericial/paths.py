@@ -84,19 +84,31 @@ def setup_libmpv() -> str | None:
     return None
 
 
+_PORTABLE: bool | None = None
+_PORTABLE_LOCK = __import__("threading").Lock()
+
+
 def config_dir() -> Path:
     """Configuración portable: en Windows empaquetado se guarda junto al ejecutable
     (no hace falta instalar ni tener permisos de administrador)."""
+    global _PORTABLE
     if FROZEN and IS_WIN:
         d = app_dir() / "config"
-        try:
-            d.mkdir(exist_ok=True)
-            test = d / ".w"
-            test.write_text("ok")
-            test.unlink()
+        # se comprueba UNA vez si se puede escribir junto al ejecutable (antes, en cada llamada, y dos hilos a la
+        # vez chocaban en el mismo «.w» y la configuración saltaba a %APPDATA% a mitad de sesión; auditoría
+        # 0.11.1, F-07)
+        with _PORTABLE_LOCK:
+            if _PORTABLE is None:
+                try:
+                    import tempfile
+                    d.mkdir(exist_ok=True)
+                    with tempfile.NamedTemporaryFile(dir=d, prefix=".w_", delete=True):
+                        pass
+                    _PORTABLE = True
+                except OSError:
+                    _PORTABLE = False
+        if _PORTABLE:
             return d
-        except OSError:
-            pass
     if IS_WIN:
         base = Path(os.environ.get("APPDATA", Path.home()))
     elif IS_MAC:

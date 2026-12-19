@@ -185,12 +185,12 @@ def test_a03_stamp_title_follows_effective_content(editor, monkeypatch, content,
     ed.stamp_rows = lambda o: [("Archivo", "foto.png"), ("Contenido", "imagen con marcas (derivada)")]
     ed.doc.marks = [Mark("arrow", [[.1, .1], [.4, .4]])] if marks else []
     seen = []
-    real = ops.stamp_image
+    real = ops.stamp_qimage  # 0.12.0: el editor sella en memoria (R-04)
 
-    def spy(src, dst, rows, pos, title, *a, **k):
+    def spy(img, rows, pos, title, *a, **k):
         seen.append((rows, title))
-        return real(src, dst, rows, pos, title, *a, **k)
-    monkeypatch.setattr(ops, "stamp_image", spy)
+        return real(img, rows, pos, title, *a, **k)
+    monkeypatch.setattr(ops, "stamp_qimage", spy)
     o = dict(ExportDialog(ed).options(), content=content, protected=False, stamp=True, area="completa")
     ed._export_job(o, tmp / "sellada.png")()
     rows, title = seen[-1]
@@ -762,7 +762,7 @@ def test_v04_loop_needs_a_range(win, media_dir):
     w, app, _ = win
     _video(w, app, media_dir)
     w.loop_btn.click()
-    _keys(w, app, Qt.Key_L)
+    _keys(w, app, Qt.Key_L, Qt.ControlModifier)  # 0.12.0: L es J/K/L; el bucle, Ctrl+L
     assert not w.loop_btn.isChecked() and not w.loop_btn.isEnabled()
     w.goto_frame(3)
     _pump(app, 20)

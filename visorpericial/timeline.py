@@ -18,6 +18,9 @@ class Timeline(QWidget):
     seekRequested = Signal(float)
     scrubRequested = Signal(float)  # posición mientras se arrastra (puede ser aproximada)
     rangeEdited = Signal(object, object)  # tiempos de entrada y salida (arrastrando las asas)
+    segmentClicked = Signal(int)          # clic en un segmento: su número (desde 0)
+    segmentEdit = Signal(int)             # doble clic: cargarlo como tramo para ajustar sus asas
+    segmentDelete = Signal(int)           # Supr con un segmento elegido
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -38,6 +41,8 @@ class Timeline(QWidget):
         self.events: list[tuple[float, float, str]] = []   # (inicio, fin, color)
         self.measure: list[float] = []
         self.user_markers: list[tuple[float, str, str]] = []  # (tiempo, color, nombre) — marcadores del perito
+        self.segments: list[tuple[float, float]] = []  # varios segmentos (inicio, fin) en segundos
+        self.sel_segment: int | None = None
         self.thumb_fn = None   # t → (QImage | None, texto de estado): miniatura bajo el puntero (F5)
         self._thumb_pop = None
         self.view0 = 0.0  # ventana visible (zoom de la línea de tiempo)
@@ -50,6 +55,7 @@ class Timeline(QWidget):
 
     # ------------------------------------------------------------------ datos
     def set_duration(self, d: float):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.duration = max(0.0, d or 0.0)
         self.view0, self.view1 = 0.0, self.duration
         self.update()
@@ -65,22 +71,27 @@ class Timeline(QWidget):
         self.update()
 
     def set_range(self, a: float | None, b: float | None):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.in_t, self.out_t = a, b
         self.update()
 
     def set_keyframes(self, times: list[float]):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.key_times = times
         self.update()
 
     def set_marks(self, times: list[float]):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.marks = times
         self.update()
 
     def set_scenes(self, times: list[float]):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.scenes = times
         self.update()
 
     def set_wave(self, peaks: list[float], step: float):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.wave, self.wave_step = peaks, step
         h = 84 if peaks else 56  # con onda, una banda alta para que se vea bien
         self.setMinimumHeight(h)
@@ -88,10 +99,28 @@ class Timeline(QWidget):
         self.update()
 
     def set_events(self, events: list[tuple[float, float, str]]):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.events = events
         self.update()
 
+    def set_segments(self, segs: list[tuple[float, float]], selected: int | None = None):
+        """Segmentos de «Varios segmentos», dibujados como bloques numerados sobre la pista (auditoría 0.11.1,
+        U-04: antes solo se veían como texto en la lista del panel)."""
+        self._static = None
+        self.segments = list(segs)
+        self.sel_segment = selected if selected is not None and 0 <= selected < len(self.segments) else None
+        self.setFocusPolicy(Qt.ClickFocus if self.segments else Qt.NoFocus)
+        self.update()
+
+    def segment_at(self, x: float) -> int | None:
+        t = self._t(x)
+        for n, (a, b) in enumerate(self.segments):
+            if a <= t <= b:
+                return n
+        return None
+
     def set_user_markers(self, items: list[tuple[float, str, str]]):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.user_markers = list(items)
         self.update()
 
@@ -108,9 +137,14 @@ class Timeline(QWidget):
             self._thumb_pop = QLabel(self.window())
             self._thumb_pop.setAttribute(Qt.WA_TransparentForMouseEvents)
             self._thumb_pop.setStyleSheet("background: rgba(0,0,0,200); color: white; border-radius: 4px; padding: 3px;")
-        pm = QPixmap.fromImage(img).scaledToWidth(160, Qt.SmoothTransformation)
         lab = self._thumb_pop
-        lab.setPixmap(pm)
+        cached = getattr(self, "_thumb_cache", None)
+        if cached is not None and cached[0] is img:
+            pm = cached[1]  # misma miniatura que en el píxel anterior: no se reescala otra vez (R-03)
+        else:
+            pm = QPixmap.fromImage(img).scaledToWidth(160, Qt.SmoothTransformation)
+            self._thumb_cache = (img, pm)
+            lab.setPixmap(pm)
         lab.setToolTip(status)
         lab.resize(pm.width() + 6, pm.height() + 6)
         g = self.mapTo(self.window(), QPointF(x, 0).toPoint())
@@ -124,6 +158,7 @@ class Timeline(QWidget):
             self._thumb_pop.hide()
 
     def set_measure(self, times: list[float]):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.measure = times
         self.update()
 
@@ -134,6 +169,7 @@ class Timeline(QWidget):
     # Escala: «tiempo» (proporcional a los intervalos reales, por defecto) o «fotograma» (uniforme por
     # número de orden: cada fotograma ocupa lo mismo aunque el vídeo tenga saltos o PTS iguales).
     def set_ordinal_scale(self, times: list[float] | None):
+        self._static = None  # la parte fija se vuelve a dibujar
         self.ord_times = list(times) if times else None
         self.update()
 
@@ -175,17 +211,86 @@ class Timeline(QWidget):
         return QRectF(M, 26, self.width() - 2 * M, 42 if self.wave else 14)
 
     # ------------------------------------------------------------------ dibujo
+    def _static_key(self):
+        def sig(x):
+            return (id(x), len(x)) if x is not None else None
+        return (self.width(), self.height(), self.devicePixelRatioF(), self.view0, self.view1, self.duration,
+                self.in_t, self.out_t, sig(self.wave), self.wave_step, sig(self.events), sig(self.key_times),
+                sig(self.marks), sig(self.scenes), tuple(self.measure), sig(self.user_markers),
+                tuple(self.segments), self.sel_segment,
+                bool(getattr(self, "ord_times", None)), tuple(sorted(theme.colors().items())))
+
     def paintEvent(self, _):
+        """La parte fija (regla, onda, tramo, fotogramas clave, escenas, marcadores) se dibuja una vez en una
+        imagen guardada y solo se rehace si cambia; en cada fotograma solo se pintan encima el avance, el
+        cabezal y la guía del puntero (auditoría 0.11.1, R-03: antes se redibujaba todo, onda incluida)."""
+        from PySide6.QtGui import QPixmap
         c = theme.colors()
+        tr = self._track()
+        key = self._static_key()
+        if getattr(self, "_static", None) is None or self._static[0] != key:
+            dpr = self.devicePixelRatioF()
+            pm = QPixmap(max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr)))
+            pm.setDevicePixelRatio(dpr)
+            sp = QPainter(pm)
+            sp.setRenderHint(QPainter.Antialiasing)
+            self._paint_static(sp, c, tr)
+            sp.end()
+            self._static = (key, pm)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
+        p.drawPixmap(0, 0, self._static[1])
+        if not self.duration:
+            p.end()
+            return
+        p.setClipRect(QRectF(M - 6, 0, self.width() - 2 * M + 12, self.height()))
+        # reproducido (encima de la parte fija)
+        played = QColor(c["accent"])
+        played.setAlpha(160)
+        p.setBrush(played)
+        p.setPen(Qt.NoPen)
+        px = max(tr.left(), min(tr.right(), self._x(self.position)))
+        p.drawRoundedRect(QRectF(tr.left(), tr.top() + 4, px - tr.left(), tr.height() - 8), 3, 3)
+        # cabezal
+        x = self._x(self.position)
+        p.setPen(QPen(QColor(c["text"]), 2))
+        p.drawLine(QPointF(x, 14), QPointF(x, self.height() - 4))
+        p.setBrush(QColor(c["text"]))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(x - 5, 12), QPointF(x + 5, 12), QPointF(x, 18)]))
+        if self._hover is not None and self._drag is None:
+            p.setPen(QPen(QColor(c["muted"]), 1, Qt.DashLine))
+            hx = self._x(self._hover)
+            p.drawLine(QPointF(hx, 22), QPointF(hx, self.height() - 4))
+            # tiempo bajo el puntero
+            txt = human_time(self._hover)
+            f = QFont(p.font())
+            f.setPixelSize(max(10, round(theme.FONT_S * 0.85)))  # en píxeles (F-04)
+            p.setFont(f)
+            tw = p.fontMetrics().horizontalAdvance(txt) + 8
+            tx = min(max(0.0, hx + 6), self.width() - tw)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 170))
+            p.drawRoundedRect(QRectF(tx, 24, tw, 16), 3, 3)
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(QRectF(tx, 24, tw, 16), Qt.AlignCenter, txt)
+        # indicador de zoom
+        if self.view1 - self.view0 < self.duration - 1e-6:
+            p.setClipping(False)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(c["border"]))
+            w = self.width() - 2 * M
+            p.drawRect(QRectF(M + w * self.view0 / self.duration, self.height() - 4,
+                              max(4, w * (self.view1 - self.view0) / self.duration), 3))
+        p.end()
+
+
+    def _paint_static(self, p, c, tr):
         p.fillRect(self.rect(), QColor(c["panel"]))
-        tr = self._track()
         p.setPen(Qt.NoPen)
         p.setBrush(QColor(c["panel2"]))
         p.drawRoundedRect(tr, 4, 4)
         if not self.duration:
-            p.end()
             return
         if getattr(self, "ord_times", None):
             f0 = QFont(self.font())
@@ -230,6 +335,28 @@ class Timeline(QWidget):
                 p.drawRect(QRectF(x - (0 if sign > 0 else 3), tr.top() - 4, 3, tr.height() + 8))
                 p.drawPolygon(QPolygonF([QPointF(x, tr.bottom() + 4), QPointF(x + 7 * sign, tr.bottom() + 4),
                                          QPointF(x, tr.bottom() + 11)]))
+        # varios segmentos: bloques numerados (el elegido, más marcado)
+        if self.segments:
+            seg_col = QColor("#14b8a6")
+            f2 = QFont(self.font())
+            f2.setPixelSize(max(9, theme.FONT_S - 3))
+            f2.setBold(True)
+            p.setFont(f2)
+            for n, (a, b) in enumerate(self.segments):
+                if b < self.view0 or a > self.view1:
+                    continue
+                xa, xb = self._x(max(a, self.view0)), self._x(min(b, self.view1))
+                sel = n == self.sel_segment
+                col = QColor(seg_col)
+                col.setAlpha(120 if sel else 60)
+                p.setPen(QPen(QColor(seg_col).lighter(140 if sel else 100), 2 if sel else 1))
+                p.setBrush(col)
+                rect = QRectF(xa, tr.top() + 1, max(3.0, xb - xa), tr.height() - 2)
+                p.drawRoundedRect(rect, 3, 3)
+                if rect.width() > 14:
+                    p.setPen(QColor(255, 255, 255))
+                    p.drawText(rect.adjusted(3, 1, -2, 0), Qt.AlignLeft | Qt.AlignTop, str(n + 1))
+            p.setFont(f)
         # forma de onda del audio
         if self.wave and self.wave_step > 0:
             wc = QColor(c["accent"])
@@ -254,13 +381,6 @@ class Timeline(QWidget):
             p.setBrush(col)
             xa, xb = self._x(max(a, self.view0)), self._x(min(b, self.view1))
             p.drawRect(QRectF(xa, tr.bottom() - 6, max(2.0, xb - xa), 6))
-        # reproducido
-        played = QColor(c["accent"])
-        played.setAlpha(160)
-        p.setBrush(played)
-        p.setPen(Qt.NoPen)
-        px = max(tr.left(), min(tr.right(), self._x(self.position)))
-        p.drawRoundedRect(QRectF(tr.left(), tr.top() + 4, px - tr.left(), tr.height() - 8), 3, 3)
         # fotogramas clave
         visible_keys = [k for k in self.key_times if self.view0 <= k <= self.view1]
         if visible_keys and len(visible_keys) < 3000:
@@ -298,38 +418,6 @@ class Timeline(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(color))
                 p.drawPolygon(QPolygonF([QPointF(x, tr.top() - 6), QPointF(x + 7, tr.top() - 3), QPointF(x, tr.top())]))
-        # cabezal
-        x = self._x(self.position)
-        p.setPen(QPen(QColor(c["text"]), 2))
-        p.drawLine(QPointF(x, 14), QPointF(x, self.height() - 4))
-        p.setBrush(QColor(c["text"]))
-        p.setPen(Qt.NoPen)
-        p.drawPolygon(QPolygonF([QPointF(x - 5, 12), QPointF(x + 5, 12), QPointF(x, 18)]))
-        if self._hover is not None and self._drag is None:
-            p.setPen(QPen(QColor(c["muted"]), 1, Qt.DashLine))
-            hx = self._x(self._hover)
-            p.drawLine(QPointF(hx, 22), QPointF(hx, self.height() - 4))
-            # tiempo bajo el puntero
-            txt = human_time(self._hover)
-            f = QFont(p.font())
-            f.setPointSizeF(max(7.0, f.pointSizeF() * 0.85))
-            p.setFont(f)
-            tw = p.fontMetrics().horizontalAdvance(txt) + 8
-            tx = min(max(0.0, hx + 6), self.width() - tw)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(0, 0, 0, 170))
-            p.drawRoundedRect(QRectF(tx, 24, tw, 16), 3, 3)
-            p.setPen(QColor(255, 255, 255))
-            p.drawText(QRectF(tx, 24, tw, 16), Qt.AlignCenter, txt)
-        # indicador de zoom
-        if self.view1 - self.view0 < self.duration - 1e-6:
-            p.setClipping(False)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(c["border"]))
-            w = self.width() - 2 * M
-            p.drawRect(QRectF(M + w * self.view0 / self.duration, self.height() - 4,
-                              max(4, w * (self.view1 - self.view0) / self.duration), 3))
-        p.end()
 
     # ------------------------------------------------------------------ ratón
     def _handle_at(self, x: float) -> str | None:
@@ -350,6 +438,13 @@ class Timeline(QWidget):
         h = self._handle_at(e.position().x())
         self._drag = h or "seek"
         self._moved = False
+        if not h and self.segments:
+            n = self.segment_at(e.position().x())
+            if n != self.sel_segment:
+                self.sel_segment = n
+                self._static = None
+            if n is not None:
+                self.segmentClicked.emit(n)
         if self._drag == "seek":
             self.position = self._t(e.position().x())
             self.seekRequested.emit(self.position)
@@ -391,6 +486,19 @@ class Timeline(QWidget):
         elif drag == "seek" and getattr(self, "_moved", False):
             self.seekRequested.emit(self.position)  # al soltar tras arrastrar: fotograma exacto
         self.update()
+
+    def mouseDoubleClickEvent(self, e):
+        n = self.segment_at(e.position().x()) if self.segments and e.button() == Qt.LeftButton else None
+        if n is not None and not self._handle_at(e.position().x()):
+            self.segmentEdit.emit(n)
+            return
+        super().mouseDoubleClickEvent(e)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.sel_segment is not None:
+            self.segmentDelete.emit(self.sel_segment)
+            return
+        super().keyPressEvent(e)
 
     def leaveEvent(self, e):
         self._hide_thumb()

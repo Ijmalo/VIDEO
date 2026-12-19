@@ -132,15 +132,17 @@ def _without_hw(args: list[str]) -> list[str]:
 
 def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
-               validate: Callable[[Path], None] | None = None) -> list[str]:
+               validate: Callable[[Path], None] | None = None, internal: bool = False) -> list[str]:
     """Ejecuta ffmpeg informando del progreso. Devuelve el comando completo. Si falla con
-    decodificación por hardware (driver raro, formato no admitido), se repite por software."""
+    decodificación por hardware (driver raro, formato no admitido), se repite por software.
+    `internal`: paso intermedio en una carpeta privada (no es una entrega): se escribe directamente, sin
+    temporal, limpieza ni huella (auditoría 0.11.1, R-04: el corte inteligente hasheaba cada trozo)."""
     try:
-        return _run_ffmpeg(args, total, progress, cancelled, stderr_tail, validate)
+        return _run_ffmpeg(args, total, progress, cancelled, stderr_tail, validate, internal)
     except RuntimeError as e:
         if "-hwaccel" not in args or "cancelada" in str(e) or (cancelled and cancelled()):
             raise
-        return _run_ffmpeg(_without_hw(args), total, progress, cancelled, stderr_tail, validate)
+        return _run_ffmpeg(_without_hw(args), total, progress, cancelled, stderr_tail, validate, internal)
 
 
 # Trabajo en curso (lo abre `custody()` en el hilo del trabajo): si hay que limpiar las copias, y el registro de lo
@@ -254,6 +256,13 @@ def _private_dir() -> Path:
         raise RuntimeError(f"No se pudo reservar un temporal privado ({e}). No se ha ejecutado FFmpeg.") from e
 
 
+def _drop_private(f: Path) -> None:
+    """Borra un archivo de trabajo creado con `_private_dir()` y su carpeta."""
+    import shutil
+    shutil.rmtree(f.parent, ignore_errors=True) if f.parent.name.startswith("vp_privado_") else \
+        f.unlink(missing_ok=True)
+
+
 def _reserve_beside(dest: Path) -> Path:
     """Temporal exclusivo junto al destino, con su misma extensión (el formato lo decide la extensión)."""
     import tempfile
@@ -317,14 +326,15 @@ def _publish(tmp: Path, dest: Path, authorized: tuple | None) -> None:
 
 
 def _finalize(stage: Path, dest: Path, authorized: tuple | None, *, clean: bool,
-              cancelled: Cancelled = None) -> None:
+              cancelled: Cancelled = None, precleaned: bool = False) -> None:
     """Termina una salida escrita en el temporal propio `stage` (privado si `clean`): la limpia y comprueba, la
     lleva a un temporal exclusivo junto al destino, calcula su huella, comprueba que el original no cambió y la
     publica. Todo antes del siguiente elemento de un lote. Nada se publica si falla cualquier paso."""
     job = _JOB.get()
     final = stage
     try:
-        cleaned = _clean_in_place(stage) if clean else False
+        # `precleaned`: ya se limpió junto con otros (una sola llamada a ExifTool para toda una secuencia)
+        cleaned = True if (clean and precleaned) else (_clean_in_place(stage) if clean else False)
         if cancelled and cancelled():
             raise RuntimeError("Operación cancelada")
         digest = None
@@ -354,13 +364,15 @@ def _finalize(stage: Path, dest: Path, authorized: tuple | None, *, clean: bool,
 
 def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                 cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
-                validate: Callable[[Path], None] | None = None) -> list[str]:
+                validate: Callable[[Path], None] | None = None, internal: bool = False) -> list[str]:
     # Cada archivo de salida se escribe en un temporal propio (obligatorio: si no se puede reservar, no se ejecuta
     # FFmpeg). Si hay que limpiar los metadatos, ese temporal está FUERA de la carpeta de entrega y solo los bytes
     # ya limpios llegan a ella. Al terminar bien se publica (ver `_finalize`); si falla o se cancela, el destino
     # sigue intacto y no queda nada a medias.
     import shutil
     kind, out_file = _ff_output_kind(args)
+    if internal:
+        kind = "pipe"
     run_args = args
     stage = private = None
     authorized = None
@@ -578,12 +590,36 @@ AUDIO_KBPS = {"Del perfil": 0, "320 kb/s": 320, "256 kb/s": 256, "192 kb/s": 192
               "96 kb/s": 96, "64 kb/s": 64, "32 kb/s (solo voz)": 32}
 
 
+# Codificadores por hardware: la misma escala de seis niveles en el parámetro de calidad de cada uno
+# (auditoría 0.11.1, F-01: sin esto la calidad no cambiaba nada con el perfil recomendado por GPU)
+_HW_QUALITY = {
+    "h264_videotoolbox": ("-q:v", (82, 74, 65, 54, 42, 28)), "hevc_videotoolbox": ("-q:v", (82, 74, 65, 54, 42, 28)),
+    "h264_nvenc": ("-cq", (14, 18, 21, 25, 30, 36)), "hevc_nvenc": ("-cq", (16, 20, 23, 27, 32, 38)),
+    "h264_qsv": ("-global_quality", (15, 19, 22, 26, 31, 37)),
+    "hevc_qsv": ("-global_quality", (17, 21, 24, 28, 33, 39)),
+}
+_AMF_QP = (14, 18, 21, 25, 30, 36)
+# Parámetros de calidad constante que hay que quitar al pedir un peso (una tasa de bits)
+_RATE_FLAGS = ("-crf", "-q:v", "-b:v", "-maxrate", "-bufsize", "-cq", "-global_quality", "-rc", "-qp_i", "-qp_p",
+               "-qp_b")
+
+
+def is_lossless_preset(preset: str) -> bool:
+    """Perfil sin pérdida: la calidad y el peso objetivo no se aplican (solo reduce el tamaño de imagen)."""
+    p = ENCODE_PRESETS.get(preset)
+    return bool(p) and _is_lossless(p["v"])
+
+
+def _is_lossless(v: list[str]) -> bool:
+    codec = v[v.index("-c:v") + 1] if "-c:v" in v else ""
+    return codec in ("ffv1", "prores_ks", "dnxhd") or ("-qp" in v and v[v.index("-qp") + 1] == "0")
+
+
 def _video_codec_args(v: list[str], quality: str | None, target_kbps: int = 0) -> list[str]:
     """Argumentos de vídeo del perfil con la calidad elegida o con una tasa de bits para un peso objetivo."""
     v = list(v)
     codec = v[v.index("-c:v") + 1] if "-c:v" in v else ""
-    lossless = codec in ("ffv1", "prores_ks", "dnxhd") or ("-qp" in v and v[v.index("-qp") + 1] == "0")
-    if lossless:
+    if _is_lossless(v):
         return v
 
     def drop(flag):
@@ -591,9 +627,13 @@ def _video_codec_args(v: list[str], quality: str | None, target_kbps: int = 0) -
             i = v.index(flag)
             del v[i:i + 2]
     if target_kbps > 0:
-        for f in ("-crf", "-q:v", "-b:v", "-maxrate", "-bufsize"):
+        for f in _RATE_FLAGS:
             drop(f)
         k = int(target_kbps)
+        if "nvenc" in codec:
+            v += ["-rc", "vbr"]
+        elif "amf" in codec:
+            v += ["-rc", "vbr_peak"]
         return v + ["-b:v", f"{k}k", "-maxrate", f"{int(k * 1.5)}k", "-bufsize", f"{k * 2}k"]
     lvl = VIDEO_QUALITY.get(quality or "Del perfil")
     if lvl is None:
@@ -604,7 +644,23 @@ def _video_codec_args(v: list[str], quality: str | None, target_kbps: int = 0) -
     elif codec == "mpeg4":
         drop("-q:v")
         v += ["-q:v", str(_MPEG4_Q[lvl])]
+    elif codec in _HW_QUALITY:
+        flag, table = _HW_QUALITY[codec]
+        drop(flag)
+        if "nvenc" in codec and "-rc" not in v:
+            v += ["-rc", "vbr"]
+        v += [flag, str(table[lvl])]
+    elif "amf" in codec:
+        for f in ("-rc", "-qp_i", "-qp_p", "-qp_b"):
+            drop(f)
+        q = _AMF_QP[lvl]
+        v += ["-rc", "cqp", "-qp_i", str(q), "-qp_p", str(q + 2), "-qp_b", str(q + 4)]
     return v
+
+
+def _faststart(out) -> list[str]:
+    """MP4/MOV con el índice al principio: se puede empezar a ver antes de descargarlo entero (F-01)."""
+    return ["-movflags", "+faststart"] if Path(out).suffix.lower() in (".mp4", ".mov", ".m4v") else []
 
 
 def _audio_args(a: list[str], kbps: int) -> list[str]:
@@ -820,44 +876,51 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
         # (que cambia con la velocidad).
         pre = ["-ss", fmt_t(start), "-t", fmt_t(end - start)]
         total = end - start
-    tmp = tmp_dir or out.parent
+    # temporales (rótulo, estabilización) en una carpeta privada y dentro del try: al cancelar no quedan
+    # restos junto a la entrega (auditoría 0.11.1, F-08)
+    own_tmp = tmp_dir is None
+    tmp = _private_dir() if own_tmp else tmp_dir
     trf = None
     cmds: list[str] = []
     stab = STABILIZE.get(pr.stabilize)
-    if stab and has_filter("vidstabdetect"):
-        trf = tmp / f".estabilizar_{os.getpid()}_{id(pr)}.trf"
-        half = (lambda v: progress(v * 0.4)) if progress else None
-        crop = f"crop={pr.crop[0]}:{pr.crop[1]}:{pr.crop[2]}:{pr.crop[3]}" if pr.crop else None
-        if pr.deinterlace:
-            crop = "bwdif=mode=send_frame" + ("," + crop if crop else "")
-        cmds.append(" ".join(stabilize_detect(src, trf, stab, pre, post, crop, total, half, cancelled)))
-        progress = (lambda v, _p=progress: _p(0.4 + v * 0.6)) if progress else None
-    vf, af = build_filters(pr, tmp, trf)
-    speed = pr.speed or 1.0
-    if total:
-        total = total / speed
-    if audio == "none" or pr.speed < 0.25:
-        a = ["-an"]
-    elif audio == "copy" and not af:
-        a = ["-c:a", "copy"]
-    else:
-        a = _audio_args(p["a"], pr.audio_kbps) + (["-af", ",".join(af)] if af else [])
-    target_kbps = 0
-    if pr.target_mb and total:
-        # tasa de bits para que el archivo pese lo pedido (vídeo + audio, con un 3 % para el contenedor)
-        akbps = 0 if "-an" in a else (pr.audio_kbps or 160)
-        target_kbps = max(50, int(pr.target_mb * 8192 * 0.97 / total - akbps))
-    vargs = _video_codec_args(p["v"], pr.quality, target_kbps)
-    rate = ["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode else ["-fps_mode", "passthrough"]
-    args = (hw_in() + pre + ["-i", src] + post + ["-map", vsel(src), "-map", "0:a?", "-map_metadata", "0"]
-            + (["-vf", ",".join(vf)] if vf else []) + vargs + a + rate + [str(out)])
     try:
+        if stab and has_filter("vidstabdetect"):
+            trf = tmp / f".estabilizar_{os.getpid()}_{id(pr)}.trf"
+            half = (lambda v: progress(v * 0.4)) if progress else None
+            crop = f"crop={pr.crop[0]}:{pr.crop[1]}:{pr.crop[2]}:{pr.crop[3]}" if pr.crop else None
+            if pr.deinterlace:
+                crop = "bwdif=mode=send_frame" + ("," + crop if crop else "")
+            cmds.append(" ".join(stabilize_detect(src, trf, stab, pre, post, crop, total, half, cancelled)))
+            progress = (lambda v, _p=progress: _p(0.4 + v * 0.6)) if progress else None
+        vf, af = build_filters(pr, tmp, trf)
+        speed = pr.speed or 1.0
+        if total:
+            total = total / speed
+        if audio == "none" or pr.speed < 0.25:
+            a = ["-an"]
+        elif audio == "copy" and not af:
+            a = ["-c:a", "copy"]
+        else:
+            a = _audio_args(p["a"], pr.audio_kbps) + (["-af", ",".join(af)] if af else [])
+        target_kbps = 0
+        if pr.target_mb and total:
+            # tasa de bits para que el archivo pese lo pedido (vídeo + audio, con un 3 % para el contenedor)
+            akbps = 0 if "-an" in a else (pr.audio_kbps or 160)
+            target_kbps = max(50, int(pr.target_mb * 8192 * 0.97 / total - akbps))
+        vargs = _video_codec_args(p["v"], pr.quality, target_kbps)
+        rate = (["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode
+                else ["-fps_mode", "passthrough"])
+        args = (hw_in() + pre + ["-i", src] + post + ["-map", vsel(src), "-map", "0:a?", "-map_metadata", "0"]
+                + (["-vf", ",".join(vf)] if vf else []) + vargs + a + rate + _faststart(out) + [str(out)])
         cmd = run_ffmpeg(args, total, progress, cancelled)
     finally:
         if trf is not None:
             trf.unlink(missing_ok=True)
         for f in tmp.glob(f"rotulo_{os.getpid()}_{id(pr)}.txt"):
             f.unlink(missing_ok=True)
+        if own_tmp:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
     notes = []
     if pr.speed < 0.25 and audio != "none":
         notes.append("A esa velocidad se quita el audio (no sería inteligible).")
@@ -884,7 +947,7 @@ def images_to_video(files: list[str], out: Path, fps: float, preset: str, progre
     if not files:
         raise RuntimeError("No hay imágenes")
     p = ENCODE_PRESETS[preset]
-    lst = out.with_suffix(".imagenes.txt")
+    lst = _private_dir() / "imagenes.txt"  # fuera de la carpeta de entrega (F-08)
     d = 1.0 / fps
     with open(lst, "w", encoding="utf-8") as f:
         f.write("ffconcat version 1.0\n")
@@ -898,7 +961,7 @@ def images_to_video(files: list[str], out: Path, fps: float, preset: str, progre
                          + ["-fps_mode", "cfr", "-r", f"{fps:g}", "-frames:v", str(len(files)), "-an", str(out)],
                          len(files) * d, progress, cancelled)
     finally:
-        lst.unlink(missing_ok=True)
+        _drop_private(lst)
     return Result([str(out)], cmd)
 
 
@@ -997,13 +1060,19 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
         if count and len(files) != count:
             raise RuntimeError(f"Se esperaban {count} fotogramas y FFmpeg extrajo {len(files)}. No se ha guardado "
                                "nada para no entregar imágenes que no correspondan al tramo.")
+        pre = False
+        if clean and files:
+            # una sola llamada a ExifTool para toda la carpeta privada (antes, una por fotograma: con 500
+            # fotogramas, 500 arranques de Perl; auditoría 0.11.1, R-04)
+            _sanitize_dir(work, ext)
+            pre = True
         outs = []
         for i, f in enumerate(files):
             # con `times`, la marca de tiempo va también en el nombre (sin «:», que Windows no admite)
             stamp = f"_t{time_tag(times[i])}" if times and i < len(times) else ""
             dest = unique_path(out_dir / f"{prefix}_f{first_frame + i:06d}{stamp}{ext}")
             if job is not None:  # limpio (si se pidió), con huella y sin pisar nada que aparezca
-                _finalize(f, dest, None, clean=clean, cancelled=cancelled)
+                _finalize(f, dest, None, clean=clean, cancelled=cancelled, precleaned=pre)
             else:
                 _publish(f, dest, None)
             outs.append(str(dest))
@@ -1467,7 +1536,7 @@ def _concat_escape(p: str) -> str:
 
 
 def _concat_list(files: list[str], dest: Path) -> Path:
-    lst = dest.with_suffix(".concat.txt")
+    lst = _private_dir() / "lista.txt"  # fuera de la carpeta de entrega (F-08)
     with open(lst, "w", encoding="utf-8") as f:
         for p in files:
             q = str(Path(p).resolve()).replace("'", "'\\''")
@@ -1507,30 +1576,44 @@ def concat_lossless(files: list[str], out: Path, progress: Progress = None, canc
         args = ["-f", "concat", "-safe", "0", "-i", str(lst), "-map", "0", "-c", "copy", "-ignore_unknown", str(out)]
         cmd = run_ffmpeg(args, duration, progress, cancelled)
     finally:
-        lst.unlink(missing_ok=True)
+        _drop_private(lst)
     return Result([str(out)], cmd)
 
 
 def concat_reencode(files: list[str], out: Path, progress: Progress = None, cancelled: Cancelled = None,
                     duration: float | None = None) -> Result:
-    """Une vídeos distintos recodificando a H.264/AAC al tamaño del primero."""
+    """Une vídeos distintos recodificando a H.264/AAC al tamaño del primero. Si alguno no tiene sonido, se le
+    pone silencio en su tramo (antes se quitaba el audio de TODA la unión; auditoría 0.11.1, F-05)."""
     from . import media
-    info0 = media.probe(files[0])
-    v0 = media.main_video_stream(info0) or {}
+    infos = [media.probe(f) for f in files]
+    v0 = media.main_video_stream(infos[0]) or {}
     w, h = int(v0.get("width") or 1280), int(v0.get("height") or 720)
-    has_audio = all(any(s.get("codec_type") == "audio" for s in media.probe(f).get("streams", [])) for f in files)
+    w, h = max(2, w // 2 * 2), max(2, h // 2 * 2)  # H.264 4:2:0 exige tamaños pares
+    audio_of = [any(s.get("codec_type") == "audio" for s in inf.get("streams", [])) for inf in infos]
+    has_audio = any(audio_of)
     args: list[str] = []
     for f in files:
         args += hw_in() + ["-i", f]
+    n = len(files)
     parts = []
-    for i in range(len(files)):
+    for i in range(n):
         parts.append(f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
                      f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]")
-    chain = "".join(f"[v{i}]" + (f"[{i}:a:0]" if has_audio else "") for i in range(len(files)))
-    graph = ";".join(parts) + f";{chain}concat=n={len(files)}:v=1:a={1 if has_audio else 0}[v]" + ("[a]" if has_audio else "")
+    silent = 0
+    if has_audio:
+        for i, ok in enumerate(audio_of):
+            if ok:
+                parts.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]")
+            else:
+                d = float((infos[i].get("format") or {}).get("duration") or 0) or 1.0
+                args += ["-f", "lavfi", "-t", f"{d:.6f}", "-i", "anullsrc=r=48000:cl=stereo"]
+                parts.append(f"[{n + silent}:a:0]anull[a{i}]")
+                silent += 1
+    chain = "".join(f"[v{i}]" + (f"[a{i}]" if has_audio else "") for i in range(n))
+    graph = ";".join(parts) + f";{chain}concat=n={n}:v=1:a={1 if has_audio else 0}[v]" + ("[a]" if has_audio else "")
     venc = hw_h264() or ["-c:v", "libx264", "-preset", "medium", "-crf", "16"]
     args += ["-filter_complex", graph, "-map", "[v]"] + (["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if has_audio else []) + [
-        *venc, "-fps_mode", "vfr", str(out)]
+        *venc, "-fps_mode", "vfr", *_faststart(out), str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled)
     return Result([str(out)], cmd)
 
@@ -1658,7 +1741,9 @@ def detect_scenes(src: str, threshold: float = 0.3, progress: Progress = None,
             pass
         if cancelled and cancelled():
             proc.kill()
-            break
+            proc.wait()
+            # cancelada: no se entrega una lista a medias como si fuera completa (ni se anota en el caso)
+            raise RuntimeError("Operación cancelada")
     proc.wait()
     return times
 
@@ -2258,7 +2343,9 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             if i != video_index:
                 extra += ["-map", f"1:{i}"]
     sub_codec = _sub_codec_for(src, out)
-    tmp = tmp_dir or out.parent
+    # los trozos intermedios van a una carpeta privada (nunca junto a la entrega) y no se hashean
+    own_tmp = tmp_dir is None
+    tmp = _private_dir() if own_tmp else tmp_dir
     tag = f"{os.getpid()}_{id(out)}"
     head, tail, video = tmp / f".sc_head_{tag}.ts", tmp / f".sc_tail_{tag}.ts", tmp / f".sc_video_{tag}.ts"
     end = tmp / f".sc_end_{tag}.ts"
@@ -2272,20 +2359,20 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_in - 0.001)), "-i", src, "-map", vmap, "-an", "-sn",
                                     "-frames:v", str(n_head)] + enc + pf + ["-fps_mode", "passthrough",
                                                                              "-f", "mpegts", str(head)],
-                                   None, None, cancelled))
+                                   None, None, cancelled, internal=True))
             parts.append(head)
         if progress:
             progress(0.3)
         if copy_to > t_key + 1e-6:
             cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, "-t", fmt_t(copy_to - t_key), "-map", vmap,
                                     "-c:v", "copy", *bsf_args, "-f", "mpegts", str(tail)], None, None,
-                                   cancelled))
+                                   cancelled, internal=True))
             parts.append(tail)
         if t_tail is not None and n_tail > 0:
             cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_tail - 0.001)), "-i", src, "-map", vmap, "-an", "-sn",
                                     "-frames:v", str(n_tail)] + enc + pf + ["-fps_mode", "passthrough",
                                                                              "-f", "mpegts", str(end)],
-                                   None, None, cancelled))
+                                   None, None, cancelled, internal=True))
             parts.append(end)
         if progress:
             progress(0.6)
@@ -2293,13 +2380,18 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             for p_ in parts:
                 f.write(f"file '{_concat_escape(str(p_))}'\n")
         cmds.append(run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-f", "mpegts",
-                                str(video)], None, None, cancelled))
+                                str(video)], None, None, cancelled, internal=True))
         cmds.append(run_ffmpeg(["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src,
-                                "-map", vmap, *extra, "-c", "copy", *sub_codec, "-map_metadata", "1",
+                                # el vídeo ya procesado es la única pista de la primera entrada (F-02: con
+                                # «vmap» = «0:1» fallaba si en el original el vídeo no era la pista 0)
+                                "-map", "0:v:0", *extra, "-c", "copy", *sub_codec, "-map_metadata", "1",
                                 "-ignore_unknown", str(out)], None, None, cancelled))
     finally:
         for f_ in (head, tail, end, video, lst):
             f_.unlink(missing_ok=True)
+        if own_tmp:
+            import shutil
+            shutil.rmtree(tmp, ignore_errors=True)
     if progress:
         progress(1.0)
     note = (f"Se han recodificado {n_head} fotograma(s) al principio (hasta el primer fotograma clave)"
@@ -2313,7 +2405,7 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
 def add_chapters(src: str, out: Path, chapters: list[tuple[float, float, str]], progress: Progress = None,
                  cancelled: Cancelled = None, duration: float | None = None) -> Result:
     """Copia sin recodificar añadiendo capítulos (por ejemplo, uno por segmento marcado)."""
-    meta = out.with_suffix(".capitulos.txt")
+    meta = _private_dir() / "capitulos.txt"  # fuera de la carpeta de entrega (F-08)
 
     def esc(t: str) -> str:
         for ch in ("\\", "=", ";", "#", "\n"):
@@ -2328,7 +2420,7 @@ def add_chapters(src: str, out: Path, chapters: list[tuple[float, float, str]], 
                           "-c", "copy"] + _sub_codec_for(src, out) + ["-ignore_unknown", str(out)],
                          duration, progress, cancelled)
     finally:
-        meta.unlink(missing_ok=True)
+        _drop_private(meta)
     return Result([str(out)], cmd)
 
 
@@ -2429,6 +2521,17 @@ def _sanitize_image(path: Path) -> list[str]:
     full = cmd + ["-all=", "-tagsfromfile", "@", "-icc_profile", "-orientation", "-overwrite_original",
                   "-charset", "filename=utf8", str(path)]
     tools.run(full, timeout=300)
+    return full
+
+
+def _sanitize_dir(folder: Path, ext: str) -> list[str]:
+    """Limpia de una vez todas las imágenes `ext` de una carpeta propia (mismas opciones que una a una)."""
+    cmd = tools.find_exiftool()
+    if not cmd:
+        raise RuntimeError("Hace falta ExifTool para limpiar los metadatos de las imágenes")
+    full = cmd + ["-all=", "-tagsfromfile", "@", "-icc_profile", "-orientation", "-overwrite_original",
+                  "-ext", ext.lstrip("."), "-charset", "filename=utf8", str(folder)]
+    tools.run(full, timeout=max(300, 2 * len(list(folder.iterdir()))))
     return full
 
 

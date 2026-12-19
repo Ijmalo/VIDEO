@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, 
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
 
 from .. import geo, media, report
+from ..ui import theme
 
 def fmt_date(v) -> str:
     """«2024:05:03 17:21:09+02:00» o «2024-05-03T15:21:09.000000Z» → «03/05/2024 17:21:09 (UTC+02:00)»."""
@@ -122,7 +123,7 @@ class InfoDialog(QDialog):
         self.verdict.setWordWrap(True)
         self.verdict.setMinimumHeight(44)
         f = self.verdict.font()
-        f.setPointSize(f.pointSize() + 2)
+        f.setPixelSize(theme.FONT_L)  # en píxeles (F-04: pointSize() vale -1)
         f.setBold(True)
         self.verdict.setFont(f)
         lay.addWidget(self.verdict)

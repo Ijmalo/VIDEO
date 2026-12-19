@@ -226,7 +226,7 @@ def live_shader(curve: str = "", histeq: bool = False, params: dict[str, float] 
             "        float y = dot(c.rgb, W);",
             "        vec3 ch = c.rgb - y;",
             "        float y2 = clamp((y - 0.5) * pa.y + 0.5 + pa.x, 0.0, 1.0);",
-            "        y2 = pow(y2, 1.0 / pa.z);",
+            "        y2 = pow(max(y2, 1e-6), 1.0 / pa.z);",
             "        c.rgb = clamp(y2 + ch * pa.w, 0.0, 1.0);",
             "    }"]
     if histeq:

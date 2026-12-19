@@ -184,8 +184,14 @@ class StripCache:
         self.trim(keep=strip.path)
 
     def trim(self, keep: str | None = None):
-        while len(self._d) > self.keep:
-            self._d.popitem(last=False)
+        while len(self._d) > max(1, self.keep):
+            oldest = next(iter(self._d))
+            if oldest == keep:  # nunca la que se acaba de guardar (F-14)
+                self._d.move_to_end(oldest)
+                if next(iter(self._d)) == keep:
+                    break
+                continue
+            self._d.pop(oldest)
         for path in list(self._d):
             if self.total_bytes() <= self.budget:
                 break

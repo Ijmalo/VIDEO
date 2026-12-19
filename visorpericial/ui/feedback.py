@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtCore import QObject, QTimer, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QProgressBar, QPushButton, QToolButton, QVBoxLayout, QWidget
 
@@ -77,6 +77,7 @@ class Toast(QFrame):
         _relayout(parent)
         self.show()
         self.raise_()
+        self._fade(0.0, 1.0)
         # siempre se retiran solos; los errores duran más (y siguen en el historial)
         if not timeout_ms:
             timeout_ms = 20000
@@ -93,13 +94,57 @@ class Toast(QFrame):
             st = _stack(p)
             if self in st:
                 st.remove(self)
-        self.hide()
-        self.deleteLater()
         if p is not None:
             try:
                 _relayout(p)
             except RuntimeError:
                 pass
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
+        anim = self._fade(1.0, 0.0)
+        if anim is None:
+            self.hide()
+            self.deleteLater()
+        else:
+            anim.finished.connect(self.hide)
+            anim.finished.connect(self.deleteLater)
+
+    def _fade(self, a: float, b: float):
+        """Entrada y salida suaves (120 ms de transparencia)."""
+        from PySide6.QtCore import QPropertyAnimation
+        from PySide6.QtWidgets import QGraphicsOpacityEffect
+        try:
+            eff = self.graphicsEffect()
+            if eff is None:
+                eff = QGraphicsOpacityEffect(self)
+                self.setGraphicsEffect(eff)
+            anim = QPropertyAnimation(eff, b"opacity", self)
+            anim.setDuration(120)
+            anim.setStartValue(a)
+            anim.setEndValue(b)
+            anim.start()
+            self._anim = anim
+            return anim
+        except RuntimeError:
+            return None
+
+
+class ToastAnchorWatcher(QObject):
+    """Recoloca los avisos cuando cambia de tamaño la zona del visor."""
+
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        if ev.type() == QEvent.Resize:
+            try:
+                _relayout(self.win)
+            except RuntimeError:
+                pass
+        return False
 
 
 def history() -> list[dict]:

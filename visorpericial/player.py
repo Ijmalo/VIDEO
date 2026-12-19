@@ -12,6 +12,7 @@ from PySide6.QtGui import QColor, QFont, QImage, QOpenGLContext, QPainter, QPen
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from .paths import setup_libmpv
+from .ui import theme
 
 setup_libmpv()
 import mpv  # noqa: E402
@@ -43,6 +44,7 @@ class MpvWidget(QOpenGLWidget):
     magnifierChanged = Signal(bool)
     _frameGrabbed = Signal(object)
     seekSettled = Signal()  # mpv terminó un salto y ya muestra el fotograma
+    pauseChanged = Signal()  # reproducir ⇄ pausa (por cualquier vía: tecla, lanzadera, final del vídeo)
     swipeStep = Signal(int)  # trackpad: deslizar dos dedos en horizontal sin zoom (+1 siguiente, -1 anterior)
 
     def __init__(self, parent=None, hwdec: str = "auto-safe"):
@@ -62,6 +64,18 @@ class MpvWidget(QOpenGLWidget):
             screenshot_format="png", keepaspect="yes", video_unscaled="no",
         )
         self.player.register_event_callback(self._on_mpv_event)
+        # Geometría del vídeo recibida por aviso de mpv (no se pregunta a mpv en cada movimiento del ratón ni en
+        # cada pintado: eran tres consultas síncronas por píxel; auditoría 0.11.1, R-02)
+        self._geo: dict = {}
+        for prop in ("video-params", "video-out-params", "video-rotate"):
+            try:
+                self.player.observe_property(prop, self._on_geo)
+            except Exception:
+                pass
+        try:
+            self.player.observe_property("pause", self._on_pause)
+        except Exception:
+            pass
         self._ctx = None
         self._zoom = 0.0  # log2
         self._pan = [0.0, 0.0]
@@ -144,6 +158,29 @@ class MpvWidget(QOpenGLWidget):
             p.end()
         if self._mag_on and self._mag_pos is not None and self._mag_img is not None:
             self._paint_magnifier()
+        if self._zoom > 1.58:  # más de 3×: minimapa con la parte que se ve
+            self._paint_minimap()
+
+    def _paint_minimap(self):
+        vf = self.visible_fraction()
+        ar = self._video_aspect()
+        if not vf or not ar:
+            return
+        mw = 120.0
+        mh = mw / ar
+        if mh > 90:
+            mh, mw = 90.0, 90.0 * ar
+        x0, y0 = 12.0, self.height() - mh - 12.0
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QPen(QColor(255, 255, 255, 140), 1))
+        p.setBrush(QColor(0, 0, 0, 140))
+        p.drawRoundedRect(QRectF(x0, y0, mw, mh), 3, 3)
+        u0, v0, u1, v1 = vf
+        p.setPen(QPen(QColor(255, 204, 0), 1.5))
+        p.setBrush(QColor(255, 204, 0, 50))
+        p.drawRect(QRectF(x0 + u0 * mw, y0 + v0 * mh, max(2.0, (u1 - u0) * mw), max(2.0, (v1 - v0) * mh)))
+        p.end()
 
     # ------------------------------------------------------------------ arrastre
     def set_scrub_image(self, img):
@@ -162,7 +199,7 @@ class MpvWidget(QOpenGLWidget):
             return
         x, y, w, h = r
         try:
-            rot = int(self.player["video-rotate"] or 0) % 360
+            rot = int(self._prop("video-rotate") or 0) % 360
         except Exception:
             rot = 0
         p = QPainter(self)
@@ -298,7 +335,7 @@ class MpvWidget(QOpenGLWidget):
             sp = self.widget_to_video(pos) or (cx, cy)  # coordenadas del fotograma original
             label = f" x {sp[0]}  y {sp[1]}   RGB {c.red()},{c.green()},{c.blue()}   ×{cell} "
             f = QFont(self.font())
-            f.setPointSizeF(max(8.0, f.pointSizeF() - 1))
+            f.setPixelSize(max(10, theme.FONT_S - 1))  # en píxeles (F-04)
             p.setFont(f)
             fm = p.fontMetrics()
             lr = QRectF(bx, by + box, max(box, fm.horizontalAdvance(label) + 4), fm.height() + 4)
@@ -331,9 +368,25 @@ class MpvWidget(QOpenGLWidget):
             pass
 
     # ------------------------------------------------------------------ geometría del vídeo
+    def _on_pause(self, _name, _value):
+        try:
+            self.pauseChanged.emit()  # hilo de mpv: la conexión es en cola
+        except RuntimeError:
+            pass  # el visor ya se cerró
+
+    def _on_geo(self, name, value):
+        self._geo[name] = value  # hilo de mpv: solo se guarda
+
+    def _prop(self, name: str):
+        """Propiedad de geometría: la última avisada por mpv; si aún no llegó, se pregunta."""
+        v = self._geo.get(name)
+        if v is not None:
+            return v
+        return self.player[name]
+
     def _video_aspect(self) -> float | None:
         try:
-            p = self.player.video_out_params or self.player.video_params
+            p = self._prop("video-out-params") or self._prop("video-params")
             if p and p.get("dw") and p.get("dh"):
                 return p["dw"] / p["dh"]
         except Exception:
@@ -342,7 +395,7 @@ class MpvWidget(QOpenGLWidget):
 
     def _video_size(self) -> tuple[int, int] | None:
         try:
-            p = self.player.video_params
+            p = self._prop("video-params")
             if p and p.get("w"):
                 return int(p["w"]), int(p["h"])
         except Exception:
@@ -368,7 +421,7 @@ class MpvWidget(QOpenGLWidget):
     def _rotation(self) -> int:
         """Giro total con el que se ve el vídeo (metadatos + giro de la vista), en grados."""
         try:
-            return int((self.player.video_params or {}).get("rotate") or 0) % 360
+            return int((self._prop("video-params") or {}).get("rotate") or 0) % 360
         except Exception:
             return 0
 
@@ -427,7 +480,24 @@ class MpvWidget(QOpenGLWidget):
         W, H = int((a1 - a0) * vs[0]) // 2 * 2, int((b1 - b0) * vs[1]) // 2 * 2
         return W, H, X, Y
 
+    def _clamp_pan(self):
+        """Con la imagen ampliada, siempre queda dentro del visor al menos un 20 % de ella: antes se podía
+        arrastrar del todo fuera y quedaba la pantalla en negro (auditoría 0.11.1, U-03)."""
+        if self._zoom <= 0:
+            return
+        r = self._scaled_rect()
+        if not r:
+            return
+        x, y, sw, sh = r
+        W, H = self.width(), self.height()
+        for i, (pos, size, full) in enumerate(((x, sw, W), (y, sh, H))):
+            need = 0.2 * min(size, full)
+            new = min(max(pos, need - size), full - need)
+            if abs(new - pos) > 0.01:
+                self._pan[i] = (new - full / 2 + size / 2) / size
+
     def _apply_view(self):
+        self._clamp_pan()
         try:
             self.player.video_zoom = self._zoom
             self.player.video_pan_x = self._pan[0]
@@ -531,15 +601,23 @@ class MpvWidget(QOpenGLWidget):
             dy = pd.y() if not pd.isNull() else ad.y() / 2.0
             if abs(dx) > abs(dy):
                 self._swipe(e, dx)
-            elif steps:
+            elif steps and e.phase() != Qt.ScrollMomentum:
+                # la inercia del trackpad (después de levantar los dedos) no amplía: ampliaba sin querer en los
+                # MacBook (auditoría 0.11.1, U-03)
                 self.set_zoom(self._zoom + 0.25 * steps, e.position())
             e.accept()
             return
         if self._mag_on and e.modifiers() & Qt.AltModifier:
-            # Con Alt, Qt puede entregar la rueda como horizontal.
+            # Con Alt, Qt puede entregar la rueda como horizontal. Se acumula hasta una muesca entera (120): un
+            # roce del trackpad ya no salta de ×8 a ×32
             d = e.angleDelta().y() or e.angleDelta().x()
-            if d:
-                self.set_magnifier_power(self._mag_px * (2 if d > 0 else 0.5))
+            if e.phase() == Qt.ScrollMomentum:
+                d = 0
+            self._mag_acc = getattr(self, "_mag_acc", 0) + d
+            while abs(self._mag_acc) >= 120:
+                up = self._mag_acc > 0
+                self._mag_acc -= 120 if up else -120
+                self.set_magnifier_power(self._mag_px * (2 if up else 0.5))
         elif steps:
             self.set_zoom(self._zoom + 0.25 * steps, e.position())
         e.accept()

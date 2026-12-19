@@ -438,3 +438,44 @@ reducción en todos los formatos; en Windows la interfaz se veía demasiado gran
   sumaba el espaciado de las vacías: los botones se montaban (R07). Ahora ocupa solo las columnas en uso.
 - ✓ `CLAUDE.md`: subir la versión en cada cambio y subirlo siempre a GitHub.
 - **[código]** `tests/test_v0111_compresion.py` (17 pruebas); `test_f7` (densidad en píxeles); R07.
+
+## 0.12.0: auditoría de código, rendimiento y diseño de la 0.11.1 (19-12-2026) ✓
+
+Informe «Auditoría Integral de Código, Rendimiento y UI/UX · Visor Pericial 0.11.1» (33 hallazgos).
+
+- ✓ F-01 cierto: la calidad y el peso no actuaban con los perfiles por hardware. Tablas de calidad para
+  VideoToolbox, NVENC, QSV y AMF; con peso objetivo se quitan `-cq`, `-global_quality`, `-rc`, `-qp_*`; filas
+  desactivadas con perfiles sin pérdida; `+faststart` en MP4/MOV/M4V.
+- ✓ F-02 cierto: `smart_cut` mapeaba la pista del original sobre el vídeo intermedio. Ahora `0:v:0`; los trozos
+  van a una carpeta privada sin limpieza ni huella (`run_ffmpeg(internal=True)`, R-04).
+- ✓ F-03 cierto: reordenar con filtro movía los ocultos al final; deshacer dejaba el orden manual.
+- ✓ F-04 cierto: tres `pointSize()` (−1 con letra en píxeles). Prueba estática que lo impide.
+- ✓ F-05 cierto: unir recodificando quitaba el audio si un clip era mudo; tamaños impares.
+- ✓ F-06 cierto: la paleta solo recorría la barra de menús; ahora también los menús de la barra superior.
+- ✓ F-07 cierto en parte: `config_dir()` portable se comprueba una vez; los procesos terminados se purgan. Que
+  `Job` entregue el resultado de un trabajo cancelado es intencionado (los lotes registran lo ya publicado y la
+  tira se continúa), salvo la detección de escenas, que ahora no da por completa una lista a medias.
+- ✓ F-08 cierto: aviso con la memoria estimada al invertir; temporales de `encode`, listas de unir, imágenes a
+  vídeo y capítulos en carpeta privada y dentro del `try`.
+- ✓ F-09, F-10, F-11, F-12 ciertos y corregidos. F-13: `pow(0, y>0)` está definido en GLSL; se protege
+  igualmente. F-14: diferido el refresco; el caso de `trim` no se daba (la recién guardada es la última),
+  protegido igualmente.
+- ✓ R-01 histograma: clave antes de copiar; reproduciendo, como mucho una copia por segundo. R-02: geometría del
+  vídeo por aviso de mpv (no 3 consultas por movimiento del ratón); refresco a 50 Hz reproduciendo y 8 Hz en
+  pausa, con refresco inmediato al pausar o saltar. R-03: capa fija de la línea de tiempo en caché y miniatura
+  del puntero reutilizada. R-04: ExifTool una vez por secuencia, miniaturas de la hoja en paralelo (4), sellado
+  en memoria en el editor de marcas. R-05: tamaño y fecha leídos al explorar, `edge()` sin lista completa,
+  miniaturas como QPixmap. R-06: un solo cálculo de estimación a la vez. R-08: base corregida en caché.
+- ⚠ No hecho, a propósito: caché de miniaturas en disco (guardaría imágenes de las pruebas fuera del caso);
+  R-07 (multicámara con dos reproductores) y R-09 (sombreador en dos pasadas, caché binaria) quedan para otra
+  versión por su alcance.
+- ✓ U-01 (Lucas eligió «Sí, tres modos»): modo Editar entre Ver y Pericial (Ctrl+3): herramientas de edición,
+  exportación, lote, marcas y panel derecho; trabajo por tarjeta gráfica y modalidad «vista» (sin huella ni
+  análisis al abrir; `_need_video` los pide al exportar); sin caso ni marcadores (`_EDIT_MENUS`,
+  `_EDIT_ACTIONS`, `tools_mode()`).
+- ✓ U-02: casillas con ✓, radio con punto, barras finas, flechas en desplegables y números, foco sin salto,
+  rueda Jog vectorial (`JogWheel`), avisos que siguen al visor y aparecen con transición. U-03: límite del
+  desplazamiento + minimapa a más de 3×, inercia del trackpad ignorada, Alt+rueda por muescas, J/K/L (bucle a
+  Ctrl+L), densidad al momento. U-04: segmentos en la línea de tiempo (clic, doble clic, Supr, deshacer),
+  estimación con peso objetivo, diálogo único (`dialogs/quick_form.py`) para GIF, imágenes a vídeo y audio.
+- **[código]** `tests/test_v0120_auditoria.py` (24 pruebas).

@@ -567,6 +567,20 @@ class CommandPalette(QDialog):
         for top in win.menuBar().actions():
             if top.menu() is not None and top.isVisible():
                 walk(top.menu(), [top.text().replace("&", "")])
+        # también los menús de los botones de la barra superior («Editar vídeo», «Exportar», «En lote»…):
+        # recortar, unir o exportar solo están ahí (auditoría 0.11.1, F-06)
+        from PySide6.QtWidgets import QToolBar, QToolButton, QWidgetAction
+        for tb in win.findChildren(QToolBar):
+            for a in tb.actions():
+                if a.isSeparator() or not a.isVisible():
+                    continue
+                w = tb.widgetForAction(a)
+                if isinstance(w, QToolButton) and w.menu() is not None:
+                    name = w.text().replace("▾", "").replace("&", "").strip() or w.toolTip()
+                    walk(w.menu(), [name])
+                elif not isinstance(a, QWidgetAction) and a.text() and id(a) not in seen:
+                    seen.add(id(a))
+                    out.append((a.text().replace("&", ""), a))
         return out
 
     def keyPressEvent(self, e):

@@ -59,6 +59,11 @@ class ProcessDialog(QDialog):
         f.addRow("Tamaño:", self.scale)
         from .ops_dialogs import VideoQualityRows
         self.qrows = VideoQualityRows(f)
+        self.qrows.bind(self.preset)
+        full = media.fnum((state.info or {}).get("format", {}).get("duration")) or 0.0
+        dur_of = (lambda: (rng[1] - rng[0]) if (rng and self.range.currentData()) else full)
+        self.qrows.set_source(dur_of(), self.vw, self.vh)
+        self.range.currentIndexChanged.connect(lambda _i: self.qrows.set_source(dur_of(), self.vw, self.vh))
         self.audio = QComboBox()
         self.audio.addItem("Según el perfil", "preset")
         self.audio.addItem("Copiar sin recodificar (si no se cambia la velocidad)", "copy")
@@ -250,11 +255,19 @@ class ProcessDialog(QDialog):
         use_rng = bool(self.range.currentData() and self.rng)
         start, end = (self.rng[0], self.rng[1]) if use_rng else (None, None)
         start_frame = self.rng[2] if use_rng else 0
-        if self.reverse.isChecked() and not use_rng:
-            from PySide6.QtWidgets import QMessageBox
-            if QMessageBox.question(self, "Invertir", "Invertir el vídeo completo necesita mucha memoria. "
-                                                      "¿Continuar igualmente?") != QMessageBox.Yes:
-                return
+        if self.reverse.isChecked():
+            # invertir guarda en memoria TODOS los fotogramas del tramo sin comprimir: se calcula cuánto y se
+            # avisa antes de bloquear el equipo (auditoría 0.11.1, F-08)
+            gb = reverse_memory_gb(self.state.info or {}, start, end)
+            if gb > 1.5:
+                from PySide6.QtWidgets import QMessageBox
+                if QMessageBox.question(
+                        self, "Invertir",
+                        f"Invertir {'este tramo' if use_rng else 'el vídeo completo'} necesita unos {gb:.0f} GB de "
+                        "memoria (todos los fotogramas sin comprimir). Si el equipo no tiene tanta, se quedará "
+                        "bloqueado.\n\nMarque un tramo más corto o reduzca el tamaño. ¿Continuar igualmente?") \
+                        != QMessageBox.Yes:
+                    return
         try:
             pr = self.processing(start, start_frame)
         except ValueError as e:
@@ -277,3 +290,18 @@ class ProcessDialog(QDialog):
                           preset, start, end,
                           audio=self.audio.currentData(), duration=dur, processing=pr, tmp_dir=self.tmp_dir,
                           on_done=lambda r, _s=state.source(): finish(parent, case, _s, "Recodificación (derivado)", r, details))
+
+
+def reverse_memory_gb(info: dict, start: float | None, end: float | None) -> float:
+    """Memoria aproximada (GB) que necesita invertir un tramo: ancho × alto × 1,5 bytes (YUV 4:2:0) por
+    fotograma × fotogramas del tramo."""
+    vs = media.main_video_stream(info) or {}
+    w, h = int(vs.get("width") or 1920), int(vs.get("height") or 1080)
+    try:
+        n, _, d = str(vs.get("avg_frame_rate") or "30/1").partition("/")
+        fps = float(n) / float(d or 1) or 30.0
+    except (ValueError, ZeroDivisionError):
+        fps = 30.0
+    dur = (end - start) if (start is not None and end is not None) else \
+        (media.fnum((info.get("format") or {}).get("duration")) or 0.0)
+    return w * h * 1.5 * fps * dur / 1024 ** 3
