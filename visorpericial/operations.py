@@ -784,6 +784,10 @@ def _overlay_filter(pr: Processing, tmp_dir: Path) -> str | None:
         lines.append(_drawtext_literal(pr.overlay_text.strip()))
     if not lines:
         return None
+    if not has_filter("drawtext"):
+        # FFmpeg sin el filtro de texto (p. ej. el de Homebrew 8): un aviso claro en vez del error de FFmpeg
+        raise RuntimeError("Este FFmpeg no puede escribir texto en el vídeo (le falta el filtro «drawtext»). "
+                           "Quite los datos incrustados o use el FFmpeg incluido con la aplicación.")
     tmp_dir.mkdir(parents=True, exist_ok=True)
     txt = tmp_dir / f"rotulo_{os.getpid()}_{id(pr)}.txt"
     txt.write_text("\n".join(lines), encoding="utf-8")
@@ -1605,7 +1609,9 @@ def concat_reencode(files: list[str], out: Path, progress: Progress = None, canc
             if ok:
                 parts.append(f"[{i}:a:0]aresample=48000,aformat=channel_layouts=stereo[a{i}]")
             else:
-                d = float((infos[i].get("format") or {}).get("duration") or 0) or 1.0
+                # MKV, WebM o MPEG-TS pueden dar «N/A» en la duración del contenedor (revisión 0.12.0, N-05)
+                d = (media.fnum((infos[i].get("format") or {}).get("duration"))
+                     or media.fnum((media.main_video_stream(infos[i]) or {}).get("duration")) or 1.0)
                 args += ["-f", "lavfi", "-t", f"{d:.6f}", "-i", "anullsrc=r=48000:cl=stereo"]
                 parts.append(f"[{n + silent}:a:0]anull[a{i}]")
                 silent += 1

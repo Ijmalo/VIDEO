@@ -956,9 +956,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                                       f"No se calcula nada en segundo plano ({MOD}+1)"),
                 ("editar", "Editar", "scissors", "Modo Editar: recortar, ajustar, exportar y convertir con la "
                                                  "tarjeta gráfica, sin análisis automáticos ni herramientas del "
-                                                 f"caso ({MOD}+3)"),
+                                                 f"caso ({MOD}+2)"),
                 ("pericial", "Pericial", "scale", "Modo Pericial: huella, índice exacto, procesamiento exacto "
-                                                  f"por procesador y todas las herramientas del caso ({MOD}+2)")):
+                                                  f"por procesador y todas las herramientas del caso ({MOD}+3)")):
             b = _tb(text, icon, tip, name="modeBtn", checkable=True)
             b.clicked.connect(lambda _=False, k=key: self.set_ui_mode(k))
             self.mode_group.addButton(b)
@@ -1960,8 +1960,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.ui_mode_acts = {}
         g_ui = QActionGroup(self)
         for key, text, sc in (("ver", "Ver: solo mirar, sin análisis ni herramientas del caso", "Ctrl+1"),
-                              ("editar", "Editar: recortar, ajustar y exportar con la tarjeta gráfica", "Ctrl+3"),
-                              ("pericial", "Pericial: análisis, huella y todas las herramientas", "Ctrl+2")):
+                              ("editar", "Editar: recortar, ajustar y exportar con la tarjeta gráfica", "Ctrl+2"),
+                              ("pericial", "Pericial: análisis, huella y todas las herramientas", "Ctrl+3")):
             a = um.addAction(text, lambda k=key: self.set_ui_mode(k), sc)
             a.setCheckable(True)
             g_ui.addAction(a)
@@ -2215,7 +2215,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                  "_range_dragged": "Mover tramo A–B", "add_segment": "Añadir segmento",
                  "remove_segment": "Quitar segmento", "invert_segments": "Invertir tramos",
                  "split_segments": "Dividir en tramos", "import_segments": "Importar tramos",
-                 "_set_segments_from_times": "Tramos"}
+                 "_set_segments_from_times": "Tramos", "_segment_edit": "Editar segmento",
+                 "_segment_delete": "Quitar segmento"}
 
     def _init_undo(self):
         self._undo_stack: list[dict] = []
@@ -2897,8 +2898,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         # Solo lo imprescindible para ver y navegar: la ficha básica (ffprobe). La huella, el índice de
         # paquetes, los metadatos ampliados, la tira de miniaturas y el análisis esperan a que el usuario
-        # se quede en el archivo (y se cancelan si pasa al siguiente). Ver _after_probe.
-        self._schedule_hash()
+        # se quede en el archivo (y se cancelan si pasa al siguiente). Ver _after_probe. En Ver y Editar la
+        # huella no se calcula sola: se pide al exportar o al pasar a Pericial (N-01, revisión 0.12.0).
+        self._auto_hash()
         # Pasando archivos deprisa (otra carga hace menos de 150 ms), la ficha espera 120 ms: si llega el
         # siguiente, se cancela antes de lanzar ffprobe y solo se lee la del archivo donde uno se detiene. Un clic
         # aislado la pide al instante (auditoría de rendimiento 0.11.0: 100 pasos lanzaban 100 ffprobe).
@@ -2975,7 +2977,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if st.hashes:
             self.hash_lbl.setText(st.hashes["sha256"])
         else:
-            self._schedule_hash()
+            self._auto_hash()
         if st.info is None and not st.exif_basic and not st.exif:
             self._submit_doc(self._probe_job, st.path, priority=self._S.VIEW, name="ficha básica",
                              on_done=self._probe_done, on_fail=lambda m: QMessageBox.warning(self, "Abrir", m))
@@ -3071,6 +3073,27 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             on_done=lambda h, p=path, c=case: self._hash_done(h, p, c),
             on_progress=started_progress, on_fail=lambda m: self.hash_lbl.setText("Error: " + m))
 
+    def _auto_hash(self):
+        """Al abrir un archivo: en Pericial la huella se calcula sola; en Ver y Editar no se lee el archivo
+        entero en segundo plano (se calcula al exportar, al verificar o al pasar a Pericial)."""
+        if self.modality == "analisis":
+            self._schedule_hash()
+        elif self.state.path and not self.state.hashes:
+            t = getattr(self, "_hash_ticket", None)
+            if t is None or t.cancelled or t.finished:
+                self.hash_lbl.setText("se calcula al exportar o en modo Pericial")
+
+    def _request_meta(self, delay_ms: int | None = None):
+        """Metadatos ampliados (ExifTool) del archivo visible, si faltan y no están ya pedidos."""
+        st = self.state
+        if not st.path or st.exif is not None or st.gps is not None:
+            return
+        if any(t.name == "metadatos" for t in self.sched.pending(self._doc_tag())):
+            return
+        self._submit_doc(self._meta_job, st.path, st.info, st.is_image, priority=self._S.OPPORTUNISTIC,
+                         name="metadatos", delay_ms=self._dwell_ms("meta") if delay_ms is None else delay_ms,
+                         on_done=self._meta_done)
+
     def ensure_hash(self):
         """Una operación va a necesitar la huella: si aún no está, se calcula ya."""
         self._schedule_hash(now=True)
@@ -3155,9 +3178,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not st.path:
             return
         video = not st.is_image and st.info and media.main_video_stream(st.info)
-        if st.exif is None and st.gps is None:
-            self._submit_doc(self._meta_job, st.path, st.info, st.is_image, priority=self._S.OPPORTUNISTIC,
-                             name="metadatos", delay_ms=self._dwell_ms("meta"), on_done=self._meta_done)
+        # En Ver no se lanza ExifTool al abrir: la ficha y el panel Archivo están ocultos. Se pide al pasar a
+        # Editar o Pericial, o al abrir la ficha técnica (N-01).
+        if getattr(self, "ui_mode", "pericial") != "ver":
+            self._request_meta()
         if not video:
             self._update_status_chips()
             return
@@ -5176,23 +5200,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.goto_frame(a)
         toast(self, f"Segmento {n + 1} en edición", "Ajuste las asas naranjas y pulse «Añadir tramo» para "
                                                    "volver a guardarlo. Ctrl+Z lo deshace.")
-        if hasattr(self, "push_undo"):
-            self.push_undo("Editar segmento", lambda: self._segment_restore(n, a, b), lambda: None)
-
-    def _segment_restore(self, n, a, b):
-        self.segments.insert(min(n, len(self.segments)), (a, b))
-        self.segments.sort()
-        self._refresh_segments()
+        # Deshacer/rehacer: lo anota _undoable con la foto completa (segmentos + asas A–B), N-02.
 
     def _segment_delete(self, n: int):
         if not (0 <= n < len(self.segments)):
             return
-        a, b = self.segments.pop(n)
+        self.segments.pop(n)
         self._refresh_segments()
         toast(self, f"Segmento {n + 1} quitado", "Ctrl+Z lo vuelve a poner.")
-        if hasattr(self, "push_undo"):
-            self.push_undo("Quitar segmento", lambda: self._segment_restore(n, a, b),
-                           lambda: self._segment_delete(min(n, len(self.segments) - 1)))
 
     def export_segments(self):
         if not self._need_video():
@@ -5647,6 +5662,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a.setChecked(k == mode)
         self.set_work_mode("pericial" if per else "rapido")
         self.set_modality("analisis" if per else "vista")
+        if mode != "ver" and getattr(self.state, "path", None) and getattr(self.state, "info", None) is not None:
+            self._request_meta(delay_ms=0)
+        if mode != "pericial":
+            self._auto_hash()
         self._apply_ui_mode(startup=startup)
         if changed and not quiet:
             toast(self, {"pericial": "Modo Pericial", "editar": "Modo Editar", "ver": "Modo Ver"}[mode],
@@ -5654,8 +5673,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                                "caso.",
                    "editar": "Recortar, ajustar, exportar y convertir con la tarjeta gráfica. Sin análisis "
                              "automáticos: la huella se calcula al exportar.",
-                   "ver": f"Solo mirar: sin análisis en segundo plano ni herramientas del caso. {MOD}+3 "
-                          f"para editar, {MOD}+2 para Pericial."}[mode])
+                   "ver": f"Solo mirar: sin análisis en segundo plano ni herramientas del caso. {MOD}+2 "
+                          f"para editar, {MOD}+3 para Pericial."}[mode])
 
     def tools_mode(self) -> bool:
         """Editar o Pericial: herramientas de edición y exportación a la vista (U-01)."""

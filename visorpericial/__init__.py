@@ -2,7 +2,7 @@
 
 APP_NAME = "Visor Pericial"
 APP_ID = "VisorPericial"
-APP_VERSION = "0.12.0"
+APP_VERSION = "0.12.1"
 
 
 def build_commit() -> str:

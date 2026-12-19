@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.12.0 (prototipo)
+VISOR PERICIAL 0.12.1 (prototipo)
 ==============================
 
 Windows
@@ -21,12 +21,27 @@ macOS
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
 
+Novedades de la 0.12.1
+----------------------
+- ATAJOS DE LOS MODOS EN ORDEN: Ver Ctrl+1, Editar Ctrl+2 y Pericial Ctrl+3 (Cmd en Mac), igual que se ven
+  en la barra superior. OJO: Pericial pasa de Ctrl+2 a Ctrl+3.
+- En Ver y Editar ya no se lee el archivo entero para la huella al abrirlo: se calcula al exportar, al
+  verificar o al pasar a Pericial. En Ver tampoco se leen los metadatos ampliados (ExifTool) hasta que se
+  pasa a Editar o Pericial o se abre la ficha técnica.
+- Deshacer y rehacer completos en los segmentos: editar uno con doble clic o quitarlo con Supr se deshace y
+  se rehace bien, con sus asas A y B.
+- «Recodificar y procesar»: la estimación del peso tiene en cuenta el tamaño, el recorte, la velocidad y si
+  se quita el audio; el aviso de «se verá con bloques» desaparece al reducir el tamaño.
+- Unir vídeos recodificando ya no falla con un clip mudo en MKV, WebM o TS sin duración en la cabecera.
+- Si el FFmpeg del equipo no tiene el filtro de texto, los datos incrustados dan un aviso claro en vez de
+  un error de FFmpeg.
+
 Novedades de la 0.12.0
 ----------------------
-- MODO EDITAR, entre Ver y Pericial (Ctrl+3; Cmd+3 en Mac): recortar, ajustar la imagen, exportar, convertir
+- MODO EDITAR, entre Ver y Pericial (Ctrl+3 en la 0.12.0; Ctrl+2 desde la 0.12.1): recortar, ajustar la imagen, exportar, convertir
   y trabajar en lote con la tarjeta gráfica, sin análisis automáticos al abrir cada archivo ni herramientas del
-  caso a la vista. La huella se calcula al exportar y todo queda en el registro de custodia. Ver (Ctrl+1) y
-  Pericial (Ctrl+2) siguen igual.
+  caso a la vista. La huella se calcula al exportar y todo queda en el registro de custodia. Ver y Pericial
+  siguen igual.
 - TRANSPORTE J / K / L, como en los editores de vídeo: L adelante (cada pulsación dobla la velocidad, hasta
   8×), J hacia atrás y K pausa; con K pulsada, J y L van fotograma a fotograma. El bucle del tramo pasa a
   Ctrl+L (Cmd+L en Mac).

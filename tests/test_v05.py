@@ -13,6 +13,9 @@ def _frames(path):
 
 
 def test_processing_chain(media_dir, tmp_path):
+    import pytest
+    if not ops.has_filter("drawtext"):  # FFmpeg del sistema sin texto (p. ej. «brew install ffmpeg» 8)
+        pytest.skip("este FFmpeg no tiene el filtro drawtext")
     src = str(media_dir / "cfr.mp4")
     pr = ops.Processing(deinterlace=True, crop=(160, 120, 10, 10), denoise="Suave (rápido)", stabilize="Normal",
                         view_filters=[ops.levels_filter(5, 95)], overlay=["tiempo", "fotograma", "archivo", "texto"],

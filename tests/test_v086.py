@@ -112,6 +112,9 @@ def test_h07_damaged_line_is_reported(tmp_path, monkeypatch):
 
 def test_h08_pending_entries_survive_restart(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    # en Mac y Windows la configuración va bajo HOME / APPDATA: nunca en la carpeta real (revisión 0.12.0, N-06)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
     root = tmp_path / "caso"
     c = CaseFolder(root)
     real = c.log_path

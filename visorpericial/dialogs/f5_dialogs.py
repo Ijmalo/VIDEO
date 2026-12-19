@@ -98,13 +98,13 @@ class ContactSheetDialog(QDialog):
                     omitted.append({"archivo": path, "motivo": "no disponible"})
                 continue
             if media.is_video(path):
-                dur = float(meta.get("duration") or 0)
+                dur = media.fnum(meta.get("duration")) or 0.0
                 vs = None
                 if probe:
                     try:
                         info = media.probe(path)
                         vs = (media.main_video_stream(info) or {}).get("index")
-                        dur = dur or float(info.get("format", {}).get("duration") or 0)
+                        dur = dur or media.fnum(info.get("format", {}).get("duration")) or 0.0
                     except Exception as e:  # noqa: BLE001
                         if omitted is not None:
                             omitted.append({"archivo": path, "motivo": f"no se pudo leer ({e})"})

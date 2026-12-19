@@ -60,10 +60,7 @@ class ProcessDialog(QDialog):
         from .ops_dialogs import VideoQualityRows
         self.qrows = VideoQualityRows(f)
         self.qrows.bind(self.preset)
-        full = media.fnum((state.info or {}).get("format", {}).get("duration")) or 0.0
-        dur_of = (lambda: (rng[1] - rng[0]) if (rng and self.range.currentData()) else full)
-        self.qrows.set_source(dur_of(), self.vw, self.vh)
-        self.range.currentIndexChanged.connect(lambda _i: self.qrows.set_source(dur_of(), self.vw, self.vh))
+        self._full = media.fnum((state.info or {}).get("format", {}).get("duration")) or 0.0
         self.audio = QComboBox()
         self.audio.addItem("Según el perfil", "preset")
         self.audio.addItem("Copiar sin recodificar (si no se cambia la velocidad)", "copy")
@@ -181,6 +178,14 @@ class ProcessDialog(QDialog):
             f.addRow(miss)
         tabs.addTab(w, "Datos incrustados")
 
+        # la estimación del peso sigue al alcance, recorte, tamaño, velocidad y audio (N-03)
+        for sig in (self.range.currentIndexChanged, self.scale.currentIndexChanged, self.speed.currentIndexChanged,
+                    self.audio.currentIndexChanged, self.crop_on.toggled):
+            sig.connect(self._update_estimate)
+        for sp in self.crop_sp:
+            sp.valueChanged.connect(self._update_estimate)
+        self._update_estimate()
+
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Procesar")
         bb.accepted.connect(self.go)
@@ -189,6 +194,26 @@ class ProcessDialog(QDialog):
         row.addWidget(SanitizeCheck(), 1)  # «Limpiar metadatos», común a todas las exportaciones
         row.addWidget(bb)
         lay.addLayout(row)
+
+    def out_geometry(self) -> tuple[float, int, int, bool]:
+        """Duración, ancho, alto y audio del archivo que saldrá, para la estimación del peso."""
+        dur = (self.rng[1] - self.rng[0]) if (self.rng and self.range.currentData()) else self._full
+        speed = ops.SPEEDS.get(self.speed.currentText()) or 1.0
+        dur = dur / speed
+        w, h = self.vw, self.vh
+        r = self._crop_rect() if self.crop_on.isChecked() else None
+        if r:
+            w, h = r[0], r[1]
+        sc = ops.SCALES.get(self.scale.currentText())
+        if w and h and isinstance(sc, int) and sc < w:
+            w, h = sc, round(h * sc / w)
+        elif w and h and isinstance(sc, float):
+            w, h = int(w * sc) // 2 * 2, round(h * sc)
+        audio = self.audio.currentData() != "none" and speed >= 0.25
+        return dur, w, h, audio
+
+    def _update_estimate(self, *_):
+        self.qrows.set_source(*self.out_geometry())
 
     def use_visible(self):
         if not self.visible_rect:

@@ -265,7 +265,7 @@ def _exercise_menus(w, app, where: str):
     return errors
 
 
-@pytest.mark.parametrize("mode", ["ver", "pericial"])
+@pytest.mark.parametrize("mode", ["ver", "editar", "pericial"])
 def test_every_button_with_photo_and_video(win, mode):
     w, app, photo, video = win
     w.set_ui_mode(mode, quiet=True)
@@ -280,7 +280,7 @@ def test_every_button_with_photo_and_video(win, mode):
     assert not errors, "\n".join(errors)
 
 
-@pytest.mark.parametrize("mode", ["ver", "pericial"])
+@pytest.mark.parametrize("mode", ["ver", "editar", "pericial"])
 def test_every_menu_option(win, mode):
     w, app, photo, video = win
     w.set_ui_mode(mode, quiet=True)

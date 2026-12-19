@@ -194,13 +194,16 @@ class VideoQualityRows:
         form.addRow("", self._est)
         self._dur = 0.0
         self._pixels = 0
+        self._audio_on = True
         self.target.valueChanged.connect(self._estimate)
         self.audio.currentTextChanged.connect(self._estimate)
 
-    def set_source(self, duration: float | None, width: int = 0, height: int = 0):
-        """Duración (s) y tamaño del vídeo de origen, para estimar la tasa con un peso objetivo."""
+    def set_source(self, duration: float | None, width: int = 0, height: int = 0, audio: bool = True):
+        """Duración (s) y tamaño de imagen del vídeo que saldrá (tras recorte, tamaño y velocidad), y si
+        lleva audio, para estimar la tasa con un peso objetivo."""
         self._dur = float(duration or 0.0)
         self._pixels = int(width or 0) * int(height or 0)
+        self._audio_on = bool(audio)
         self._estimate()
 
     def _estimate(self, *_):
@@ -208,9 +211,10 @@ class VideoQualityRows:
         if not mb or self._dur <= 0 or not self.target.isEnabled():
             self._est.hide()
             return
-        akbps = ops.AUDIO_KBPS[self.audio.currentText()] or 160
+        akbps = (ops.AUDIO_KBPS[self.audio.currentText()] or 160) if self._audio_on else 0
         vk = max(50, int(mb * 8192 * 0.97 / self._dur - akbps))
-        txt = f"Para {self._dur:.0f} s: vídeo a unos {vk} kb/s y audio a {akbps} kb/s."
+        txt = (f"Para {self._dur:.0f} s: vídeo a unos {vk} kb/s y audio a {akbps} kb/s." if akbps else
+               f"Para {self._dur:.0f} s: vídeo a unos {vk} kb/s (sin audio).")
         # menos de ~0,03 bits por píxel y fotograma (a 30 fps) se ve muy degradado
         if self._pixels and vk * 1000 / (self._pixels * 30) < 0.03:
             txt += " Es poco para este tamaño de imagen: se verá con bloques; reduzca también el tamaño."

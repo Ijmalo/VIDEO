@@ -479,3 +479,26 @@ Informe «Auditoría Integral de Código, Rendimiento y UI/UX · Visor Pericial 
   Ctrl+L), densidad al momento. U-04: segmentos en la línea de tiempo (clic, doble clic, Supr, deshacer),
   estimación con peso objetivo, diálogo único (`dialogs/quick_form.py`) para GIF, imágenes a vídeo y audio.
 - **[código]** `tests/test_v0120_auditoria.py` (24 pruebas).
+
+## 0.12.1: revisión de la auditoría de la 0.12.0 (N-01…N-06)
+
+- ✓ N-01 cierto: Ver y Editar programaban la huella (lectura completa) a los 2 s de abrir y ExifTool a los
+  0,6 s. Ahora `_auto_hash()` solo la programa en la modalidad «analisis»; en Ver/Editar la etiqueta dice «se
+  calcula al exportar o en modo Pericial» y `_need_video`, la ficha técnica o pasar a Pericial la piden.
+  `_request_meta()`: ExifTool no se lanza en Ver; se pide al pasar a Editar/Pericial o al abrir la ficha.
+- ✓ N-02 cierto en parte: editar (doble clic) y quitar (Supr) un segmento desde la línea de tiempo tenían un
+  rehacer vacío o por índice y no restauraban las asas. Ahora van por `_UNDOABLE` (foto completa de segmentos
+  + A–B), como el resto. Los botones «Añadir tramo» y «Quitar» del panel ya eran deshacibles (no era cierto).
+- ✓ N-03 cierto: la estimación del peso no seguía al tamaño, recorte, velocidad ni audio. `ProcessDialog
+  .out_geometry()` calcula duración/ancho/alto/audio de salida y se recalcula con cada cambio;
+  `VideoQualityRows.set_source(..., audio)` descuenta el audio solo si lo hay.
+- ✓ N-04: atajos en orden visual (Ver Ctrl+1, Editar Ctrl+2, Pericial Ctrl+3); `test_v0110_botones.py` recorre
+  también «editar». No cierto: `quick_form` ya encaja en pantallas pequeñas por el filtro global de `ui/fit.py`
+  (llamar a `fit_window` antes de `exec` no haría nada, la ventana aún no es visible).
+- ✓ N-05 cierto: `float("N/A")` en `concat_reencode`; ahora `media.fnum` con la duración del flujo de reserva.
+  Lo mismo en la hoja de contactos (`f5_dialogs.list_samples`).
+- ✓ N-06 cierto en parte: la pestaña de datos incrustados de `ProcessDialog` ya se desactivaba sin drawtext;
+  el FFmpeg incluido en la app lo trae. Se añade un error claro en `_overlay_filter` (para lotes y otras
+  rutas), `test_processing_chain` se salta si el FFmpeg del sistema no tiene drawtext y
+  `test_h08_pending_entries_survive_restart` aísla también `HOME` y `APPDATA`.
+- **[código]** `tests/test_v0121_revision.py` (9 pruebas).
