@@ -10,6 +10,21 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 FF = shutil.which("ffmpeg")
 
 
+@pytest.hookimpl(trylast=True)
+def pytest_configure(config):
+    """Windows (0.13.2): sin «faulthandler» durante las pruebas.
+
+    libmpv para Windows lleva LuaJIT, que usa excepciones de Windows (código 0xE24C4A0x) para su
+    funcionamiento normal, sobre todo al crear y cerrar reproductores. faulthandler (que pytest activa
+    siempre) las toma por fallos y vuelca la pila de TODOS los hilos desde dentro de la excepción mientras
+    esos hilos siguen corriendo: esa lectura insegura acababa en un «access violation» que cerraba Python de
+    golpe (3 de cada 5 veces en Windows x64 y ARM64). La aplicación no usa faulthandler, así que no le
+    afecta; solo a las pruebas."""
+    if sys.platform.startswith("win"):
+        import faulthandler
+        faulthandler.disable()
+
+
 def ff(*args):
     subprocess.run([FF, "-hide_banner", "-loglevel", "error", "-y", *args], check=True)
 
