@@ -103,8 +103,11 @@ def test_stamp_style_order_and_params(app, tmp_path, monkeypatch):
     for a in (0.3, 1.0):
         o = tmp_path / f"o{a}.png"
         ops.stamp_image(str(src), o, rows, "inf_izq", style={"font_scale": 1.0, "margin_scale": 1.0, "bg_alpha": a})
-        px = Image.open(o).convert("RGB").getpixel((20, 352 - 40))
-        assert (px[0] < 10) == (a == 1.0)
+        # se cuentan los píxeles negros de la esquina, no uno fijo: con otra letra (Windows) ese píxel podía
+        # caer sobre el texto del sello (0.13.3)
+        im = Image.open(o).convert("L").crop((0, 260, 220, 360))
+        black = sum(1 for v in im.getdata() if v < 10)
+        assert (black > 2000) == (a == 1.0), black
 
 
 def test_copy_adjust_dialog_only_chosen(app):

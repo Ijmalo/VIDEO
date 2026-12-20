@@ -574,7 +574,7 @@ class PhotoDialog(QDialog):
         self.form = form
         from PySide6.QtWidgets import QSpinBox, QStackedWidget
         self.fmt = QComboBox()
-        self.fmt.addItems(list(ops.PHOTO_FORMATS))
+        self.fmt.addItems(list(ops.photo_formats()))  # sin AVIF si este equipo no puede guardarlo (0.13.3)
         form.addRow("Convertir a:", self.fmt)
         self.preset = QComboBox()
         self.preset.addItems(list(ops.PHOTO_PRESETS) + ["Personalizado"])

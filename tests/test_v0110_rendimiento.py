@@ -182,11 +182,14 @@ def test_list_scan_in_short_turns_and_stale_batches_dropped(tmp_path):
     a, b = tmp_path / "a", tmp_path / "b"
     for d, n in ((a, 1200), (b, 3)):
         d.mkdir()
-        src = d / "_s.jpg"
-        Image.new("RGB", (8, 8)).save(src)
+        srcs = []
         for i in range(n):
-            os.link(src, d / f"x_{i:05d}.jpg")
-        src.unlink()
+            if i % 1000 == 0:  # NTFS admite como mucho 1023 enlaces duros por archivo (Windows, 0.13.3)
+                srcs.append(d / f"_s{len(srcs)}.jpg")
+                Image.new("RGB", (8, 8)).save(srcs[-1])
+            os.link(srcs[-1], d / f"x_{i:05d}.jpg")
+        for s in srcs:
+            s.unlink()
     p = FilesPanel(Scheduler(), QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
     resets = []
     p.model.modelReset.connect(lambda: resets.append(1))
@@ -293,7 +296,7 @@ def test_rapid_stepping_probes_only_where_it_stops(win, monkeypatch, audio_clips
 
 
 # Comprobación de destinos: más rápida y con el mismo criterio (alias, enlaces simbólicos y físicos)
-def test_guard_same_protection_with_aliases(tmp_path):
+def test_guard_same_protection_with_aliases(tmp_path, requiere_enlaces_simbolicos):
     from visorpericial.services import guard
     orig = tmp_path / "caso" / "original.mp4"
     orig.parent.mkdir()
@@ -318,10 +321,11 @@ def test_guard_same_protection_with_aliases(tmp_path):
 def test_guard_fast_with_5000_originals(tmp_path):
     import time
     from visorpericial.services import guard
-    src = tmp_path / "s.mp4"
-    src.write_bytes(b"x")
     cands = []
     for i in range(5000):
+        if i % 2000 == 0:  # NTFS admite como mucho 1023 enlaces duros por archivo (Windows, 0.13.3)
+            src = tmp_path / f"s{i}.mp4"
+            src.write_bytes(b"x")
         p = tmp_path / f"f_{i:05d}.mp4"
         os.link(src, p) if i % 2 else p.write_bytes(b"y")
         cands.append(str(p))

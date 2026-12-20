@@ -24,6 +24,8 @@ def heic(tmp_path):
 @pytest.mark.parametrize("ext", [".jpg", ".png", ".tiff", ".webp", ".avif", ".heic", ".bmp"])
 def test_photo_any_quality_and_resize(tmp_path, heic, ext):
     from visorpericial import operations as ops
+    if ext == ".avif" and not ops.avif_available():
+        pytest.skip("Pillow de este equipo sin AVIF (Windows ARM64); ver test_v0133_windows")
     o = ops.PhotoOptions(quality=20, resize="percent", percent=25)  # antes la calidad no bajaba de 70
     r = ops.convert_photo(str(heic), tmp_path / ("o" + ext), options=o)
     import pillow_heif
@@ -71,8 +73,10 @@ def test_photo_dialog_quality_from_1(tmp_path, monkeypatch):
     assert o.quality == 45 and o.resize == "long" and o.long_side == 1024
     d.quality.setValue(30)
     assert d.preset.currentText() == "Personalizado"
+    from visorpericial import operations as ops
     for name in ("AVIF", "HEIC", "BMP"):
-        assert d.fmt.findText(name) >= 0
+        # AVIF solo si este equipo puede guardarlo (0.13.3)
+        assert (d.fmt.findText(name) >= 0) == (name != "AVIF" or ops.avif_available())
 
 
 def test_video_quality_size_and_target():

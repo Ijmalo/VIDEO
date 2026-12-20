@@ -503,8 +503,13 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
         raise RuntimeError("El archivo no contiene vídeo")
     duration = fnum(info.get("format", {}).get("duration"), 0.0) or fnum(vs.get("duration"), 0.0) or 0.0
     vi = vs["index"]
-    graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all[o1];"
-             f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq[o2]")
+    # «setpts=N/TB» (un segundo por fotograma) DESPUÉS de showinfo, que ya anotó el tiempo real: la salida
+    # nula recibe tiempos siempre crecientes. Con tiempos repetidos (o con fotogramas B) el FFmpeg moderno
+    # (7+, multihilo) avisa «non monotonically increasing dts» desde otro hilo, y ese aviso podía colarse en
+    # medio de una línea de showinfo: ese fotograma no se leía y desaparecía del índice exacto (0.13.3; visto
+    # con FFmpeg 8/9, hasta 3 de cada 20 análisis).
+    graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all,setpts=N/TB[o1];"
+             f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq,setpts=N/TB[o2]")
     cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0"] + list(hw or []) + ["-i", path,
            "-filter_complex", graph,
            "-map", "[o1]", "-fps_mode", "passthrough", "-f", "null", "-",

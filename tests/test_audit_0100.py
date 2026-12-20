@@ -27,7 +27,7 @@ def test_01_contact_sheet_refuses_source_as_destination(tmp_path):
     assert p.read_bytes() == before
 
 
-def test_01_guard_aliases_and_known_originals(tmp_path):
+def test_01_guard_aliases_and_known_originals(tmp_path, requiere_enlaces_simbolicos):
     from visorpericial.services import guard
     o = tmp_path / "o.png"
     Image.new("RGB", (4, 4)).save(o)
