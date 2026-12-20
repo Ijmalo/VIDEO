@@ -9,6 +9,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 FF = shutil.which("ffmpeg")
 
+if sys.platform.startswith("win"):
+    # Con QT_QPA_PLATFORM=offscreen, Qt en Windows no encuentra las letras del sistema y usa una de reserva
+    # mucho más ancha («Relleno (punta):» medía 192 px en vez de 83): las pruebas de «cabe en el panel»
+    # fallaban aunque en la aplicación real cabe. Con la carpeta de letras de Windows mide como de verdad
+    # (0.13.3).
+    import os as _os
+    _os.environ.setdefault("QT_QPA_FONTDIR", _os.path.join(_os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+
 
 @pytest.hookimpl(trylast=True)
 def pytest_configure(config):
@@ -23,6 +31,36 @@ def pytest_configure(config):
     if sys.platform.startswith("win"):
         import faulthandler
         faulthandler.disable()
+
+
+@pytest.fixture(autouse=True)
+def _config_aislada(tmp_path, monkeypatch):
+    """Cada prueba con su propia configuración y su propia carpeta personal (0.13.3).
+
+    En Windows `config_dir()` está en %APPDATA%\\VisorPericial y la carpeta de casos por defecto en
+    %USERPROFILE%\\Documents (en Linux y macOS ambas cuelgan de HOME, que las pruebas ya cambian). Sin esto, en
+    Windows todas las pruebas compartían settings.ini, la caché de índices, los casos y los marcadores, y
+    además los del usuario real del equipo: lo que guardaba una prueba cambiaba el resultado de las siguientes.
+    La carpeta va AL LADO de tmp_path, no dentro, porque muchas pruebas comprueban qué hay en tmp_path."""
+    if sys.platform.startswith("win"):
+        d = tmp_path.parent / f"{tmp_path.name}_entorno"
+        (d / "AppData" / "Roaming").mkdir(parents=True, exist_ok=True)
+        (d / "AppData" / "Local").mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("APPDATA", str(d / "AppData" / "Roaming"))
+        monkeypatch.setenv("LOCALAPPDATA", str(d / "AppData" / "Local"))
+        monkeypatch.setenv("USERPROFILE", str(d))
+
+
+@pytest.fixture()
+def requiere_enlaces_simbolicos(tmp_path):
+    """Windows solo deja crear enlaces simbólicos con el Modo de desarrollador activado (o como administrador):
+    si este equipo no puede, la prueba se salta en lugar de fallar (0.13.3)."""
+    probe = tmp_path.parent / f"{tmp_path.name}_enlace"
+    try:
+        probe.symlink_to(tmp_path, target_is_directory=True)
+    except OSError as e:
+        pytest.skip(f"este equipo no permite enlaces simbólicos ({e})")
+    probe.unlink()
 
 
 def ff(*args):

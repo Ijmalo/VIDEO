@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.13.2"
+NOVEDADES_VERSION = "0.13.3"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -156,7 +156,9 @@ SECTIONS: list[tuple[str, str, str]] = [
     ("Fotografías", "foto fotografía heic raw exif gps mapa",
      """<p>Las fotos se abren igual que los vídeos (JPG, PNG, HEIC, RAW, TIFF, WebP, JPEG XL…). Espacio o →
      pasan a la siguiente. Exportar &gt; tal como se ve, solo la zona ampliada, en otro formato, sin GPS o sin
-     ningún metadato. La ficha técnica (Ctrl+I) muestra los datos EXIF y, si los hay, el lugar en el mapa.</p>"""),
+     ningún metadato. La ficha técnica (Ctrl+I) muestra los datos EXIF y, si los hay, el lugar en el mapa.</p>
+     <p>Al convertir fotos, la lista de formatos solo muestra los que este equipo puede guardar (AVIF, por
+     ejemplo, no está en todas las versiones de Windows).</p>"""),
 
     ("Ficha técnica, huella e integridad", "ficha técnica huella sha256 md5 integridad verificar metadatos",
      """<p><b>Ficha técnica</b> (Ctrl+I): formato, códec, frecuencia real, si es CFR o VFR, fotogramas
@@ -196,9 +198,16 @@ SECTIONS: list[tuple[str, str, str]] = [
      rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha guarda los
      avisos de la sesión.</p>"""),
 
-    (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows",
-     """<ul><li>Versión de mantenimiento: las <b>pruebas automáticas</b> de la aplicación ya no se cierran de
-     golpe en Windows. La aplicación en sí no cambia: el fallo estaba solo en la herramienta de pruebas.</li></ul>
+    (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
+     "análisis fotogramas",
+     """<ul><li>El <b>análisis exacto</b> ya no pierde fotogramas de vez en cuando: con las versiones recientes
+     de FFmpeg (las que van en Windows y Mac) a veces faltaba alguno en el índice, sobre todo en vídeos con
+     tiempos repetidos o fotogramas B.</li>
+     <li>En <b>Windows</b> se detecta también una copia exportada que alguien reescribe sin cambiar su tamaño ni
+     su fecha mientras se trabaja en un lote: no se da por buena ni se registra con una huella equivocada.</li>
+     <li><b>Convertir fotos</b>: AVIF solo aparece en la lista si el equipo puede guardarlo; si no, se explica y
+     se puede elegir otro formato (WebP o HEIC).</li>
+     <li>Las pruebas automáticas ya funcionan en Windows (0.13.2 y 0.13.3).</li></ul>
      <p>De la 0.13.1:</p>
      <ul><li>La versión de <b>Windows vuelve a incluir ExifTool</b>: desde que su web cambió el enlace de
      descarga salía sin él, y la ficha técnica mostraba menos metadatos (EXIF, XMP, QuickTime, GPS). En

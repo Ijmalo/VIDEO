@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.13.2 (prototipo)
+VISOR PERICIAL 0.13.3 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,16 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.13.3
+----------------------
+- El ANÁLISIS EXACTO ya no pierde fotogramas de vez en cuando. Con las versiones recientes de FFmpeg (las
+  incluidas en Windows y Mac) a veces faltaba alguno en el índice, sobre todo en vídeos con tiempos repetidos
+  o con fotogramas B.
+- WINDOWS: se detecta también una copia exportada que se reescribe sin cambiar su tamaño ni su fecha mientras
+  se procesa un lote (antes solo se detectaba en Mac y Linux).
+- CONVERTIR FOTOS: AVIF solo aparece si el equipo puede guardarlo; si no, se avisa con claridad.
+- Las pruebas automáticas ya funcionan en Windows y no tocan la configuración ni los Documentos del usuario.
 
 Novedades de la 0.13.2
 ----------------------

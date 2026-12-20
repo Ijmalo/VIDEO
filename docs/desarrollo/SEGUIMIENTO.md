@@ -561,3 +561,25 @@ con «access violation» durante las pruebas con ventanas.
   `test_audit_0100` (Windows exige Modo de desarrollador) y la opacidad del sello de `test_f6` fallan en Windows;
   en GitHub las pruebas solo se pasan en Linux.
 - **[código]** `tests/test_v0132_faulthandler.py` (2 pruebas).
+## 0.13.3: lo que destapó pasar las pruebas en Windows
+
+Lucas pidió investigar los 40 fallos que daba la batería completa en Windows 11 ARM64 (20-12-2026).
+- ✓ Pruebas que se pisaban (21 de los 40): en Windows `config_dir()` va a %APPDATA% y la carpeta de casos a
+  %USERPROFILE%\Documents, que las pruebas no aislaban (solo HOME): compartían settings.ini, caché de índices,
+  casos y marcadores entre sí y con el usuario real del equipo. `conftest._config_aislada` les da a cada una su
+  APPDATA, LOCALAPPDATA y USERPROFILE (al lado de tmp_path, no dentro).
+- ✓ **[fallo real]** Análisis exacto: con FFmpeg 7+ (multihilo) la salida nula avisa «non monotonically
+  increasing dts» desde otro hilo con tiempos repetidos o fotogramas B, y el aviso se colaba en medio de una
+  línea de showinfo, que ya no se reconocía: faltaba ese fotograma en el índice (hasta 3 de cada 20 análisis
+  con FFmpeg 8.1). `setpts=N/TB` tras cada showinfo: la salida nula recibe tiempos crecientes y no avisa. 30 de
+  30 análisis correctos tras el cambio.
+- ✓ **[fallo real, Windows]** `file_ident` usaba ctime 0 en Windows: una salida reescrita con el mismo tamaño
+  y la misma fecha no se detectaba. Ahora lee la ChangeTime de NTFS (`_win_change_time`,
+  GetFileInformationByHandleEx), que cambia con cualquier escritura como el ctime de macOS y Linux.
+- ✓ **[fallo real]** Sin AVIF en Pillow (Windows ARM64) «Convertir fotos» daba KeyError: `photo_formats()` solo
+  ofrece AVIF si `avif_available()`, y `_photo_bytes` avisa con un mensaje claro.
+- ✓ Solo de las pruebas: enlaces simbólicos (Windows exige Modo de desarrollador: fixture
+  `requiere_enlaces_simbolicos`, se saltan), límite de 1023 enlaces duros por archivo en NTFS, rutas con «\»,
+  píxel fijo del sello que caía sobre el texto con otra letra, y letras de Windows con QT_QPA_PLATFORM=offscreen
+  (`QT_QPA_FONTDIR`; sin ella Qt usa una letra de reserva mucho más ancha y fallaban las pruebas de «cabe»).
+- **[código]** `tests/test_v0133_windows.py` (6 pruebas).

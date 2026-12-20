@@ -218,8 +218,39 @@ def file_ident(path) -> tuple | None:
         st = os.stat(path)
     except OSError:
         return None
-    ctime = st.st_ctime_ns if os.name != "nt" else 0  # en Windows es la fecha de creación
+    # En Windows st_ctime es la fecha de CREACIÓN: se usa la «ChangeTime» de NTFS, que, como el ctime de
+    # macOS y Linux, cambia con cualquier escritura aunque luego se restaure la fecha de modificación (0.13.3)
+    ctime = st.st_ctime_ns if os.name != "nt" else _win_change_time(path)
     return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, ctime)
+
+
+def _win_change_time(path) -> int:
+    """ChangeTime de Windows (FILE_BASIC_INFO), en unidades de 100 ns; 0 si no se puede leer."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _BasicInfo(ctypes.Structure):
+        _fields_ = [("CreationTime", ctypes.c_int64), ("LastAccessTime", ctypes.c_int64),
+                    ("LastWriteTime", ctypes.c_int64), ("ChangeTime", ctypes.c_int64),
+                    ("FileAttributes", wintypes.DWORD)]
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    k32.GetFileInformationByHandleEx.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    FILE_READ_ATTRIBUTES, SHARE_ALL, OPEN_EXISTING, BACKUP_SEMANTICS = 0x80, 0x7, 3, 0x02000000
+    h = k32.CreateFileW(str(path), FILE_READ_ATTRIBUTES, SHARE_ALL, None, OPEN_EXISTING, BACKUP_SEMANTICS, None)
+    if not h or h == wintypes.HANDLE(-1).value:
+        return 0
+    try:
+        info = _BasicInfo()
+        if not k32.GetFileInformationByHandleEx(h, 0, ctypes.byref(info), ctypes.sizeof(info)):  # FileBasicInfo
+            return 0
+        return int(info.ChangeTime)
+    finally:
+        k32.CloseHandle(h)
 
 
 _SEQ_RE = None
@@ -1130,6 +1161,21 @@ PHOTO_FORMATS = {"JPG": ".jpg", "PNG": ".png", "TIFF": ".tiff", "WebP": ".webp",
                  "HEIC": ".heic", "BMP": ".bmp"}
 
 
+def avif_available() -> bool:
+    """¿Puede este equipo GUARDAR en AVIF? Pillow lo trae en Windows x64, macOS y Linux, pero no en todas las
+    compilaciones (p. ej. Windows ARM64, 0.13.3)."""
+    from PIL import Image, features
+    try:
+        return bool(features.check("avif")) and "AVIF" in Image.SAVE
+    except Exception:
+        return False
+
+
+def photo_formats() -> dict[str, str]:
+    """Formatos de salida de fotos que de verdad se pueden guardar en este equipo."""
+    return {k: v for k, v in PHOTO_FORMATS.items() if v != ".avif" or avif_available()}
+
+
 def _register_heif():
     try:
         import importlib
@@ -1280,6 +1326,9 @@ def _photo_bytes(img, ext: str, q: int, o: PhotoOptions, kw: dict) -> bytes:
             _register_heif()
             img.save(buf, "JXL", **kw)
         elif ext == ".avif":
+            if not avif_available():
+                raise RuntimeError("Este equipo no puede guardar fotos en AVIF (la biblioteca de imágenes "
+                                   "instalada no lo incluye). Elija otro formato, por ejemplo WebP o HEIC.")
             kw.pop("lossless", None)
             kw.pop("xmp", None)
             img.save(buf, "AVIF", **kw)

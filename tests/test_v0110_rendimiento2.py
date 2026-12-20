@@ -66,7 +66,7 @@ def test_1_percent_paths_keep_destination_when_sanitize_fails(tmp_path, dirty, m
     with pytest.raises(RuntimeError, match="Limpieza de metadatos"):
         _hashing(ops.remux)(str(dirty), dest)
     assert (dest.read_bytes() == b"entrega anterior") if existing else not dest.exists()
-    left = sorted(str(p.relative_to(deliver)) for p in deliver.rglob("*") if p.is_file())
+    left = sorted(p.relative_to(deliver).as_posix() for p in deliver.rglob("*") if p.is_file())
     assert left == ([name] if existing else [])
 
 

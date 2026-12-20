@@ -200,7 +200,7 @@ def test_a03_stamp_title_follows_effective_content(editor, monkeypatch, content,
 
 
 # A04 · P1: el servicio de manifiestos no puede sustituir un original protegido, ni llamado directamente
-def test_a04_manifest_refuses_protected_original(tmp_path):
+def test_a04_manifest_refuses_protected_original(tmp_path, requiere_enlaces_simbolicos):
     from visorpericial.custody import CaseFolder
     from visorpericial.services import guard, manifest
     case = CaseFolder(tmp_path / "caso")
