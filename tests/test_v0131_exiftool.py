@@ -33,15 +33,16 @@ def test_exiftool_failure_is_visible_in_ci():
     assert "::warning" in _exiftool_block()
 
 
-def test_version_0131_everywhere():
-    from visorpericial import APP_VERSION
+def test_version_same_everywhere():
+    # La versión actual (no una fija: la prueba sigue valiendo al subirla) en los cuatro sitios de CLAUDE.md
+    from visorpericial import APP_VERSION as V
     from visorpericial import help as H
-    assert APP_VERSION == "0.13.1" == H.NOVEDADES_VERSION
-    assert '"CFBundleShortVersionString": "0.13.1"' in (ROOT / "packaging" / "visorpericial.spec").read_text(
+    assert H.NOVEDADES_VERSION == V
+    assert f'"CFBundleShortVersionString": "{V}"' in (ROOT / "packaging" / "visorpericial.spec").read_text(
         encoding="utf-8")
-    assert "0.13.1" in (ROOT / "README.md").read_text(encoding="utf-8")
+    assert f"prototipo {V}**" in (ROOT / "README.md").read_text(encoding="utf-8")
     leeme = (ROOT / "docs" / "LEEME.txt").read_text(encoding="utf-8")
-    assert leeme.splitlines()[0].startswith("VISOR PERICIAL 0.13.1")
-    assert "Novedades de la 0.13.1" in leeme
-    novedades = next(b for t, _k, b in H.SECTIONS if t.startswith("Novedades"))
-    assert "ExifTool" in novedades
+    assert leeme.splitlines()[0].startswith(f"VISOR PERICIAL {V} ")
+    assert f"Novedades de la {V}" in leeme
+    leeme_o_ayuda = leeme + next(b for t, _k, b in H.SECTIONS if t.startswith("Novedades"))
+    assert "ExifTool" in leeme_o_ayuda

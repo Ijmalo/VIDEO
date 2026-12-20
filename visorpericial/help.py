@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.13.1"
+NOVEDADES_VERSION = "0.13.2"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -197,7 +197,10 @@ SECTIONS: list[tuple[str, str, str]] = [
      avisos de la sesión.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows",
-     """<ul><li>La versión de <b>Windows vuelve a incluir ExifTool</b>: desde que su web cambió el enlace de
+     """<ul><li>Versión de mantenimiento: las <b>pruebas automáticas</b> de la aplicación ya no se cierran de
+     golpe en Windows. La aplicación en sí no cambia: el fallo estaba solo en la herramienta de pruebas.</li></ul>
+     <p>De la 0.13.1:</p>
+     <ul><li>La versión de <b>Windows vuelve a incluir ExifTool</b>: desde que su web cambió el enlace de
      descarga salía sin él, y la ficha técnica mostraba menos metadatos (EXIF, XMP, QuickTime, GPS). En
      Ayuda &gt; Acerca de se ve la versión incluida.</li></ul>
      <p>De la 0.13.0:</p>

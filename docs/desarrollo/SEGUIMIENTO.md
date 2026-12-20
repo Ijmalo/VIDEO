@@ -543,3 +543,21 @@ Detectado al preparar el PC Windows ARM de Lucas (20-12-2026); Lucas pidió arre
   Actions. Probado de principio a fin en Windows 11 ARM64 (ExifTool 13.69).
 - ✓ Ayuda: novedades de la 0.13.1 y mención de ExifTool en «Ficha técnica».
 - **[código]** `tests/test_v0131_exiftool.py` (4 pruebas).
+## 0.13.2: las pruebas ya no se cierran de golpe en Windows
+
+Lucas pidió investigarlo (20-12-2026). En Windows (x64 y ARM64; comprobado en GitHub Actions con
+`windows-latest` y `windows-11-arm`: 3 de 5 ejecuciones de `tests/test_v0110.py` en cada uno) Python se cerraba
+con «access violation» durante las pruebas con ventanas.
+- ✓ Causa: libmpv para Windows lleva LuaJIT, que lanza excepciones SEH propias (0xE24C4A0x) como parte de su
+  funcionamiento normal, en ráfagas al crear y cerrar reproductores. pytest activa siempre `faulthandler`
+  (todos los hilos); en Windows su manejador de excepciones no ignora esos códigos y vuelca la pila de todos los
+  hilos mientras siguen corriendo, y esa lectura insegura acaba en un «access violation». Reproducido sin la
+  aplicación: crear y cerrar 60 `MpvWidget` con `faulthandler` activo se cierra casi siempre; sin él, 5 de 5 bien.
+  El filtro de teclas de la 0.13.0 solo cambiaba el momento (con él se veía más), no era la causa.
+- ✓ `tests/conftest.py`: en Windows se desactiva `faulthandler` al configurar pytest. La aplicación no lo usa,
+  así que a los usuarios no les afectaba.
+- ✓ `tests/test_v0131_exiftool.py`: la comprobación de versión pasa a usar la versión actual.
+- Pendiente (Windows, no es un cierre): `test_modes_show_and_hide` (test_v0110), el enlace simbólico de
+  `test_audit_0100` (Windows exige Modo de desarrollador) y la opacidad del sello de `test_f6` fallan en Windows;
+  en GitHub las pruebas solo se pasan en Linux.
+- **[código]** `tests/test_v0132_faulthandler.py` (2 pruebas).
