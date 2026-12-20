@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.13.0"
+NOVEDADES_VERSION = "0.13.1"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -160,7 +160,8 @@ SECTIONS: list[tuple[str, str, str]] = [
 
     ("Ficha técnica, huella e integridad", "ficha técnica huella sha256 md5 integridad verificar metadatos",
      """<p><b>Ficha técnica</b> (Ctrl+I): formato, códec, frecuencia real, si es CFR o VFR, fotogramas
-     repetidos, metadatos y huella. Se exporta en PDF o CSV.</p>
+     repetidos, metadatos y huella. Se exporta en PDF o CSV. Los metadatos ampliados (EXIF, XMP, QuickTime,
+     GPS) los lee ExifTool, que va incluido en la aplicación; Ayuda &gt; Acerca de muestra su versión.</p>
      <p>La <b>huella</b> (SHA-256 y MD5) identifica el archivo: si cambia un solo bit, cambia la huella. En
      Pericial se calcula al abrir; en Ver y Editar, al exportar o al pasar a Pericial. «Verificar integridad del
      original» la vuelve a calcular y la compara.</p>"""),
@@ -195,8 +196,12 @@ SECTIONS: list[tuple[str, str, str]] = [
      rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha guarda los
      avisos de la sesión.</p>"""),
 
-    (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo",
-     """<ul><li><b>Asas en los extremos</b> de la línea de tiempo (Editar y Pericial) para recortar
+    (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows",
+     """<ul><li>La versión de <b>Windows vuelve a incluir ExifTool</b>: desde que su web cambió el enlace de
+     descarga salía sin él, y la ficha técnica mostraba menos metadatos (EXIF, XMP, QuickTime, GPS). En
+     Ayuda &gt; Acerca de se ve la versión incluida.</li></ul>
+     <p>De la 0.13.0:</p>
+     <ul><li><b>Asas en los extremos</b> de la línea de tiempo (Editar y Pericial) para recortar
      arrastrando.</li>
      <li><b>Botón derecho en la línea de tiempo</b>: marcar inicio o final ahí, quitar el tramo, recortar sin
      pérdida (corte inteligente o sin recodificar, explicados al pasar el ratón), exportar el fotograma y añadir

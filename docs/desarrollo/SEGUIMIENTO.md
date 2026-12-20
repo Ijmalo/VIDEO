@@ -531,3 +531,15 @@ pérdida con su explicación al pasar el ratón; Ctrl+Z en marcadores y en el ed
   Mayús+F1 y entra en la búsqueda. Regla en CLAUDE.md y prueba `test_help_is_up_to_date`.
 - **[código]** `tests/test_v0130_edicion.py` (15 pruebas).
 
+
+## 0.13.1: la versión de Windows vuelve a incluir ExifTool
+
+Detectado al preparar el PC Windows ARM de Lucas (20-12-2026); Lucas pidió arreglarlo.
+- ✓ `scripts/fetch_tools_windows.ps1`: `https://exiftool.org/exiftool-X_64.zip` da 404 (el ZIP de Windows se
+  publica ahora en SourceForge), así que el paso fallaba con un simple `Write-Warning` y el ZIP portable salía
+  sin ExifTool (Acerca de: «exiftool: no incluido»; ficha técnica sin EXIF/XMP/QuickTime/GPS ampliados;
+  «Sanitizar» solo con FFmpeg). Ahora prueba SourceForge y después exiftool.org, comprueba la firma «PK» del ZIP
+  (SourceForge puede devolver HTML) y, si aun así falla, deja una anotación `::warning` visible en GitHub
+  Actions. Probado de principio a fin en Windows 11 ARM64 (ExifTool 13.69).
+- ✓ Ayuda: novedades de la 0.13.1 y mención de ExifTool en «Ficha técnica».
+- **[código]** `tests/test_v0131_exiftool.py` (4 pruebas).
