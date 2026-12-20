@@ -9,3 +9,7 @@
 - La interfaz y los textos van en español, en lenguaje claro.
 - No hace falta la versión de Mac para procesadores Intel (descartada para siempre).
 - Cada cambio va con sus pruebas en `tests/` y una entrada en `docs/desarrollo/SEGUIMIENTO.md`.
+- **Ayuda**: la ayuda de la aplicación (`visorpericial/help.py`, F1) siempre ha de estar actualizada con los
+  cambios y novedades de cada versión (petición de Lucas, 19-12-2026): revisa los apartados afectados y pon
+  la sección «Novedades» y `NOVEDADES_VERSION` en la versión nueva (la prueba `test_help_is_up_to_date` lo
+  comprueba).

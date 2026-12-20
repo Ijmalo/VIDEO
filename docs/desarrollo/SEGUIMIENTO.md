@@ -502,3 +502,44 @@ Informe «Auditoría Integral de Código, Rendimiento y UI/UX · Visor Pericial 
   rutas), `test_processing_chain` se salta si el FFmpeg del sistema no tiene drawtext y
   `test_h08_pending_entries_survive_restart` aísla también `HOME` y `APPDATA`.
 - **[código]** `tests/test_v0121_revision.py` (9 pruebas).
+
+## 0.13.0: recorte más fácil, botón derecho en la línea de tiempo, exportar como el anterior y ayuda
+
+Petición de Lucas (19-12-2026). Dudas resueltas antes de empezar: en el menú, las dos formas de recortar sin
+pérdida con su explicación al pasar el ratón; Ctrl+Z en marcadores y en el editor de marcas.
+- ✓ Asas de extremo (`Timeline.edge_handles`, activas en Editar y Pericial): sin tramo, las asas se dibujan en
+  el principio y el final; arrastrar una crea el tramo (el clic sin arrastrar no marca nada).
+- ✓ Botón derecho en la línea de tiempo (`Timeline.menuRequested` → `MainWindow._timeline_menu`): ir, marcar
+  inicio/final ahí, quitar tramo, «Recortar sin pérdida: corte inteligente (exacto)» y «sin recodificar nada»
+  (con `toolTip`, `QMenu.setToolTipsVisible`), «Recortar con más opciones…», exportar este fotograma (y como el
+  anterior), añadir marcador. `quick_cut()` usa `CutDialog.run_preset()` sin mostrar la ventana;
+  `CutDialog.smart_possible()`; las opciones de la ventana de recorte también se explican al pasar el ratón.
+- ✓ Corte inteligente exacto al final: la parte copiada se corta por número de fotogramas (`n_copy`,
+  `-frames:v`) en vez de por tiempo; con fotogramas B se colaban el clave siguiente y un P (2 de más).
+- ✓ Espacio: `SpaceKeyFilter` en la aplicación (ShortcutOverride + KeyPress) cuando la ventana principal está
+  delante y el foco no está en un campo de texto; `space_pressed()`.
+- ✓ Ctrl+Z: `ui/undo_keys.py` (`UndoKeyFilter`) en el editor de marcas y en la ventana principal: en el Mac
+  el «Deshacer» del menú de la ventana principal y el del editor eran un atajo ambiguo y no se ejecutaba
+  ninguno. Con el foco en un campo de texto sin nada que deshacer, deshace el cambio de la ventana
+  (`text_can`); `undo_any` reenvía a la ventana delante si tiene su propia pila (`_forward_undo`).
+- ✓ Exportar fotograma como el anterior (`export_frame_again`, Ctrl+Alt+E, botón `camera-repeat`):
+  `_frame_export_prefs[ruta]` guarda opciones y carpeta por vídeo durante la sesión; sin preguntar,
+  `unique_path`; si la carpeta ya no existe o es el primero del vídeo, pregunta.
+- ✓ Barra superior: sin casilla en el menú contextual de la ventana (`toggleViewAction` oculta) y siempre
+  visible tras `restoreState` y en `_apply_ui_mode` (Lucas la había ocultado sin querer).
+- ✓ Ayuda con buscador (`help.py`, `dialogs/help_dialog.py`, F1 y botón «?» `circle-help`); el glosario pasa a
+  Mayús+F1 y entra en la búsqueda. Regla en CLAUDE.md y prueba `test_help_is_up_to_date`.
+- **[código]** `tests/test_v0130_edicion.py` (15 pruebas).
+
+
+## 0.13.1: la versión de Windows vuelve a incluir ExifTool
+
+Detectado al preparar el PC Windows ARM de Lucas (20-12-2026); Lucas pidió arreglarlo.
+- ✓ `scripts/fetch_tools_windows.ps1`: `https://exiftool.org/exiftool-X_64.zip` da 404 (el ZIP de Windows se
+  publica ahora en SourceForge), así que el paso fallaba con un simple `Write-Warning` y el ZIP portable salía
+  sin ExifTool (Acerca de: «exiftool: no incluido»; ficha técnica sin EXIF/XMP/QuickTime/GPS ampliados;
+  «Sanitizar» solo con FFmpeg). Ahora prueba SourceForge y después exiftool.org, comprueba la firma «PK» del ZIP
+  (SourceForge puede devolver HTML) y, si aun así falla, deja una anotación `::warning` visible en GitHub
+  Actions. Probado de principio a fin en Windows 11 ARM64 (ExifTool 13.69).
+- ✓ Ayuda: novedades de la 0.13.1 y mención de ExifTool en «Ficha técnica».
+- **[código]** `tests/test_v0131_exiftool.py` (4 pruebas).

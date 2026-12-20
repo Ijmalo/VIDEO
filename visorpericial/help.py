@@ -1,0 +1,240 @@
+"""Ayuda de la aplicación (F1 o el botón «?» de la barra superior).
+
+REGLA DEL PROYECTO: esta ayuda se actualiza con los cambios y novedades de CADA versión. La prueba
+`tests/test_v0130_edicion.py::test_help_is_up_to_date` falla si `NOVEDADES_VERSION` no coincide con
+`APP_VERSION`: al subir la versión hay que revisar las secciones afectadas y la de novedades.
+
+Cada sección es (título, palabras clave para el buscador, texto en HTML sencillo)."""
+from __future__ import annotations
+
+import html
+import re
+
+NOVEDADES_VERSION = "0.13.1"
+
+SECTIONS: list[tuple[str, str, str]] = [
+    ("Qué es Visor Pericial", "inicio introducción para qué sirve",
+     """<p><b>Visor Pericial</b> es un visor y editor de vídeo y fotografía pensado para el trabajo pericial:
+     permite ver cualquier vídeo o foto fotograma a fotograma, saber exactamente qué fotograma se está viendo,
+     sacar copias (recortes, fotogramas, conversiones) sin tocar nunca el original y dejar constancia de todo lo
+     que se hace en un <b>registro de custodia</b>.</p>
+     <p>Sirve para:</p>
+     <ul><li>Ver vídeos de cámaras, móviles y grabadores (DVR), también los que dan problemas en otros
+     reproductores.</li>
+     <li>Ir fotograma a fotograma, medir tiempos y marcar momentos importantes.</li>
+     <li>Recortar tramos sin perder calidad, exportar fotogramas como imágenes y convertir formatos.</li>
+     <li>Mejorar la imagen (brillo, niveles, nitidez…) para verla mejor, sabiendo que el original no cambia.</li>
+     <li>Añadir flechas, textos y ocultaciones sobre una foto o un fotograma.</li>
+     <li>Llevar cada trabajo en un <b>caso</b>: una carpeta con todas las copias y el registro.</li></ul>
+     <p>El archivo original <b>nunca se modifica</b>: todo lo que se exporta es una copia nueva, con su huella
+     (SHA-256) anotada.</p>"""),
+
+    ("Los tres modos: Ver, Editar y Pericial", "modo ver editar pericial modos barra superior ctrl+1 ctrl+2 ctrl+3",
+     """<p>En el extremo izquierdo de la barra superior se elige el modo. Cada uno muestra solo lo necesario
+     para lo que se va a hacer. Cambiar de modo no cierra ni recarga nada.</p>
+     <ul><li><b>Ver</b> (Ctrl+1; Cmd+1 en Mac): solo mirar. Imagen grande, lista de archivos a la izquierda y
+     ningún panel más. Al abrir un archivo no se lee entero ni se analiza nada en segundo plano: abre al
+     momento.</li>
+     <li><b>Editar</b> (Ctrl+2): recortar, ajustar la imagen, exportar y convertir, usando la tarjeta gráfica
+     para que sea rápido. Las asas de inicio y final están siempre en los extremos de la línea de tiempo para
+     recortar arrastrándolas. No hay análisis automáticos: la huella se calcula al exportar, y todo queda en el
+     registro de custodia.</li>
+     <li><b>Pericial</b> (Ctrl+3): todo. Huella e índice exacto de fotogramas al abrir, procesamiento exacto por
+     el procesador, marcadores, caso y todas las herramientas de análisis.</li></ul>
+     <p>Si no sabe cuál usar: <b>Ver</b> para revisar material, <b>Editar</b> para sacar recortes y fotogramas
+     rápido, <b>Pericial</b> para un informe.</p>"""),
+
+    ("Abrir archivos y la lista de la izquierda", "abrir archivo carpeta lista arrastrar recientes pestañas",
+     """<p><b>Abrir</b>: botón de la carpeta en la barra superior (Ctrl+O), arrastrar fotos o vídeos a la
+     ventana, o Archivo &gt; Abrir carpeta (Ctrl+Mayús+O) para cargar una carpeta entera en la lista.</p>
+     <p>La <b>lista de archivos</b> (panel izquierdo, Ctrl+B) permite buscar por nombre, filtrar por tipo,
+     ordenar y reordenar arrastrando. Con las teclas Av Pág / Re Pág o Ctrl+Mayús+→ / ← se pasa al archivo
+     siguiente o anterior.</p>
+     <p><b>Pestañas</b>: Ctrl+T abre un archivo en una pestaña nueva; cada pestaña recuerda su posición, su
+     tramo y sus ajustes. Ctrl+Alt+P fija una pestaña para que no se sustituya al pasar de archivo.</p>
+     <p>En Archivo &gt; «Al cambiar de archivo, empezar en» se elige si el siguiente archivo empieza al principio,
+     donde se dejó o en el mismo tiempo que el anterior.</p>"""),
+
+    ("Reproducir y moverse por el vídeo", "reproducir pausa espacio fotograma flechas jkl velocidad saltar",
+     """<ul><li><b>Espacio</b>: reproducir o pausar. Funciona siempre que la ventana esté delante, aunque haya
+     pulsado antes en la lista de archivos o en un botón (salvo mientras escribe en un campo de texto).</li>
+     <li><b>← / →</b>: fotograma anterior o siguiente. <b>Mayús + ← / →</b>: salto grande (se ajusta en Ver &gt;
+     Navegar). <b>Ctrl + ← / →</b>: fotograma clave anterior o siguiente. <b>↑ / ↓</b>: un segundo.</li>
+     <li><b>J / K / L</b>: como en los editores de vídeo. L adelante (cada pulsación dobla la velocidad), J
+     hacia atrás, K pausa; con K pulsada, J y L van fotograma a fotograma.</li>
+     <li><b>Inicio / Fin</b>: primer y último fotograma. <b>Ctrl+G</b>: ir a un fotograma por su número.</li>
+     <li>La <b>rueda Jog</b> de la barra inferior se arrastra a izquierda o derecha (cada 8 píxeles, un
+     fotograma).</li>
+     <li><b>R</b> repite los últimos segundos y vuelve al punto. Mantener <b>S</b>: cámara lenta.</li></ul>"""),
+
+    ("La línea de tiempo", "línea de tiempo timeline asas onda zoom miniatura botón derecho",
+     """<p>Debajo de la imagen. Un clic lleva a ese punto; arrastrando se recorre el vídeo y se ve una miniatura
+     aproximada bajo el puntero.</p>
+     <ul><li><b>Asas naranjas</b>: marcan el inicio y el final del tramo. En los modos Editar y Pericial están
+     siempre en los extremos: arrástrelas hacia dentro para elegir el tramo.</li>
+     <li><b>Ctrl + rueda</b> o pellizcar en el trackpad: ampliar la línea de tiempo; con dos dedos se
+     desplaza.</li>
+     <li>Muestra también la forma de onda del audio (Ctrl+Alt+W), los fotogramas clave, los cambios de escena,
+     los marcadores y los segmentos.</li>
+     <li><b>Botón derecho</b>: menú con ir a ese punto, marcar ahí el inicio o el final del tramo, quitar el
+     tramo, recortar sin pérdida, exportar ese fotograma (o como el anterior) y añadir un marcador.</li></ul>"""),
+
+    ("Recortar un tramo sin pérdida", "recortar cortar tramo sin pérdida corte inteligente fotograma clave ctrl+k",
+     """<p><b>Cómo:</b></p>
+     <ol><li>Elija el tramo: arrastre las asas de los extremos de la línea de tiempo, o pulse <b>I</b> en el
+     inicio y <b>O</b> en el final, o use el botón derecho &gt; «Marcar el inicio / final del tramo aquí».</li>
+     <li>Botón derecho sobre la línea de tiempo y elija una de las dos formas (al dejar el ratón encima se
+     explica cada una):
+       <ul><li><b>Corte inteligente (exacto)</b>: el vídeo empieza y termina justo en los fotogramas marcados.
+       Se recodifican solo los pocos fotogramas desde el inicio hasta el siguiente fotograma clave; el resto se
+       copia tal cual.</li>
+       <li><b>Sin recodificar nada</b>: todo se copia tal cual, calidad idéntica y muy rápido; a cambio el
+       corte empieza en el fotograma clave anterior, que puede estar hasta unos segundos antes.</li></ul></li>
+     <li>Elija dónde guardarlo. La copia y sus datos quedan en el registro de custodia.</li></ol>
+     <p>Para elegir también el formato de salida o las pistas: «Recortar con más opciones…» (Ctrl+K) o el
+     botón «Editar vídeo» de la barra.</p>
+     <p><b>¿Por qué no siempre es exacto sin recodificar?</b> Un vídeo comprimido guarda imágenes completas
+     solo de vez en cuando (fotogramas clave); las demás son diferencias respecto a ellas. Un vídeo copiado tal
+     cual solo puede empezar en una imagen completa.</p>"""),
+
+    ("Varios segmentos", "segmentos varios tramos unir exportar segmentos",
+     """<p>En el panel derecho, pestaña del tramo: marque un tramo y pulse «Añadir tramo» para cada parte que
+     quiera conservar. Se ven en la línea de tiempo como bloques numerados: clic para elegirlo, doble clic para
+     volver a ajustar sus asas y Supr para quitarlo. Ctrl+Z deshace cualquiera de estos cambios.</p>
+     <p>Después, «Exportar segmentos» los saca como archivos separados o unidos en uno.</p>"""),
+
+    ("Exportar fotogramas", "exportar fotograma imagen png jpg captura como el anterior ctrl+e ctrl+alt+e",
+     """<ul><li><b>Exportar fotograma</b> (botón de la cámara, Ctrl+E): guarda el fotograma actual como imagen.
+     La imagen principal es siempre el fotograma original sin ajustes; opcionalmente se crea una copia con los
+     datos impresos (tiempo, número de fotograma, archivo…) y otra «mejorada» con los ajustes de imagen.</li>
+     <li><b>Exportar fotograma como el anterior</b> (botón de la cámara con flecha, Ctrl+Alt+E): exporta el
+     fotograma actual con las mismas opciones y en la misma carpeta que el último fotograma exportado de
+     <b>ese mismo vídeo</b>, sin preguntar nada. El primero de cada vídeo pregunta las opciones; al abrir otro
+     vídeo, su primer fotograma vuelve a preguntar. Nunca escribe encima de una imagen anterior.</li>
+     <li><b>Todos los fotogramas como imágenes</b> (Exportar &gt;): el vídeo entero o el tramo, con un índice
+     CSV con la huella de cada imagen.</li>
+     <li>También: tramo como GIF animado y hoja de contactos.</li></ul>"""),
+
+    ("Mejorar la imagen", "ajustes brillo contraste niveles curva nitidez gris girar panel derecho imagen",
+     """<p>Panel derecho, pestaña <b>Imagen</b> (P muestra u oculta el panel): brillo, contraste, gamma,
+     saturación, niveles, curvas, nitidez, ecualizar, escala de grises, desentrelazar y girar.</p>
+     <p>Los ajustes solo cambian lo que se ve en pantalla. Al exportar se puede elegir aplicarlos en una copia
+     «mejorada», que queda anotada como derivada. Ctrl+Alt+Z deshace el último cambio de ajustes. Ctrl+Alt+C
+     compara original y ajustada; Ctrl+Alt+I muestra el histograma.</p>"""),
+
+    ("Ampliar y mover la imagen", "zoom ampliar lupa mover minimapa rueda",
+     """<p>Rueda del ratón: ampliar hacia el puntero. Arrastrar: mover la imagen ampliada. Mayús + arrastrar:
+     ampliar una zona. Doble clic o 0: ver la imagen completa. <b>Z</b>: lupa de píxeles reales (Alt + rueda
+     cambia su aumento). Con mucho aumento aparece un minimapa que indica qué parte se ve.</p>"""),
+
+    ("Marcar sobre la imagen (flechas, textos, ocultaciones)", "marcas anotar flechas texto ocultar pixelar editor ctrl+mayús+e",
+     """<p>Botón «Marcar» de la barra o Ctrl+Mayús+E: abre el editor de marcas sobre la foto o el fotograma
+     actual. Herramientas: flechas, textos, formas, numeración, medidas, ocultaciones (pixelar, desenfocar,
+     tapar) y más. Ctrl+Z / Ctrl+Mayús+Z deshacen y rehacen dentro del editor.</p>
+     <p>Exportar (Ctrl+E dentro del editor) crea una copia nueva con las marcas; la imagen original no cambia.
+     El trabajo se guarda como borrador por si se cierra sin querer.</p>"""),
+
+    ("Marcadores temporales", "marcadores marcador n momentos importantes panel marcadores",
+     """<p>Tecla <b>N</b> o botón derecho en la línea de tiempo &gt; «Añadir un marcador aquí»: anota un momento
+     del vídeo. En el panel izquierdo, pestaña <b>Marcadores</b> (modo Pericial), se pueden renombrar,
+     clasificar y comentar. <b>.</b> y <b>,</b> van al siguiente y al anterior; Retroceso vuelve al punto
+     anterior a un salto. Ctrl+Z deshace añadir, borrar o editar un marcador.</p>"""),
+
+    ("Medir tiempos y distancias", "medir tiempo distancia velocidad a b medición",
+     """<p>Teclas <b>A</b> y <b>B</b>: marcan dos puntos en el tiempo y se muestra cuánto pasa entre ellos (en
+     fotogramas y segundos). La pestaña <b>Medir</b> del panel derecho tiene las herramientas de medida.</p>"""),
+
+    ("Convertir, recodificar y comprimir", "convertir formato recodificar comprimir peso calidad lote tamaño",
+     """<ul><li><b>Cambiar formato sin recodificar</b>: cambia la «caja» del archivo (MP4, MKV, MOV…) sin tocar
+     la imagen. También repara marcas de tiempo de DVR.</li>
+     <li><b>Recodificar y procesar</b>: perfil (H.264, H.265, sin pérdida…), tamaño, calidad, peso objetivo,
+     recorte de encuadre, estabilizar, reducir ruido, velocidad y datos incrustados. Con un peso objetivo se
+     muestra la tasa resultante y se avisa si es demasiado poco para el tamaño elegido.</li>
+     <li><b>En lote</b> (barra superior): convertir muchas fotos, cambiar el contenedor o recodificar varios
+     vídeos, unir vídeos y crear un vídeo a partir de imágenes.</li></ul>"""),
+
+    ("Fotografías", "foto fotografía heic raw exif gps mapa",
+     """<p>Las fotos se abren igual que los vídeos (JPG, PNG, HEIC, RAW, TIFF, WebP, JPEG XL…). Espacio o →
+     pasan a la siguiente. Exportar &gt; tal como se ve, solo la zona ampliada, en otro formato, sin GPS o sin
+     ningún metadato. La ficha técnica (Ctrl+I) muestra los datos EXIF y, si los hay, el lugar en el mapa.</p>"""),
+
+    ("Ficha técnica, huella e integridad", "ficha técnica huella sha256 md5 integridad verificar metadatos",
+     """<p><b>Ficha técnica</b> (Ctrl+I): formato, códec, frecuencia real, si es CFR o VFR, fotogramas
+     repetidos, metadatos y huella. Se exporta en PDF o CSV. Los metadatos ampliados (EXIF, XMP, QuickTime,
+     GPS) los lee ExifTool, que va incluido en la aplicación; Ayuda &gt; Acerca de muestra su versión.</p>
+     <p>La <b>huella</b> (SHA-256 y MD5) identifica el archivo: si cambia un solo bit, cambia la huella. En
+     Pericial se calcula al abrir; en Ver y Editar, al exportar o al pasar a Pericial. «Verificar integridad del
+     original» la vuelve a calcular y la compara.</p>"""),
+
+    ("El caso y el registro de custodia", "caso carpeta registro custodia manifiesto privacidad",
+     """<p>Un <b>caso</b> es una carpeta donde van todas las copias (recortes, fotogramas, conversiones) y el
+     <b>registro de custodia</b>: quién hizo qué, cuándo, con qué archivo y con qué huella. Menú Caso o botón
+     «Caso» de la barra (modo Pericial): nuevo caso, abrir otro, ver el registro, crear y verificar el
+     manifiesto de derivados.</p>
+     <p>El <b>modo privacidad</b> no guarda historial ni recientes.</p>"""),
+
+    ("Análisis y detección", "analizar escenas negro congelado silencios eventos vfr cadencia",
+     """<p>En modo Pericial se analiza el archivo entero: índice exacto de fotogramas, cadencia real, saltos de
+     tiempo y fotogramas repetidos. En Ver &gt; se pueden detectar cambios de escena, imagen negra, imagen
+     congelada y, en Audio, silencios; todo aparece en la línea de tiempo y en la lista de eventos.</p>"""),
+
+    ("Deshacer y rehacer", "deshacer rehacer ctrl+z ctrl+mayús+z",
+     """<p><b>Ctrl+Z</b> deshace y <b>Ctrl+Mayús+Z</b> rehace el último cambio de la ventana que está delante:
+     tramo, segmentos, marcadores, lista de archivos o, en el editor de marcas, las marcas. Si está escribiendo
+     en un campo de texto, primero deshace lo escrito en él. Los ajustes de imagen tienen su propio deshacer
+     (Ctrl+Alt+Z).</p>"""),
+
+    ("Atajos, comandos y apariencia", "atajos teclado buscar comando paleta tema densidad pantalla completa",
+     """<p><b>?</b> muestra todos los atajos de teclado. <b>Ctrl+Mayús+P</b> busca cualquier comando por su
+     nombre. <b>F</b> pantalla completa. En Ver &gt; Tema se elige el color de la aplicación y en Ver &gt;
+     Densidad de la interfaz, el tamaño de botones y textos. Ver &gt; Modo &gt; Restablecer la distribución
+     de los paneles los devuelve a su sitio.</p>"""),
+
+    ("Si algo va lento o falla", "lento rendimiento problema error aceleración hardware diagnóstico",
+     """<p>Ver &gt; Rendimiento ajusta cuánto trabaja la aplicación en segundo plano. Ayuda &gt; Aceleración por
+     hardware muestra qué hace la tarjeta gráfica. Ayuda &gt; Diagnóstico de rendimiento anota tiempos (sin
+     rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha guarda los
+     avisos de la sesión.</p>"""),
+
+    (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows",
+     """<ul><li>La versión de <b>Windows vuelve a incluir ExifTool</b>: desde que su web cambió el enlace de
+     descarga salía sin él, y la ficha técnica mostraba menos metadatos (EXIF, XMP, QuickTime, GPS). En
+     Ayuda &gt; Acerca de se ve la versión incluida.</li></ul>
+     <p>De la 0.13.0:</p>
+     <ul><li><b>Asas en los extremos</b> de la línea de tiempo (Editar y Pericial) para recortar
+     arrastrando.</li>
+     <li><b>Botón derecho en la línea de tiempo</b>: marcar inicio o final ahí, quitar el tramo, recortar sin
+     pérdida (corte inteligente o sin recodificar, explicados al pasar el ratón), exportar el fotograma y añadir
+     un marcador.</li>
+     <li><b>Exportar fotograma como el anterior</b> (Ctrl+Alt+E), independiente para cada vídeo.</li>
+     <li>La <b>barra espaciadora</b> reproduce o pausa siempre que la ventana esté delante.</li>
+     <li><b>Ctrl+Z</b> funciona en el editor de marcas (en el Mac no hacía nada) y, con el foco en un campo
+     sin nada que deshacer, deshace el último cambio de la ventana.</li>
+     <li>La barra superior con los modos ya no se puede ocultar sin querer.</li>
+     <li>Esta <b>ayuda</b>, con buscador (F1 o el botón «?»).</li></ul>"""),
+]
+
+
+def plain(text: str) -> str:
+    """Texto sin etiquetas, para buscar."""
+    return html.unescape(re.sub(r"<[^>]+>", " ", text))
+
+
+def search(query: str, glossary: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    """Secciones (título, html) que contienen TODAS las palabras buscadas, en título, claves o texto (sin
+    distinguir mayúsculas ni acentos). Sin búsqueda, todas. El glosario se añade al final."""
+    words = [_fold(w) for w in query.split() if w.strip()]
+    items = [(t, body, k) for t, k, body in SECTIONS]
+    items += [(f"Glosario: {k}", f"<p>{html.escape(v)}</p>", "glosario") for k, v in (glossary or {}).items()]
+    out = []
+    for t, body, k in items:
+        hay = _fold(f"{t} {k} {plain(body)}")
+        if all(w in hay for w in words):
+            out.append((t, body))
+    return out
+
+
+def _fold(s: str) -> str:
+    import unicodedata
+    s = unicodedata.normalize("NFD", s.lower())
+    return "".join(c for c in s if unicodedata.category(c) != "Mn")

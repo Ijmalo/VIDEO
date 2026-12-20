@@ -327,6 +327,12 @@ class TrackPicker(QListWidget):
         return idx
 
 
+_CUT_TIP_SMART = ("El vídeo empieza y termina justo en los fotogramas marcados. Se recodifican solo los pocos "
+                  "fotogramas desde el inicio hasta el siguiente fotograma clave; el resto se copia sin pérdida.")
+_CUT_TIP_SNAP = ("Se copia todo tal cual, sin recodificar nada: calidad idéntica y muy rápido. El corte empieza en el "
+                 "fotograma clave anterior, que puede estar hasta unos segundos antes del inicio marcado.")
+
+
 class CutDialog(QDialog):
     """Recorte de un tramo sin pérdida (copia de flujos)."""
 
@@ -353,6 +359,7 @@ class CutDialog(QDialog):
         form.addRow(info)
         self.mode = QComboBox()
         self.mode.addItem("Desde el fotograma clave anterior (copia exacta, empieza un poco antes)", "snap")
+        self.mode.setItemData(0, _CUT_TIP_SNAP, Qt.ToolTipRole)
         vs = media.main_video_stream(state.info or {}) or {}
         self.codec = vs.get("codec_name")
         self.pix_fmt = vs.get("pix_fmt")
@@ -361,6 +368,7 @@ class CutDialog(QDialog):
             if self.next_key is not None and self.next_key > in_f:
                 self.mode.addItem(f"Corte inteligente: exacto en la entrada (recodifica solo "
                                   f"{self.next_key - in_f} fotogramas)", "smart")
+                self.mode.setItemData(self.mode.count() - 1, _CUT_TIP_SMART, Qt.ToolTipRole)
         self.mode.addItem("Desde la entrada exacta sin recodificar (el principio puede verse mal)", "exact")
         self.mode.setEnabled(not idx.is_key(in_f))
         from ..glossary import explain
@@ -380,6 +388,30 @@ class CutDialog(QDialog):
         bb.rejected.connect(self.reject)
         lay.addWidget(SanitizeCheck())  # «Limpiar metadatos», común a todas las exportaciones
         lay.addWidget(bb)
+
+    @staticmethod
+    def smart_possible(state, in_f: int) -> bool:
+        """¿Se puede hacer el corte inteligente desde el fotograma in_f? (Si es clave, el corte ya es exacto.)"""
+        idx = state.index
+        if not (0 <= in_f < len(idx)):
+            return False
+        if idx.is_key(in_f):
+            return True
+        vs = media.main_video_stream(state.info or {}) or {}
+        if vs.get("codec_name") not in ops.SMART_CODECS:
+            return False
+        return any(idx.is_key(i) for i in range(in_f + 1, len(idx)))
+
+    def run_preset(self, mode: str) -> bool:
+        """Recorta sin mostrar la ventana, con la forma de empezar elegida en el menú de la línea de tiempo
+        («smart» o «snap»). Si la entrada es un fotograma clave, las dos dan el mismo corte exacto."""
+        if self.mode.isEnabled():
+            i = self.mode.findData(mode)
+            if i < 0:
+                return False
+            self.mode.setCurrentIndex(i)
+        self.go()
+        return True
 
     def go(self):
         idx = self.state.index
@@ -443,6 +475,7 @@ class CutDialog(QDialog):
         run_with_progress(parent, "Corte inteligente", ops.smart_cut, state.path, out, idx.times[a], min(k, b + 1) - a,
                           idx.times[min(k, b)] if k <= b else t_end, t_end, self.codec, self.pix_fmt,
                           t_tail=t_tail, n_tail=n_tail, streams=streams, video_index=vidx,
+                          n_copy=((b + 1 - n_tail) - k) if k <= b else None,
                           on_done=lambda r, _s=state.source(): finish(parent, case, _s, "Corte inteligente", r, details))
 
 

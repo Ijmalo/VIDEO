@@ -21,6 +21,7 @@ class Timeline(QWidget):
     segmentClicked = Signal(int)          # clic en un segmento: su número (desde 0)
     segmentEdit = Signal(int)             # doble clic: cargarlo como tramo para ajustar sus asas
     segmentDelete = Signal(int)           # Supr con un segmento elegido
+    menuRequested = Signal(float, object)  # botón derecho: instante bajo el puntero y posición en pantalla
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -50,6 +51,10 @@ class Timeline(QWidget):
         self._hover: float | None = None
         self._drag: str | None = None  # "seek" | "in" | "out"
         self.last_handle: str | None = None  # última asa soltada
+        # Modo Editar (0.13): asas de inicio y final siempre a la vista, en los extremos si no hay tramo, para
+        # recortar arrastrándolas
+        self.edge_handles = False
+        self._virtual: tuple | None = None  # valores previos si el arrastre empezó en un asa de extremo
         self.setToolTip("Clic o arrastrar: ir a ese punto · Arrastrar las asas naranjas: ajustar el tramo · "
                         "Ctrl + rueda: ampliar la línea de tiempo")
 
@@ -74,6 +79,20 @@ class Timeline(QWidget):
         self._static = None  # la parte fija se vuelve a dibujar
         self.in_t, self.out_t = a, b
         self.update()
+
+    def set_edge_handles(self, on: bool):
+        if bool(on) != self.edge_handles:
+            self.edge_handles = bool(on)
+            self._static = None
+            self.update()
+
+    def _eff_range(self) -> tuple[float | None, float | None]:
+        """Asas en pantalla: las del tramo o, con las asas de extremo, el principio y el final."""
+        a, b = self.in_t, self.out_t
+        if self.edge_handles and self.duration:
+            a = 0.0 if a is None else a
+            b = self.duration if b is None else b
+        return a, b
 
     def set_keyframes(self, times: list[float]):
         self._static = None  # la parte fija se vuelve a dibujar
@@ -217,7 +236,7 @@ class Timeline(QWidget):
         return (self.width(), self.height(), self.devicePixelRatioF(), self.view0, self.view1, self.duration,
                 self.in_t, self.out_t, sig(self.wave), self.wave_step, sig(self.events), sig(self.key_times),
                 sig(self.marks), sig(self.scenes), tuple(self.measure), sig(self.user_markers),
-                tuple(self.segments), self.sel_segment,
+                tuple(self.segments), self.sel_segment, self.edge_handles,
                 bool(getattr(self, "ord_times", None)), tuple(sorted(theme.colors().items())))
 
     def paintEvent(self, _):
@@ -321,6 +340,18 @@ class Timeline(QWidget):
             t += step
         p.setClipRect(QRectF(M - 6, 0, self.width() - 2 * M + 12, self.height()))
         # tramo
+        if self.edge_handles and self.in_t is None and self.out_t is None and self.duration:
+            # asas de extremo (modo Editar): grises, en el principio y el final, listas para arrastrar
+            ghost = QColor(c["range"])
+            ghost.setAlpha(150)
+            p.setPen(Qt.NoPen)
+            p.setBrush(ghost)
+            for tt, sign in ((0.0, 1), (self.duration, -1)):
+                if self.view0 <= tt <= self.view1:
+                    x = self._x(tt)
+                    p.drawRect(QRectF(x - (0 if sign > 0 else 3), tr.top() - 4, 3, tr.height() + 8))
+                    p.drawPolygon(QPolygonF([QPointF(x, tr.bottom() + 4), QPointF(x + 7 * sign, tr.bottom() + 4),
+                                             QPointF(x, tr.bottom() + 11)]))
         if self.in_t is not None or self.out_t is not None:
             a = self.in_t if self.in_t is not None else 0.0
             b = self.out_t if self.out_t is not None else self.duration
@@ -424,7 +455,7 @@ class Timeline(QWidget):
         """Asa bajo el puntero; si las dos están juntas gana la más cercana (y, empatadas, la de salida
         cuando se pulsa a la derecha), así siempre se puede agarrar cualquiera de las dos."""
         best, best_d = None, 7.0
-        for name, t in (("in", self.in_t), ("out", self.out_t)):
+        for name, t in zip(("in", "out"), self._eff_range()):
             if t is None:
                 continue
             d = abs(self._x(t) - x)
@@ -438,6 +469,11 @@ class Timeline(QWidget):
         h = self._handle_at(e.position().x())
         self._drag = h or "seek"
         self._moved = False
+        self._virtual = None
+        if h and (self.in_t is None or self.out_t is None):
+            # asa de extremo: el tramo empieza siendo el vídeo entero y se recorta arrastrando
+            self._virtual = (self.in_t, self.out_t)
+            self.in_t, self.out_t = self._eff_range()
         if not h and self.segments:
             n = self.segment_at(e.position().x())
             if n != self.sel_segment:
@@ -467,11 +503,13 @@ class Timeline(QWidget):
         elif self._drag == "in":
             t = min(self._t(x), self.out_t if self.out_t is not None else self.duration)
             if t != self.in_t:
+                self._moved = True
                 self.in_t = self.position = t
                 self.scrubRequested.emit(t)
         elif self._drag == "out":
             t = max(self._t(x), self.in_t if self.in_t is not None else 0.0)
             if t != self.out_t:
+                self._moved = True
                 self.out_t = self.position = t
                 self.scrubRequested.emit(t)
         self.update()
@@ -479,7 +517,12 @@ class Timeline(QWidget):
     def mouseReleaseEvent(self, e):
         drag = self._drag
         self._drag = None
-        if drag in ("in", "out"):
+        if drag in ("in", "out") and self._virtual is not None and not getattr(self, "_moved", False):
+            self.in_t, self.out_t = self._virtual  # clic sin arrastrar en un asa de extremo: no se marca nada
+            self._virtual = None
+            self._static = None
+        elif drag in ("in", "out"):
+            self._virtual = None
             self.last_handle = drag
             self.rangeEdited.emit(self.in_t, self.out_t)
             # Al soltar, la ventana principal ajusta el asa a un fotograma y va a ese fotograma exacto.
@@ -493,6 +536,13 @@ class Timeline(QWidget):
             self.segmentEdit.emit(n)
             return
         super().mouseDoubleClickEvent(e)
+
+    def contextMenuEvent(self, e):
+        if not self.duration:
+            return
+        self._hide_thumb()
+        self.menuRequested.emit(self._t(e.pos().x()), e.globalPos())
+        e.accept()
 
     def keyPressEvent(self, e):
         if e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.sel_segment is not None:

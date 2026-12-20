@@ -37,10 +37,28 @@ $lic = Get-ChildItem -Recurse "$tmp\ff" -Filter "LICENSE*" | Select-Object -Firs
 if ($lic) { Copy-Item $lic.FullName (Join-Path $Dest "FFMPEG_LICENSE.txt") }
 
 # --- exiftool (opcional: si falla, la app usa Pillow/ffprobe para los metadatos)
+# exiftool.org ya no sirve el ZIP de Windows (da 404, 0.13.1): ahora se descarga de SourceForge, y
+# exiftool.org queda como segunda opción por si vuelve. Se comprueba que lo descargado es un ZIP de verdad
+# (SourceForge puede devolver una página web en vez del archivo).
 try {
     $ver = (Invoke-WebRequest -UseBasicParsing -Uri "https://exiftool.org/ver.txt").Content.Trim()
     $ezip = Join-Path $tmp "exiftool.zip"
-    Invoke-WebRequest -UseBasicParsing -Uri "https://exiftool.org/exiftool-${ver}_64.zip" -OutFile $ezip
+    $urls = @(
+        "https://sourceforge.net/projects/exiftool/files/exiftool-${ver}_64.zip/download",
+        "https://exiftool.org/exiftool-${ver}_64.zip"
+    )
+    $ok = $false
+    foreach ($u in $urls) {
+        try {
+            Invoke-WebRequest -UseBasicParsing -UserAgent "Wget" -Uri $u -OutFile $ezip
+            $sig = [System.IO.File]::ReadAllBytes($ezip)[0..1]
+            if ($sig[0] -eq 0x50 -and $sig[1] -eq 0x4B) { $ok = $true; break }
+            Write-Warning "exiftool: $u no devolvió un ZIP"
+        } catch {
+            Write-Warning "exiftool: falló $u ($_)"
+        }
+    }
+    if (-not $ok) { throw "no se pudo descargar exiftool $ver" }
     Expand-Archive -Force $ezip "$tmp\exif"
     $root = (Get-ChildItem -Recurse "$tmp\exif" -Filter "exiftool*.exe" | Select-Object -First 1).Directory.FullName
     New-Item -ItemType Directory -Force -Path "$Dest\exiftool" | Out-Null
@@ -48,6 +66,8 @@ try {
     Get-ChildItem "$Dest\exiftool" -Filter "exiftool*.exe" | Rename-Item -NewName "exiftool.exe"
     Write-Host "exiftool $ver incluido"
 } catch {
+    # Anotación visible en el resumen de GitHub Actions: antes el fallo pasaba desapercibido
+    Write-Host "::warning title=exiftool::No se pudo incluir exiftool en la versión de Windows: $_"
     Write-Warning "No se pudo incluir exiftool: $_"
 }
 Get-ChildItem -Recurse $Dest | Select-Object -First 40 | ForEach-Object { Write-Host $_.FullName }
