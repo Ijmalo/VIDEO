@@ -126,7 +126,10 @@ def test_sampling_stops_when_cancelled(monkeypatch):
 
 # ---------------------------------------------------------------- arranque
 def test_app_filters_are_installed_after_building_the_window(qtbot_app, tmp_path, monkeypatch):  # noqa: F811
-    from visorpericial.mainwindow import MainWindow
+    try:
+        from visorpericial.mainwindow import MainWindow
+    except OSError as e:  # sin libmpv (pruebas de GitHub en Linux) no hay ventana, como en las demás pruebas
+        pytest.skip(f"no se puede crear la ventana aquí: {e}")
     from visorpericial.ui import undo_keys
     order = []
     mode, add = MainWindow.set_ui_mode, undo_keys.add_key_filter
