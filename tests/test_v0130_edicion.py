@@ -46,6 +46,8 @@ def test_edge_handles_drag_from_the_ends_makes_the_range(win, media_dir):
     tl = w.timeline
     if not tl.duration:
         tl.set_duration(3.0)  # sin pantalla (pruebas) mpv no informa la duración
+        real = tl.set_duration  # …y al leer la ficha del vídeo, más tarde, no debe volver a ponerla a cero
+        tl.set_duration = lambda d, *a: real(d or 3.0, *a)
     assert tl.edge_handles and w.in_f is None and w.out_f is None
     y = int(tl.height() / 2)
     x0 = int(round(tl._x(0.0)))

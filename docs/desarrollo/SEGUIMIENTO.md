@@ -604,3 +604,22 @@ la 0.13.5, con velocidad. Los nueve fallos se reprodujeron en la 0.13.3 antes de
   archivos al abrir.
 - Para la 0.13.5: huellas de una en una al exportar muchos fotogramas.
 - **[código]** `tests/test_v0134_fallos.py`.
+
+## 0.13.5: velocidad
+
+Segunda parte del plan aprobado por Lucas (22-12-2026). Medido en Linux, 4 CPU y sin gráfica; en su equipo los tiempos
+serán otros. Las huellas, el registro de custodia y la numeración de fotogramas no se tocan.
+- ✓ Arranque: de 0,87-1,27 s a 0,65-0,71 s hasta ver la ventana (sin contar cargar los módulos). Los filtros de
+  eventos de toda la aplicación (`ui/fit.py` y `ui/undo_keys.py`) se instalan al final (`_install_filters`):
+  construir la ventana genera unos 18.000 eventos y todos pasaban por Python. Los codificadores por hardware se buscan
+  1,5 s después.
+- ✓ Fotos giradas y HEIC: la copia para el visor es un TIFF sin comprimir con su perfil de color. Prepararla baja de
+  1,4-1,8 s a 0,15 s (12 MP girada) y de 1,8 s a 0,6 s (HEIC). Mismos píxeles en Pillow, FFmpeg y mpv, y misma
+  exportación. Con transparencia, o a partir de 200 MB, sigue siendo PNG. Como ocupa más disco, `_trim_view_copies`
+  borra las más antiguas a partir de 1,5 GB.
+- ✓ «Auto: todo el vídeo»: 40 fotogramas de tres en tres (`ops.sample_luma`), de 7,5 s a 4,3 s; mismos datos.
+- ✓ Fallo encontrado al pasar las pruebas: al completarse solos la huella o el fotograma exacto de un marcador se
+  anotaba un paso de deshacer «Editar marcador». `_markers_undo_note` ya solo mira lo que cambia la persona.
+- Descartado: huellas en paralelo al exportar muchos fotogramas. Con 100 fotogramas son 0,3 s frente a 6,2 s de
+  extracción; no compensa tocar la custodia.
+- **[código]** `tests/test_v0135_velocidad.py`.

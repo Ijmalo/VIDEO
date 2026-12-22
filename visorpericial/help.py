@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.13.4"
+NOVEDADES_VERSION = "0.13.5"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -200,8 +200,15 @@ SECTIONS: list[tuple[str, str, str]] = [
      avisos de la sesión.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
-     "análisis fotogramas comparar negro finder mac escena barra iconos tema",
-     """<ul><li><b>Copia sin metadatos</b>: si algo falla al crearla, la copia que hubiera antes con ese nombre se
+     "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic",
+     """<ul><li>Esta versión es de <b>velocidad</b>: hace lo mismo que antes, en menos tiempo.</li>
+     <li><b>Arranque</b>: la ventana tarda menos en aparecer.</li>
+     <li><b>Fotos giradas y HEIC</b>: se abren bastante antes, con los mismos píxeles y colores.</li>
+     <li><b>Auto: todo el vídeo</b> tarda alrededor de la mitad, con el mismo resultado.</li>
+     <li>Las copias temporales de fotos ya no crecen sin límite al pasar muchas en una sesión.</li>
+     <li><b>Deshacer un marcador</b>: a veces había que pulsar Ctrl+Z dos veces; ahora basta una.</li></ul>
+     <p>De la 0.13.4:</p>
+     <ul><li><b>Copia sin metadatos</b>: si algo falla al crearla, la copia que hubiera antes con ese nombre se
      conserva (antes se borraba).</li>
      <li><b>Comparar con otro vídeo</b>: al ir a otra pestaña y volver, el vídeo ya no se queda en negro.</li>
      <li><b>Tiempos</b>: ya no puede salir «00:00:60.000»; se escribe «00:01:00.000».</li>

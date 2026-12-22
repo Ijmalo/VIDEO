@@ -119,6 +119,15 @@ def _icon(name: str, color: str | None, size: int | None, default: int, _theme: 
     return ic
 
 
+def alive(objects):
+    """Los objetos que siguen existiendo. Qt crea y destruye por su cuenta botones internos (títulos de paneles,
+    flechas de pestañas…), y tocar uno ya destruido corta con un error lo que se estuviera haciendo (0.13.5)."""
+    import shiboken6
+    for o in objects:
+        if shiboken6.isValid(o):
+            yield o
+
+
 def refresh_icons(root) -> None:
     """Vuelve a dibujar con el tema y la densidad actuales todos los iconos de `icon()` que haya en `root`:
     botones, menús y pestañas (0.13.4: al pasar a un tema claro varios seguían con el color del oscuro)."""
@@ -128,7 +137,7 @@ def refresh_icons(root) -> None:
     def new(ic: QIcon) -> QIcon | None:
         made = _made.get(ic.cacheKey()) if not ic.isNull() else None
         return icon(*made) if made else None
-    for w in root.findChildren(QAbstractButton) + root.findChildren(QAction):
+    for w in alive(root.findChildren(QAbstractButton) + root.findChildren(QAction)):
         ic = new(w.icon())
         if ic is not None:
             w.setIcon(ic)

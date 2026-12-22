@@ -150,8 +150,9 @@ class F7Mixin:
 
     def label_accessibility(self):
         """Nombre accesible para cada botón que solo tiene icono (el lector de pantalla lee su ayuda)."""
+        from .ui import theme
         n = 0
-        for b in self.findChildren(QAbstractButton):
+        for b in theme.alive(self.findChildren(QAbstractButton)):
             if b.accessibleName():
                 continue
             name = (b.text().replace("&", "").strip() or b.toolTip().split("\n")[0].split(" (")[0].strip()

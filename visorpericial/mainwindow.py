@@ -399,8 +399,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.setAcceptDrops(True)
         self._init_undo()
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
-        from .ui import fit as ui_fit
-        ui_fit.install()  # ningún diálogo mayor que la pantalla (U03)
         theme.set_density(str(self.settings.value("ui/density", "normal")))
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"
@@ -504,6 +502,17 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if initial:
             QTimer.singleShot(200, lambda: self._open_many([initial] if isinstance(initial, str)
                                                                else list(initial)))
+        self._install_filters()
+
+    def _install_filters(self):
+        """Filtros de eventos de toda la aplicación. Van al final, con la ventana ya construida: montarla genera
+        unos 18.000 eventos y cada uno pasaba por ellos en Python (un tercio del arranque; 0.13.5)."""
+        from .ui import fit, undo_keys
+        fit.install()  # ningún diálogo mayor que la pantalla (U03)
+        # Espacio = reproducir/pausa en toda la ventana, tenga el foco quien lo tenga (la lista de archivos o un
+        # botón se lo quedaban), salvo mientras se escribe en un campo de texto (0.13.0)
+        self._space_filter = undo_keys.add_key_filter(SpaceKeyFilter(self))
+        self._undo_keys = undo_keys.install(self, self.undo_any, self.redo_any)
 
     # ================================================================== reproductores (uno por pestaña)
     MAX_PLAYERS = 8
@@ -631,11 +640,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # ocultar un panel; auditoría 0.11.1, U-02)
         from .ui.feedback import ToastAnchorWatcher
         self.video_area.installEventFilter(ToastAnchorWatcher(self))
-        # Espacio = reproducir/pausa en toda la ventana, tenga el foco quien lo tenga (la lista de archivos o un
-        # botón se lo quedaban), salvo mientras se escribe en un campo de texto (0.13.0)
-        from .ui import undo_keys
-        self._space_filter = undo_keys.add_key_filter(SpaceKeyFilter(self))
-        self._undo_keys = undo_keys.install(self, self.undo_any, self.redo_any)
         self.video_area.setObjectName("videoArea")
         self.video_area.setAttribute(Qt.WA_StyledBackground, True)
         grid = QGridLayout(self.video_area)
@@ -697,7 +701,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._overlay_wait = False
         # Los codificadores por hardware se buscan al arrancar, en segundo plano, para que los
         # perfiles por hardware salgan los primeros (y por defecto) al exportar.
-        jobs.start(lambda progress=None, cancelled=None: ops.register_hw_presets())
+        # Esperan a que la ventana ya se vea (0.13.5): son varios FFmpeg que competían con el arranque. Si antes se
+        # abre un diálogo que los necesita, él mismo los busca.
+        QTimer.singleShot(1500, self, lambda: jobs.start(
+            lambda progress=None, cancelled=None: ops.register_hw_presets()))
         from .services import perf as _perf
         self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)
@@ -2472,11 +2479,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _markers_undo_note(self):
         """Los cambios de marcadores (añadir, borrar, renombrar, clasificar) se detectan aquí, vengan de donde
         vengan, comparando con el estado anterior."""
-        from dataclasses import asdict
         now = self._markers_snapshot()
         prev = self._mk_prev
         self._mk_prev = now
-        if prev is None or self._undo_busy or [asdict(m) for m in prev] == [asdict(m) for m in now]:
+
+        def by_hand(ms):  # sin lo que MarkerStore.verify completa solo al conocerse la huella o el índice exacto:
+            # eso creaba un paso «Editar marcador» que nadie había hecho y pedía un Ctrl+Z de más (0.13.5)
+            return [(m.id, m.path, m.t, m.name, m.category, m.color, m.comment) for m in ms]
+        if prev is None or self._undo_busy or by_hand(prev) == by_hand(now):
             return
         label = ("Añadir marcador" if len(now) > len(prev) else "Borrar marcador" if len(now) < len(prev)
                  else "Editar marcador")
@@ -3131,11 +3141,39 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self.state.view_path = view_path
         self.state.view_full = full
+        if view_path != src:
+            self._trim_view_copies(view_path)
         self._loadfile(view_path)
         QTimer.singleShot(200, self._photo_bar_update)
         if full:
             toast(self, f"Foto de {full[0] * full[1] / 1e6:.0f} MP: vista reducida para ir fluido",
                   "Exportaciones, ficha técnica y huella usan siempre el original.", level="accent")
+
+    VIEW_COPIES_MAX = 1_500_000_000  # bytes de copias para el visor que se guardan en la sesión
+
+    def _trim_view_copies(self, newest: str):
+        """Borra las copias para el visor más antiguas si entre todas ocupan demasiado (pasando muchas fotos giradas
+        o HEIC). Nunca las de las pestañas abiertas; si se vuelve a una foto, su copia se prepara otra vez."""
+        copies = self._view_copies = [p for p in getattr(self, "_view_copies", []) if p != newest] + [newest]
+        used = {newest} | {(d.get("state") or {}).get("view_path") for d in self.docs}
+
+        def size(p):
+            try:
+                return os.path.getsize(p)
+            except OSError:
+                return 0
+        total = sum(size(p) for p in copies)
+        for p in list(copies):
+            if total <= self.VIEW_COPIES_MAX:
+                break
+            if p in used:
+                continue
+            total -= size(p)
+            try:
+                os.unlink(p)
+            except OSError:  # en uso (Windows): se intenta la próxima vez
+                continue
+            copies.remove(p)
 
     def _view_failed(self, src: str, msg: str):
         if self.state.path == src:
@@ -4454,21 +4492,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             dur = self.state.index.times[-1]
 
         def job(progress=None, cancelled=None):
-            data = bytearray()
-            n = 40
-            for k in range(n):
-                if cancelled and cancelled():
-                    raise RuntimeError("Operación cancelada")
-                t = dur * (k + 0.5) / n
-                r = tools.run([tools.ffmpeg(), "-v", "error", "-ss", f"{t:.3f}", "-i", src, "-map", ops.vsel(src),
-                               "-frames:v", "1",
-                               "-vf", "scale=240:-2,format=gray", "-f", "rawvideo", "-"], timeout=60)
-                data += r.stdout or b""
-                if progress:
-                    progress((k + 1) / n)
+            data = ops.sample_luma(src, dur, 40, progress, cancelled)
             if not data:
                 raise RuntimeError("No se pudo leer ningún fotograma del vídeo")
-            return gpu_adjust.auto_levels(gpu_adjust.luma_histogram(bytes(data)))
+            return gpu_adjust.auto_levels(gpu_adjust.luma_histogram(data))
 
         def done(vals):
             # si mientras tanto se cambió de pestaña o de archivo, el ajuste no es de lo que se ve: se descarta

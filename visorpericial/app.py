@@ -130,8 +130,6 @@ def main():
     f.setPixelSize(_theme.FONT_M)
     app.setFont(f)
     install_translations(app)
-    from .ui import fit as ui_fit
-    ui_fit.install(app)  # ningún diálogo mayor que la pantalla (U03)
     from PySide6.QtGui import QIcon
     app_icon = Path(__file__).resolve().parent / "icons" / "app.png"
     if app_icon.is_file():

@@ -1118,6 +1118,37 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
     return Result(outs, cmd)
 
 
+def sample_luma(src: str, dur: float, n: int = 40, progress: Progress = None,
+                cancelled: Cancelled = None) -> bytes:
+    """Luminancia de `n` fotogramas repartidos por el vídeo, reducidos a 240 px de ancho y en orden, para el ajuste
+    automático. Se leen de tres en tres: cada uno es un FFmpeg que sobre todo espera a abrir y situarse."""
+    from concurrent.futures import ThreadPoolExecutor
+    sel = vsel(src)
+
+    def one(k: int) -> bytes:
+        if cancelled and cancelled():
+            return b""
+        r = tools.run([tools.ffmpeg(), "-v", "error", "-ss", f"{dur * (k + 0.5) / n:.3f}", "-i", src, "-map", sel,
+                       "-frames:v", "1", "-vf", "scale=240:-2,format=gray", "-f", "rawvideo", "-"], timeout=60)
+        return r.stdout or b""
+
+    data = bytearray()
+    with ThreadPoolExecutor(max_workers=max(1, min(3, (os.cpu_count() or 2) - 1))) as ex:
+        futs = [ex.submit(one, k) for k in range(n)]
+        try:
+            for k, f in enumerate(futs):
+                data += f.result()
+                if cancelled and cancelled():
+                    raise RuntimeError("Operación cancelada")
+                if progress:
+                    progress((k + 1) / n)
+        except BaseException:
+            for f in futs:
+                f.cancel()
+            raise
+    return bytes(data)
+
+
 def time_tag(t: float) -> str:
     """00:01:02.345 → «00-01-02.345» (válido en nombres de archivo de Windows y macOS)."""
     from .media import human_time
@@ -1426,6 +1457,7 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
 # tarjetas gráficas; 120 MP mantiene la memoria y la fluidez razonables con fotos enormes.
 VIEW_MAX_SIDE = 16384
 VIEW_MAX_PIXELS = 120_000_000
+VIEW_RAW_MAX_BYTES = 200_000_000  # copia para el visor sin comprimir hasta este tamaño (unos 66 MP)
 _LAST_REDUCED: dict[str, tuple[int, int]] = {}
 
 
@@ -1445,8 +1477,10 @@ def _fit_limits(w: int, h: int, max_side: int, max_pixels: int) -> tuple[int, in
 def image_to_temp_png(src: str, tmp_dir: Path, max_side: int = VIEW_MAX_SIDE,
                       max_pixels: int = VIEW_MAX_PIXELS) -> Path:
     """Para ver formatos que mpv no abre (HEIC, AVIF, RAW, PSD, SVG…) se crea una copia temporal
-    PNG fuera de la carpeta del original, girada según la orientación EXIF. Se prueba Pillow,
-    luego FFmpeg y por último Qt (SVG)."""
+    fuera de la carpeta del original, girada según la orientación EXIF. Se prueba Pillow, luego FFmpeg y por
+    último Qt (SVG). En color sin transparencia, la copia es un TIFF sin comprimir, con los mismos píxeles y el
+    mismo perfil de color: comprimir el PNG de una foto de 12 MP tardaba más de un segundo (0.13.5). El resto,
+    y las copias que ocuparían demasiado disco, siguen siendo PNG."""
     tmp_dir.mkdir(parents=True, exist_ok=True)
     out = unique_path(tmp_dir / (Path(src).stem + "_vista.png"))
     errors = []
@@ -1471,6 +1505,16 @@ def image_to_temp_png(src: str, tmp_dir: Path, max_side: int = VIEW_MAX_SIDE,
             img = img.convert("I").point(lambda v: v / 256).convert("L") if img.mode != "F" else img.convert("L")
         if img.mode not in ("RGB", "RGBA", "L", "LA"):
             img = img.convert("RGBA" if "A" in img.mode or "transparency" in img.info else "RGB")
+        if img.mode == "RGB" and img.width * img.height * 3 <= VIEW_RAW_MAX_BYTES:
+            tif = unique_path(out.with_suffix(".tif"))
+            icc = img.info.get("icc_profile")
+            try:
+                img.save(tif, "TIFF", compression="raw", **({"icc_profile": icc} if icc else {}))
+                if str(out) in _LAST_REDUCED:
+                    _LAST_REDUCED[str(tif)] = _LAST_REDUCED.pop(str(out))
+                return tif
+            except Exception:  # noqa: BLE001  (p. ej. poco espacio en disco: el PNG ocupa menos)
+                tif.unlink(missing_ok=True)
         img.save(out, "PNG", compress_level=1)
         return out
     except Exception as e:  # noqa: BLE001
@@ -1506,7 +1550,7 @@ def exif_orientation(path: str) -> int:
 
 def image_view_path(src: str, tmp_dir: Path) -> str:
     """Archivo que se enseña en el visor: el original si mpv lo muestra tal cual y bien orientado;
-    si no, una copia temporal PNG."""
+    si no, una copia temporal."""
     return image_view(src, tmp_dir)[0]
 
 
