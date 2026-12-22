@@ -104,7 +104,42 @@ def _pixmap(name: str, color: str, px: int) -> QPixmap:
     return pm
 
 
+# cacheKey de cada icono creado → (nombre, color pedido, tamaño pedido): permite volver a dibujarlo con otro tema
+_made: dict[int, tuple] = {}
+
+
 def icon(name: str, color: str | None = None, size: int | None = None) -> QIcon:
+    return _icon(name, color, size, ICON, current_theme())
+
+
+@lru_cache(maxsize=512)
+def _icon(name: str, color: str | None, size: int | None, default: int, _theme: str) -> QIcon:
+    ic = _draw_icon(name, color, size)
+    _made[ic.cacheKey()] = (name, color, size)
+    return ic
+
+
+def refresh_icons(root) -> None:
+    """Vuelve a dibujar con el tema y la densidad actuales todos los iconos de `icon()` que haya en `root`:
+    botones, menús y pestañas (0.13.4: al pasar a un tema claro varios seguían con el color del oscuro)."""
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QAbstractButton, QTabBar
+
+    def new(ic: QIcon) -> QIcon | None:
+        made = _made.get(ic.cacheKey()) if not ic.isNull() else None
+        return icon(*made) if made else None
+    for w in root.findChildren(QAbstractButton) + root.findChildren(QAction):
+        ic = new(w.icon())
+        if ic is not None:
+            w.setIcon(ic)
+    for bar in root.findChildren(QTabBar):
+        for i in range(bar.count()):
+            ic = new(bar.tabIcon(i))
+            if ic is not None:
+                bar.setTabIcon(i, ic)
+
+
+def _draw_icon(name: str, color: str | None = None, size: int | None = None) -> QIcon:
     # el tamaño por defecto se lee al llamar: con «size=ICON» se quedaba el de la densidad al importar (F-12)
     size = ICON if size is None else size
     c = colors()
@@ -176,6 +211,7 @@ def stylesheet() -> str:
     QToolButton#primary {{ background: {c['accent']}; color: white; font-weight: 600; }}
     QToolButton#primary:hover {{ background: {c['accent_hover']}; }}
     QToolButton#primary:disabled {{ background: {c['panel2']}; color: {c['muted']}; }}
+    QToolButton#qt_toolbar_ext_button {{ min-width: 16px; padding: 0; border: none; background: {c['panel2']}; }}
     QToolButton#icon {{ min-width: {CTRL}px; max-width: {CTRL}px; padding: 0; }}
     QToolButton#play {{ min-width: {PLAY}px; max-width: {PLAY}px; min-height: {PLAY}px; max-height: {PLAY}px;
                        border-radius: {PLAY // 2}px; background: {c['accent']}; padding: 0; }}
@@ -194,6 +230,7 @@ def stylesheet() -> str:
     QPushButton {{ min-height: {CTRL}px; padding: 0 12px; border: 1px solid {c['border']}; border-radius: 6px;
                   background: {c['panel2']}; }}
     QPushButton:hover {{ background: {c['hover']}; }}
+    QWidget#panel QPushButton {{ padding: 0 6px; }}
     QPushButton:default {{ border-color: {c['accent']}; }}
     QPushButton#primary {{ background: {c['accent']}; color: white; border: none; font-weight: 600; }}
     QPushButton#primary:hover {{ background: {c['accent_hover']}; }}

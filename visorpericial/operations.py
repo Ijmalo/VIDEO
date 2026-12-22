@@ -2558,11 +2558,22 @@ def strip_metadata(src: str, out: Path, only_gps: bool = False) -> Result:
         raise RuntimeError("Hace falta ExifTool para quitar metadatos sin recodificar la imagen")
     tags = ["-gps:all=", "-xmp:geotag=", "-xmp-exif:gps*=", "-xmp-iptcExt:LocationCreated*=",
             "-xmp-iptcExt:LocationShown*="] if only_gps else ["-all="]
-    full = cmd + tags + ["-charset", "filename=utf8", "-o", str(out), src]
-    tools.run(full, timeout=300)
-    if not Path(out).is_file():
-        raise RuntimeError("ExifTool no creó la copia")
-    return Result([str(out)], full)
+    out = Path(out)
+    # la copia se hace en un temporal propio y solo entonces ocupa el destino: si ExifTool falla, la copia que
+    # hubiera antes sigue intacta (0.13.4: se borraba antes de empezar)
+    authorized = file_ident(out)
+    stage = _reserve_beside(out)
+    try:
+        stage.unlink()  # ExifTool no escribe sobre un archivo que ya existe
+        tools.run(cmd + tags + ["-charset", "filename=utf8", "-o", str(stage), src], timeout=300)
+        if not stage.is_file():
+            raise RuntimeError("ExifTool no creó la copia")
+        from .services import guard
+        guard.check_dest(out)
+        _publish(stage, out, authorized)
+    finally:
+        stage.unlink(missing_ok=True)
+    return Result([str(out)], cmd + tags + ["-charset", "filename=utf8", "-o", str(out), src])
 
 
 # --------------------------------------------------------------------------- 0.11: limpiar metadatos

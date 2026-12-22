@@ -582,4 +582,25 @@ Lucas pidió investigar los 40 fallos que daba la batería completa en Windows 1
   `requiere_enlaces_simbolicos`, se saltan), límite de 1023 enlaces duros por archivo en NTFS, rutas con «\»,
   píxel fijo del sello que caía sobre el texto con otra letra, y letras de Windows con QT_QPA_PLATFORM=offscreen
   (`QT_QPA_FONTDIR`; sin ella Qt usa una letra de reserva mucho más ancha y fallaban las pruebas de «cabe»).
-- **[código]** `tests/test_v0133_windows.py` (6 pruebas).
+- **[código]** `tests/test_v0133_windows.py` (6 pruebas).## 0.13.4: fallos e interfaz de la revisión de la 0.13.3
+
+Lucas pidió revisar todo el proyecto y aprobó el plan en dos versiones (22-12-2026): esta, con fallos e interfaz, y
+la 0.13.5, con velocidad. Los nueve fallos se reprodujeron en la 0.13.3 antes de tocarlos.
+- ✓ `ops.strip_metadata` crea la copia en un temporal propio y la publica al final (`_publish`): si ExifTool falla,
+  la copia anterior sigue ahí. Antes `strip_photo_meta` la borraba antes de empezar.
+- ✓ `_use_view`: al dejar una comparación se olvida lo cargado en ese reproductor y al volver se carga de nuevo; con
+  `lavfi-complex` vacío se quedaba sin imagen.
+- ✓ `media.human_time` redondea a milésimas antes de separar minutos y segundos.
+- ✓ `ui/application.py` (`VisorApplication`): atiende QFileOpenEvent (Finder del Mac) en `event`, sin filtro global.
+  `app.main` pasa todos los archivos de la línea de órdenes. Falta probarlo en un Mac real.
+- ✓ Re Pág / Av Pág siempre pasan de archivo; escenas con Alt. «Archivo siguiente/anterior», también con fotos.
+- ✓ `verify_hash` sin huella previa la calcula y avisa. En Ver, I/O/A/B solo muestran un mensaje.
+- ✓ `_photo_folder` se relee si cambia la fecha de la carpeta.
+- ✓ Barra superior: `_fit_toolbar` pasa los botones a solo icono hasta que cabe todo; el botón «más» lleva icono propio.
+- ✓ `theme.refresh_icons`: vuelve a dibujar todos los iconos creados con `theme.icon` (botones, menús y pestañas).
+- ✓ Línea de tiempo: la última hora va a la izquierda de su marca. Panel derecho: cabe en su ancho mínimo.
+- ✓ Sospechas confirmadas y corregidas: recientes en unidades de red (se comprueban en otro hilo), sombreador
+  recordado por reproductor y no por ventana, datos impresos en 4K fuera del hilo de la interfaz (0,4-1 s) y varios
+  archivos al abrir.
+- Para la 0.13.5: huellas de una en una al exportar muchos fotogramas.
+- **[código]** `tests/test_v0134_fallos.py`.

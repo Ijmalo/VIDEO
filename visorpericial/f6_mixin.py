@@ -338,6 +338,7 @@ class F6Mixin:
         row.addWidget(self.preset_box, 1)
         lay.addLayout(row)
         row = QHBoxLayout()
+        row.setSpacing(4)
         self.adj_undo_btn = QPushButton("Deshacer")
         self.adj_undo_btn.setToolTip("Deshacer el último cambio de ajustes de este archivo (Ctrl+Alt+Z)")
         self.adj_undo_btn.clicked.connect(self.adjust_undo)

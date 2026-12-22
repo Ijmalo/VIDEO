@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.13.3 (prototipo)
+VISOR PERICIAL 0.13.4 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,23 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.13.4
+----------------------
+- COPIA SIN METADATOS: si algo falla al crearla, la copia anterior con ese nombre se conserva.
+- COMPARAR CON OTRO VÍDEO: al cambiar de pestaña y volver, el vídeo ya no se queda en negro.
+- TIEMPOS: ya no puede salir «00:00:60.000»; se escribe «00:01:00.000».
+- MAC: «Abrir con» y el doble clic en el Finder abren el archivo. WINDOWS: si se abren varios a la vez, se
+  cargan todos.
+- RE PÁG / AV PÁG pasan siempre de archivo; los cambios de escena van con Alt+Re Pág / Alt+Av Pág.
+- «Archivo siguiente/anterior de la lista» funciona también con una foto abierta, y las fotos añadidas a una
+  carpeta mientras se ve aparecen al pasar a la siguiente.
+- VERIFICAR INTEGRIDAD: si aún no había huella, la calcula, la anota y lo explica.
+- MODO VER: las teclas I, O, A y B ya no marcan nada ni lanzan análisis.
+- INTERFAZ: en ventanas estrechas los botones de la barra pasan a icono en vez de desaparecer; los iconos
+  cambian con el tema; y ya no se cortan textos en la línea de tiempo ni en el panel derecho.
+- La ventana no se para al imprimir datos en un fotograma 4K ni al arrancar con un archivo reciente en una
+  unidad de red desconectada.
 
 Novedades de la 0.13.3
 ----------------------

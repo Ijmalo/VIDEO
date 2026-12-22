@@ -336,7 +336,11 @@ class Timeline(QWidget):
                 label = human_time(t) if step < 1 else human_time(t, ms=False)
                 if step >= 1 and label.startswith("00:"):
                     label = label[3:]
-                p.drawText(QRectF(x + 3, 2, 90, 14), Qt.AlignLeft | Qt.AlignVCenter, label)
+                # al final de la regla el texto va a la izquierda de su marca: a la derecha se cortaba (0.13.4)
+                if x + 3 + p.fontMetrics().horizontalAdvance(label) > self.width():
+                    p.drawText(QRectF(x - 93, 2, 90, 14), Qt.AlignRight | Qt.AlignVCenter, label)
+                else:
+                    p.drawText(QRectF(x + 3, 2, 90, 14), Qt.AlignLeft | Qt.AlignVCenter, label)
             t += step
         p.setClipRect(QRectF(M - 6, 0, self.width() - 2 * M + 12, self.height()))
         # tramo

@@ -131,9 +131,10 @@ class F7Mixin:
         for b in self.findChildren(QToolButton):
             if b.iconSize().width() == old:
                 b.setIconSize(theme.icon_size())
-            ic = b.property("iconName")
-            if ic:
-                b.setIcon(theme.icon(ic, "#ffffff" if b.objectName() in ("play", "primary") else None))
+        theme.refresh_icons(self)
+        if hasattr(self, "_style_toolbar_ext"):
+            self._style_toolbar_ext()
+            self._fit_toolbar()
         if hasattr(self, "transport"):
             self.transport.relayout()
         if hasattr(self, "timeline"):
