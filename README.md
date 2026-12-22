@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.13.5**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.14.0**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -14,7 +14,10 @@ de custodia.
 | --- | --- |
 | **Tres modos** en la barra superior: **Ver** (solo mirar: imagen grande, sin análisis ni herramientas del caso), **Editar** (recortar, ajustar y exportar con la tarjeta gráfica, sin análisis al abrir) y **Pericial** (análisis, huella, panel de herramientas y todas las funciones). Ctrl/Cmd+1, Ctrl/Cmd+2 y Ctrl/Cmd+3. Cada modo recuerda si el panel izquierdo (Archivos y Marcadores) está abierto | |
 | **Sanitizar** (casilla en todas las exportaciones, recortes, conversiones y lotes): quita del resultado todos los metadatos EXIF/XMP/IPTC/GPS y los del contenedor; la huella registrada es la del archivo ya limpio | exiftool + `ffmpeg -map_metadata -1` |
-| Ver cualquier formato que abra FFmpeg (MP4, MOV, MKV, AVI, TS/MTS, WMV, FLV, 3GP, MXF, flujos `.264/.265` de DVR, `.dav` de Dahua cuando FFmpeg lo reconoce…) e imágenes, incluidas HEIC/HEIF/AVIF | libmpv (FFmpeg dentro) + Pillow/libheif |
+| Ver cualquier formato que abra FFmpeg (MP4, MOV, MKV, AVI, TS/MTS, WMV, FLV, 3GP, MXF, flujos `.264/.265` de DVR, `.dav` de Dahua cuando FFmpeg lo reconoce…) e imágenes, incluidas HEIC/HEIF/AVIF, RAW, JPEG XL, JPEG XR y DICOM | libmpv (FFmpeg dentro) + Pillow/libheif, LibRaw, imagecodecs y pydicom |
+| **Grabadores de videovigilancia**: al abrir una grabación que no se ve en programas normales, dice de qué marca es y, si se puede (XMeye/Xiongmai y vídeo H.264/H.265 en envoltorios desconocidos), crea una copia MKV sin recodificar | `services/dvr.py` |
+| Vídeos **HDR** (iPhone, HDR10, Dolby Vision): los fotogramas y las copias de 8 bits salen con sus colores correctos en BT.709 | filtros `zscale` y `tonemap` |
+| Contenido de las fotos: vídeo de Live Photos y fotos en movimiento, ráfagas, pares 3D y mapas de profundidad | `services/embedded.py` |
 | **Ficha técnica** (botón de la barra superior: se abre y se cierra con él, Ctrl/Cmd+I): contenedor, códecs, perfiles, resolución, aspecto, color, bitrate, pistas, etiquetas, EXIF/XMP/QuickTime/GPS (exiftool), huellas | ffprobe + exiftool |
 | Análisis de cadencia: frecuencia declarada frente a real, CFR/VFR, intervalos, fotogramas idénticos (suma de control) y sin cambios (mpdecimate), saltos/perdidos, tipos I/P/B y GOP, con semáforo y tabla por fotograma exportable | una pasada de FFmpeg (`showinfo` + `mpdecimate`) |
 | Avance/retroceso fotograma a fotograma con nº de fotograma exacto, tiempo, PTS, duración y tipo; también en vídeos VFR | índice de tiempos reales de cada fotograma |

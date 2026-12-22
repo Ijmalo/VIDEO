@@ -40,12 +40,13 @@ from .timeline import Timeline
 from .ui import theme
 from .ui.feedback import TaskBar, toast
 
-VIDEO_FILTER = ("Vídeos e imágenes (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.asf *.flv *.webm "
-                "*.3gp *.m4v *.dav *.264 *.h264 *.265 *.h265 *.hevc *.mjpeg *.mjpg *.vob *.mxf *.ogv *.dv *.rm "
-                "*.rmvb *.y4m " + " ".join("*" + e for e in sorted(media.IMAGE_EXTS)) + ");;"
-                "Vídeos (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.asf *.flv *.webm *.3gp *.m4v "
-                "*.dav *.264 *.h264 *.265 *.h265 *.hevc *.mjpeg *.mjpg *.vob *.mxf *.ogv *.dv *.rm *.rmvb *.y4m);;"
-                "Fotos e imágenes (" + " ".join("*" + e for e in sorted(media.IMAGE_EXTS)) + ");;"
+def _patterns(exts) -> str:
+    return " ".join("*" + e for e in sorted(exts))
+
+
+VIDEO_FILTER = (f"Vídeos e imágenes ({_patterns(media.VIDEO_EXTS | media.IMAGE_EXTS)});;"
+                f"Vídeos ({_patterns(media.VIDEO_EXTS)});;"
+                f"Fotos e imágenes ({_patterns(media.IMAGE_EXTS)});;"
                 "Todos los archivos (*)")
 
 SPEEDS = [0.05, 0.1, 0.25, 0.5, 1.0, 1.5, 2.0, 4.0]
@@ -1186,6 +1187,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_ph.addSeparator()
         m_ph.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
         m_ph.addAction(theme.icon("map-pin"), "Ver dónde se tomó (mapa)", self.open_map)
+        m_ph.addAction(theme.icon("film"), "Vídeo e imágenes que lleva dentro la foto…", self.photo_contents)
         self.photo_btn = _tb("Exportar  ▾", "download", "Exportar la foto: tal como se ve, recortada, en otro "
                              "formato o sin metadatos; ficha técnica y mapa")
         self.photo_btn.setMenu(m_ph)
@@ -2041,6 +2043,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
         m.addAction("Ficha técnica", self.toggle_info, "Ctrl+I")
         m.addAction("Verificar integridad del original", self.verify_hash)
+        m.addAction("Crear copia legible de una grabación de cámara…", self.ask_dvr)
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
         c = mb.addMenu("&Caso")
@@ -2265,7 +2268,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                       "Línea de tiempo completa", "Comparar con otro vídeo…", "Terminar comparación",
                       "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
                       "Detectar imagen negra", "Detectar imagen congelada", "Lista de eventos detectados…",
-                      "Capítulo siguiente", "Capítulo anterior", "Subtítulos"}
+                      "Capítulo siguiente", "Capítulo anterior", "Subtítulos",
+                      "Crear copia legible de una grabación de cámara…"}
         self._file_acts, self._video_acts = [], []
         for menu in (m, v):
             for act in menu.actions():
@@ -3148,6 +3152,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if full:
             toast(self, f"Foto de {full[0] * full[1] / 1e6:.0f} MP: vista reducida para ir fluido",
                   "Exportaciones, ficha técnica y huella usan siempre el original.", level="accent")
+        note = ops.view_note(src)
+        if note:
+            toast(self, "Sobre lo que se ve", note, level="warn")
 
     VIEW_COPIES_MAX = 1_500_000_000  # bytes de copias para el visor que se guardan en la sesión
 
@@ -3348,7 +3355,21 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         except Exception as e:  # noqa: BLE001
             info = {"error": str(e)}
         image = media.is_image(path) or media.probe_says_image(info)
+        if not image:
+            from .services import dvr
+            try:
+                found = dvr.inspect(path, info)
+            except Exception:  # noqa: BLE001  (la detección nunca debe impedir abrir un archivo)
+                found = None
+            if found is not None:
+                info = {**(info or {}), "_dvr": found}
         basic = ops.pillow_exif(path) if image else None
+        if image and basic is not None:
+            from .services import embedded
+            if embedded.find_live(path):
+                basic["Vídeo asociado"] = "Live Photo: archivo .MOV con el mismo nombre"
+            elif Path(path).suffix.lower() in embedded.MOTION_EXTS and embedded.find_video(path):
+                basic["Vídeo asociado"] = "Foto en movimiento: lleva un vídeo dentro"
         return path, info, basic
 
     @staticmethod
@@ -3390,7 +3411,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _probe_done(self, res):
         path, info, basic = res
+        found = info.pop("_dvr", None) if info else None
         if path != self.state.path:
+            return
+        if found is not None:
+            # sin ficha: lo que FFmpeg cree leer aquí no es de fiar, y al volver a la pestaña se examina otra vez
+            self.state.info = None
+            self._update_file_meta()
+            self.state.changed.emit()
+            self.offer_dvr(path, found)
             return
         self.state.info = info if info and "error" not in info else None
         self.state.exif_basic = basic
@@ -3413,6 +3442,71 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             QMessageBox.warning(self, "Abrir", "FFmpeg no reconoce este archivo:\n" + info["error"])
             return
         self._after_probe()
+
+    def offer_dvr(self, path: str, found, again: bool = False):
+        """Grabación que no se abre directamente: explica qué es y ofrece la copia legible (services/dvr.py). Se
+        pregunta una vez por archivo y sesión, salvo que se pida desde el menú (`again`)."""
+        from .dialogs.dvr_dialog import DvrDialog
+        asked = self.__dict__.setdefault("_dvr_asked", set())
+        self.verdict_lbl.setText("Este archivo no se puede ver directamente"
+                                 + (f" ({found.brand})" if found.brand else ""))
+        if not self.isVisible():  # el examen puede terminar cuando la ventana ya se ha cerrado
+            return
+        if path in asked and not again:
+            toast(self, "Este archivo no se puede ver directamente", found.advice or
+                  "Para crear la copia legible: Archivo ▸ Crear copia legible de una grabación de cámara.", level="warn")
+            return
+        asked.add(path)  # antes de preguntar: el mismo archivo puede examinarse dos veces a la vez
+        d = DvrDialog(path, found, self)
+        ok = d.exec() == QDialog.Accepted
+        if ok and found.readable:
+            self.make_dvr_copy(path, found, d.fps.value() if d.fps else None)
+
+    def ask_dvr(self):
+        """Archivo ▸ Crear copia legible: vuelve a ofrecerla para el archivo abierto."""
+        path = self.state.path
+        if not path or self.state.is_image:
+            QMessageBox.information(self, "Copia legible", "Abra primero la grabación.")
+            return
+
+        def done(res):
+            found = (res[1] or {}).get("_dvr")
+            if found is None:
+                QMessageBox.information(self, "Copia legible", "Este archivo ya se puede ver directamente: no hace falta "
+                                                               "ninguna copia.")
+                return
+            self.offer_dvr(path, found, again=True)
+        self.tasks.start("Examinando el archivo", self._probe_job, path, on_done=done)
+
+    def make_dvr_copy(self, path: str, found, fps: float | None = None):
+        from .services import dvr
+        from .state import SourceRef
+        case = self.case
+        sig = file_sig(path)
+        sha0 = self.sha_of(path)
+        out = ops.unique_path(case.sub("conversiones") / f"{Path(path).stem}_legible.mkv")
+
+        def job(progress=None, cancelled=None):
+            from .hashing import sha256
+            ops.check_source(path, sig)
+            # sin «Limpiar metadatos»: la copia lleva anotado de dónde sale y que sus tiempos son reconstruidos
+            with ops.custody(False) as pub:
+                res = dvr.convert(path, out, found, fps, progress, cancelled)
+            res.hashes = {o: r.sha256 for o, r in pub.records.items()}
+            res.src_sha = sha0 or sha256(path)
+            ops.check_source(path, sig)
+            return res
+
+        def done(res):
+            details = {"formato": found.brand, "codec": found.codec, "sin_recodificar": True, "notas": res.notes}
+            if found.start:
+                details["hora_segun_grabador"] = found.start.isoformat(sep=" ")
+            finish(self, case, SourceRef(path, res.src_sha), "Copia legible de grabación de videovigilancia", res, details)
+            if self.state.path == path:
+                self.open_file(res.outputs[0])
+
+        self.tasks.start("Creando la copia legible", job, on_done=done,
+                         on_fail=lambda m: QMessageBox.warning(self, "Copia legible", m))
 
     def _after_probe(self, restoring: bool = False):
         """Trabajos secundarios del documento, cada uno tras su espera (ver _dwell_ms)."""
@@ -3535,6 +3629,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         dur = media.fnum(info.get("format", {}).get("duration"))
         if dur and not self.state.is_image:
             parts.append(human_time(dur))
+        if self.state.is_image and "Vídeo asociado" in (self.state.exif_basic or {}):
+            parts.append("con vídeo")
         self.file_meta.setText(" · ".join(p for p in parts if p))
 
     def _analysis_progress(self, v):
@@ -5014,7 +5110,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 f"Imagen: {out.name}\nSHA-256 imagen: {hashes.get(str(out))}\n"
                 f"Exportado: {stamp}\n"
                 f"Numeración: {'índice exacto' if exact_idx else 'índice provisional (análisis sin terminar)'}\n"
-                f"Fotograma original decodificado, sin ajustes de imagen\n", encoding="utf-8")
+                f"Fotograma original decodificado, sin ajustes de imagen\n"
+                + (f"Color: {res.notes}\n" if res.notes else ""), encoding="utf-8")
             res.outputs.append(str(sidecar))
             st_ctx["sha"] = sha
             to_stamp = []  # (imagen, copia, datos, título)
@@ -5028,6 +5125,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 details["mismo_pts_que_anteriores"] = skip
             if linear:
                 details["extraccion"] = "por número de orden desde el principio (flujo sin contenedor)"
+            if res.notes:
+                details["color"] = res.notes
             if annotate:
                 details.update(datos_impresos=st_keys, posicion_datos=st_pos, nota_impresa=st_text or None)
             enh = getattr(res, "enhanced", None)
@@ -5097,6 +5196,57 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
         # siempre por procesador (píxeles exactos): se registra como pericial
         run_with_progress(self, f"Exportando fotograma {i}", ops.in_mode(job, "pericial"), on_done=done)
+
+    def photo_contents(self):
+        """Vídeo de una Live Photo o de una foto en movimiento, ráfagas, pares 3D, páginas y mapas de profundidad."""
+        path = self.state.path
+        if not path or not self.state.is_image:
+            return
+        from .services import embedded
+        from .state import SourceRef
+        case, sig = self.case, file_sig(path)
+
+        def ask(c):
+            if self.state.path != path:
+                return
+            if not c:
+                QMessageBox.information(self, "Contenido de la foto", "\n".join(
+                    ["Esta foto no lleva dentro ningún vídeo ni otras imágenes, y no hay un .MOV de Live Photo con su "
+                     "mismo nombre en la carpeta."] + c.notes))
+                return
+            found = []
+            if c.live:
+                found.append(f"• Live Photo de iPhone: su vídeo es «{Path(c.live).name}», en la misma carpeta.")
+            if c.video:
+                found.append(f"• Foto en movimiento: un vídeo de {human_size(c.video[1])} dentro de la foto.")
+            if c.images > 1:
+                found.append(f"• {c.images} imágenes en el mismo archivo.")
+            if c.depth:
+                found.append("• Mapa de profundidad (modo retrato).")
+            box = QMessageBox(QMessageBox.Information, "Contenido de la foto", "\n".join(found), QMessageBox.NoButton, self)
+            live = box.addButton("Abrir el vídeo de la Live Photo", QMessageBox.ActionRole) if c.live else None
+            ext = None
+            if c.video or c.images > 1 or c.depth:
+                box.setInformativeText("Al extraer, el vídeo se copia idéntico y las imágenes salen en PNG, en la carpeta "
+                                       "del caso. El original no se toca.")
+                ext = box.addButton("Extraer", QMessageBox.AcceptRole)
+            box.addButton("Cerrar", QMessageBox.RejectRole)
+            box.exec()
+            if live is not None and box.clickedButton() is live:
+                self.open_file(c.live)
+            elif ext is not None and box.clickedButton() is ext:
+                run_with_progress(self, "Extrayendo el contenido de la foto", job, c, on_done=done)
+
+        def job(c, progress=None, cancelled=None):
+            ops.check_source(path, sig)
+            return embedded.extract(path, case.sub("fotos"), c, progress, cancelled)
+
+        def done(res):
+            finish(self, case, SourceRef(path, self.sha_of(path)), "Extracción del contenido de una foto", res, {})
+            videos = [o for o in res.outputs if o.endswith(".mp4")]
+            if videos and self.state.path == path:
+                self.open_file(videos[0])
+        self.tasks.start("Examinando la foto", lambda progress=None, cancelled=None: embedded.inspect(path), on_done=ask)
 
     def export_photo_view(self, zone: bool = False):
         """Exporta la foto con los ajustes, el giro y (opcional) solo la zona ampliada."""
@@ -6256,7 +6406,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 if a.decode_errors or a.partial:
                     txt, tip = "⚠ Incompleto", "FFmpeg encontró errores al leer el archivo: puede faltar parte."
                 elif a.raw_stream:
-                    txt, tip = "⏱ Tiempo reconstruido", "Flujo sin contenedor: los tiempos los calcula FFmpeg."
+                    txt, tip = "⏱ Tiempo reconstruido", ("Los tiempos no los grabó la cámara: los calcula el programa (flujo "
+                                                             "sin contenedor o copia de un grabador).")
                 elif stt.get("ties"):
                     txt, tip = "⚠ PTS ambiguo", "Hay fotogramas con el mismo tiempo de presentación."
                 else:

@@ -18,7 +18,11 @@ IMAGE_EXTS = {
     # habituales
     ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".gif", ".bmp", ".dib", ".tif", ".tiff", ".webp",
     # móviles y modernos
-    ".heic", ".heif", ".hif", ".avif", ".avifs", ".jxl", ".mpo",
+    ".heic", ".heif", ".hif", ".heics", ".heifs", ".avif", ".avifs", ".jxl", ".mpo",
+    # cámaras 360° y 3D (JPEG con otra extensión), miniaturas de cámara y capturas HDR de Windows
+    ".insp", ".jps", ".thm", ".jxr", ".wdp", ".hdp",
+    # imagen médica
+    ".dcm", ".dicom",
     # JPEG 2000
     ".jp2", ".j2k", ".jpf", ".jpx", ".jpc", ".j2c",
     # edición, gráficos y científicos
@@ -27,10 +31,12 @@ IMAGE_EXTS = {
     ".pfm", ".xbm", ".xpm", ".svg", ".svgz", ".fits", ".fit", ".blp", ".pcd", ".wbmp",
 }
 RAW_EXTS = {".dng", ".cr2", ".cr3", ".crw", ".nef", ".nrw", ".arw", ".srf", ".sr2", ".raf", ".orf", ".rw2",
-            ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".erf", ".mrw", ".kdc", ".dcr", ".mos", ".rwl"}
+            ".pef", ".srw", ".x3f", ".3fr", ".iiq", ".erf", ".mrw", ".kdc", ".dcr", ".mos", ".rwl",
+            ".fff", ".mef", ".sti", ".gpr", ".cap", ".bay", ".dcs", ".drf", ".k25", ".ptx", ".pxn", ".rwz"}
 IMAGE_EXTS |= RAW_EXTS
 # Formatos que mpv no abre: se decodifican con Pillow (HEIC/AVIF) o LibRaw (RAW) a un PNG temporal.
-PILLOW_ONLY_EXTS = {".heic", ".heif", ".avif", ".jxl"} | RAW_EXTS
+PILLOW_ONLY_EXTS = {".heic", ".heif", ".hif", ".heics", ".heifs", ".avif", ".jxl", ".jxr", ".wdp", ".hdp", ".dcm",
+                    ".dicom"} | RAW_EXTS
 # Las que mpv muestra directamente; el resto se convierte a un PNG temporal para verlas.
 MPV_IMAGE_EXTS = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".gif", ".bmp", ".tif", ".tiff", ".webp"}
 # Formatos de contenedor de FFmpeg que en realidad son una imagen fija.
@@ -63,7 +69,13 @@ def real_container(fmt: dict) -> str:
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv",
               ".webm", ".3gp", ".m4v", ".dav", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".mjpg",
-              ".vob", ".mxf", ".ogv", ".dv", ".rm", ".rmvb", ".y4m"}
+              ".vob", ".mxf", ".ogv", ".dv", ".rm", ".rmvb", ".y4m",
+              # cámaras de vídeo, de acción, 360° y drones (son MP4, MPEG o TS con otra extensión)
+              ".mod", ".tod", ".insv", ".lrv", ".360", ".lrf", ".3g2", ".3gpp", ".m2v", ".mpv", ".m1v", ".m2t", ".m2p",
+              ".trp", ".tp", ".divx", ".f4v", ".qt", ".ogm", ".ivf", ".obu", ".wtv", ".dvr-ms", ".amv", ".nut", ".gxf",
+              ".lxf", ".266", ".h266", ".vvc", ".h26x", ".mk3d", ".mpe", ".mp4v", ".xvid",
+              # grabadores de videovigilancia (ver services/dvr.py)
+              ".ifv", ".ave", ".hik"}
 
 
 def is_image(path: str) -> bool:
@@ -399,8 +411,8 @@ class FrameAnalysis:
                            f"hasta {human_time(end)}")
         if self.raw_stream:
             pre_level = pre_level or "aviso"
-            pre.append("Flujo de vídeo sin contenedor: los tiempos los reconstruye FFmpeg (no los grabó la cámara) "
-                       "y no sirven por sí solos para medir velocidades")
+            pre.append("Flujo de vídeo sin contenedor o copia de un grabador: los tiempos se han reconstruido (no los "
+                       "grabó la cámara) y no sirven por sí solos para medir velocidades")
         lvl, txt = self._verdict_cadence()
         if not pre:
             return lvl, txt
@@ -481,6 +493,13 @@ def is_raw_stream(info: dict) -> bool:
     fotograma hay que decodificar desde el principio y contar."""
     names = set(str((info or {}).get("format", {}).get("format_name", "")).split(","))
     return bool(names & RAW_FORMATS)
+
+
+def times_rebuilt(info: dict) -> bool:
+    """¿Los tiempos no los grabó la cámara? Flujos sin contenedor y copias legibles de grabadores (services/dvr.py),
+    que llevan una etiqueta que lo dice."""
+    tags = (info or {}).get("format", {}).get("tags") or {}
+    return is_raw_stream(info) or any(k.upper() == "VP_TIEMPOS" for k in tags)
 
 
 def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
@@ -574,7 +593,7 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
                          near_dup=near, nominal_fps=parse_rate(vs.get("r_frame_rate")),
                          avg_fps=parse_rate(vs.get("avg_frame_rate")), duration=duration,
                          cancelled=was_cancelled, partial=partial, decode_errors=errors, backwards=backwards,
-                         raw_stream=is_raw_stream(info), video_duration=_video_duration(info, vs),
+                         raw_stream=times_rebuilt(info), video_duration=_video_duration(info, vs),
                          expected_frames=int(vs["nb_frames"]) if str(vs.get("nb_frames", "")).isdigit() else None)
 
 
