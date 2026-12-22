@@ -32,6 +32,7 @@ a = Analysis(
     binaries=[],
     datas=[(str(ROOT / "visorpericial" / "icons"), "visorpericial/icons")] + QT_ES,
     hiddenimports=["mpv", "pillow_heif", "rawpy", "pillow_jxl", "imagecodecs", "imagecodecs._jpegxr",
+                   "imagecodecs._shared", "imagecodecs._shared_cython",  # las piden los módulos compilados: no se ven
                    "pydicom", "PySide6.QtOpenGLWidgets", "PySide6.QtOpenGL", "PySide6.QtSvg"],
     excludes=EXCLUDES,
     noarchive=False,
