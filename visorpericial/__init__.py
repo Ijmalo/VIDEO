@@ -2,7 +2,10 @@
 
 APP_NAME = "Visor Pericial"
 APP_ID = "VisorPericial"
-APP_VERSION = "0.15.0"
+APP_VERSION = "0.15.1"
+APP_AUTHOR = "10815.7 + IA"
+# Rótulo que se ve siempre abajo a la izquierda de la ventana (petición de Lucas, 23-12-2026)
+APP_SIGNATURE = f"Versión {APP_VERSION} · {APP_AUTHOR}"
 
 
 def build_commit() -> str:

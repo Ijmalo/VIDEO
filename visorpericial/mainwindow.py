@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCh
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QTableWidget,
                                QTableWidgetItem, QTabBar, QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
-from . import APP_NAME, APP_VERSION, geo, jobs, media, operations as ops, privacy, tools
+from . import APP_AUTHOR, APP_NAME, APP_SIGNATURE, APP_VERSION, geo, jobs, media, operations as ops, privacy, tools
 from .custody import CaseFolder
 from .f6_mixin import F6Mixin
 from .f7_mixin import DENSITIES, F7Mixin
@@ -2424,7 +2424,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._toggle_hud(self.hud_act.isChecked())
 
     def _build_status(self):
-        sb = self.statusBar()
+        from .ui.status_bar import StatusBar
+        sb = StatusBar(APP_SIGNATURE, f"{APP_NAME} {APP_VERSION}\nAutor: {APP_AUTHOR}", self)
+        self.setStatusBar(sb)
         sb.setSizeGripEnabled(False)
         self.case_lbl = QLabel()
         sb.addWidget(self.case_lbl, 1)
@@ -7663,6 +7665,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         from . import build_commit as _build_commit
         QMessageBox.about(self, APP_NAME, (
             f"<b>{APP_NAME} {APP_VERSION}</b><br>Reproductor, analizador y conversor de vídeo para peritos.<br>"
+            f"Autor: {APP_AUTHOR}<br>"
             f"Commit: <code>{_build_commit()}</code><br><br>"
             f"Motor de vídeo: libmpv · FFmpeg {tools.ffmpeg_version()}<br>"
             f"exiftool: {tools.exiftool_version() or 'no incluido'}<br>"

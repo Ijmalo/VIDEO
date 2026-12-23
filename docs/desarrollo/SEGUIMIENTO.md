@@ -683,3 +683,13 @@ Dos ideas de VLC elegidas por Lucas (23-12-2026) y las mejoras de comodidad del 
 - **[código]** `tests/test_v0150_comodidad.py`.
 - **[nativo]** `scripts/check_open_macos.sh`, en cada compilación para Mac: el sistema manda abrir un archivo (`open -a`,
   el mismo aviso que «Abrir con» y el doble clic) con la aplicación cerrada y ya abierta, y se mira que se vea.
+
+## 0.15.1: versión y autor siempre a la vista
+
+Petición de Lucas (23-12-2026): la versión y el texto del autor, «10815.7 + IA», siempre visibles abajo a la izquierda.
+- ✓ `ui/status_bar.py` (`StatusBar`): el rótulo tiene su hueco reservado con el margen izquierdo de la barra. Con
+  `addWidget`, Qt lo escondía cada vez que salía un mensaje pasajero; ahora los mensajes se pintan a su derecha.
+- ✓ El texto sale de `APP_SIGNATURE` (`visorpericial/__init__.py`), así que sigue solo a `APP_VERSION`. El autor también
+  está en Ayuda > Acerca de.
+- En pantalla completa se oculta con el resto de las barras, a propósito: ahí solo se ve la imagen.
+- **[código]** `tests/test_v0151_version.py`.

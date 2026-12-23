@@ -289,6 +289,7 @@ def stylesheet() -> str:
     QProgressBar::chunk {{ background: {c['accent']}; border-radius: 3px; }}
     QStatusBar {{ background: {c['panel']}; border-top: 1px solid {c['border']}; color: {c['muted']}; }}
     QStatusBar QLabel {{ color: {c['muted']}; font-size: {FONT_S}px; }}
+    QStatusBar QLabel#appVersion {{ color: {c['text']}; font-weight: 600; }}
     QLabel#muted {{ color: {c['muted']}; font-size: {FONT_S}px; }}
     QLabel#section {{ color: {c['muted']}; font-size: {FONT_S}px; font-weight: 600; text-transform: uppercase; }}
     QLabel#chip {{ background: {c['panel2']}; border-radius: 6px; padding: 0 8px; min-height: {SMALL + 4}px; }}
