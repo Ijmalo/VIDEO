@@ -681,3 +681,5 @@ Dos ideas de VLC elegidas por Lucas (23-12-2026) y las mejoras de comodidad del 
   (`dialogs/notices_dialog.py`), histograma sin textos pisados, «Anotar», «Medir velocidad…» en el buscador.
 - Para después (informe de uso): unir las dos formas de comparar cámaras e informe único del caso.
 - **[código]** `tests/test_v0150_comodidad.py`.
+- **[nativo]** `scripts/check_open_macos.sh`, en cada compilación para Mac: el sistema manda abrir un archivo (`open -a`,
+  el mismo aviso que «Abrir con» y el doble clic) con la aplicación cerrada y ya abierta, y se mira que se vea.
