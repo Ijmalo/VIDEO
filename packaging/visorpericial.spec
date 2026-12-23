@@ -59,7 +59,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Visor Pericial",
             "CFBundleDisplayName": "Visor Pericial",
-            "CFBundleShortVersionString": "0.14.0",
+            "CFBundleShortVersionString": "0.14.1",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             "CFBundleDocumentTypes": [{

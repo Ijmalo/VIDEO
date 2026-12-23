@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLay
                                QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..media import human_time
+from ..ui import video_keys
 from .markers import CATEGORIES, MarkerStore
 
 COLS = ["", "Archivo", "Tiempo", "Fotograma", "Nombre", "Categoría", "Comentario", "Estado"]
@@ -73,6 +74,7 @@ class MarkersPanel(QWidget):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed)
         self.table.setItemDelegateForColumn(5, _CatDelegate(self.table))
+        video_keys.install(self.table)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(QHeaderView.ResizeToContents)
         h.setSectionResizeMode(6, QHeaderView.Stretch)

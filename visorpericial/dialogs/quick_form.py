@@ -2,8 +2,10 @@
 ventanas QInputDialog seguidas (GIF animado, imágenes a vídeo, sustituir audio)."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QSpinBox,
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QSpinBox,
                                QVBoxLayout)
+
+from ..ui.decimal_spin import DecimalSpinBox
 
 
 def ask_form(parent, title: str, fields: list[tuple], note: str = "") -> dict | None:
@@ -33,7 +35,7 @@ def ask_form(parent, title: str, fields: list[tuple], note: str = "") -> dict | 
             getters[key] = w.value
         elif kind == "float":
             val, lo, hi, *rest = opts
-            w = QDoubleSpinBox()
+            w = DecimalSpinBox()
             w.setDecimals(rest[0] if rest else 2)
             w.setRange(lo, hi)
             if len(rest) > 1 and rest[1]:

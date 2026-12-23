@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
 
+from .ui import video_keys
 from .ui.feedback import toast
 
 # Grupos de ajustes de imagen que se pueden copiar por separado (clave del grupo, texto, claves de _get_adjust)
@@ -118,6 +119,7 @@ class F6Mixin:
         lay.addLayout(row)
         self.meas_list = QListWidget()
         self.meas_list.setMaximumHeight(130)
+        video_keys.install(self.meas_list)
         self.meas_list.setToolTip("Mediciones guardadas de este archivo. Doble clic: volver a cargarla.")
         self.meas_list.itemDoubleClicked.connect(self._load_measure)
         lay.addWidget(self.meas_list)
@@ -137,6 +139,77 @@ class F6Mixin:
         if self.measure_store.problem:
             QTimer.singleShot(0, lambda m=self.measure_store.problem: toast(self, "Mediciones", m, level="warn"))
         self._refresh_meas_list()
+
+    # ================================================================== lo marcado en cada archivo (0.14.1)
+    def _reload_work(self):
+        """Almacén del caso activo. Lo que hay en pantalla se conserva al cambiar de caso, salvo que el nuevo ya
+        tenga algo guardado de este mismo archivo: entonces manda lo suyo."""
+        from .library.work_store import WorkStore, is_empty
+        self.work_store = WorkStore(self.case.root)
+        if self.work_store.problem:
+            QTimer.singleShot(0, lambda m=self.work_store.problem: toast(self, "Tramos y mediciones", m, level="warn"))
+        w = self.work_store.get(self.state.path) if self.state.path else None
+        if w and not is_empty(w):
+            self._work_path = None
+            self._work_apply()
+
+    def _work_data(self) -> dict:
+        idx = self.state.index
+
+        def mark(f):
+            return [f, idx.times[f]] if f is not None and 0 <= f < len(idx) else None
+        segs = [[mark(x), mark(y)] for x, y in self.segments]
+        measured = self.meas["a"] is not None or self.meas["b"] is not None or self.dist.value() > 0
+        return {"in": mark(self.in_f), "out": mark(self.out_f), "segments": [s for s in segs if all(s)],
+                "a": mark(self.meas["a"]), "b": mark(self.meas["b"]),
+                "dist": self.dist.value(),
+                "src": self.meas_src.text().strip() if measured else ""}
+
+    def keep_work(self):
+        """Guarda el tramo, los segmentos y la medición del archivo que se ve. Mientras no se haya leído lo que
+        hubiera guardado (falta el índice) no se escribe nada, para no pisarlo."""
+        if not self.state.path or getattr(self, "_work_path", None) != self.state.path or not len(self.state.index):
+            return
+        if not self.work_store.put(self.state.path, self.state.file_sig, self._work_data(), self.privacy_mode()):
+            self.statusBar().showMessage(self.work_store.last_error, 8000)
+
+    def _work_apply(self):
+        """Recupera lo marcado en este archivo en cuanto hay índice de fotogramas. Una sola vez por apertura."""
+        path, idx = self.state.path, self.state.index
+        if not path or self.state.is_image or not len(idx) or getattr(self, "_work_path", None) == path:
+            return
+        self._work_path = path
+        from .library.work_store import is_empty
+        w = self.work_store.get(path)
+        if not w or is_empty(w):
+            return
+        if w.get("sig") != self.state.file_sig:
+            toast(self, "Tramos y mediciones", "El archivo ha cambiado desde que se marcaron: no se recuperan.",
+                  level="warn")
+            return
+
+        def frame(m):
+            if not m:
+                return None
+            f, t = int(m[0]), float(m[1])
+            return f if 0 <= f < len(idx) and abs(idx.times[f] - t) < 1e-6 else idx.frame_at(t)
+        try:
+            in_f, out_f = frame(w.get("in")), frame(w.get("out"))
+            segs = [(frame(x), frame(y)) for x, y in w.get("segments") or []]
+            meas = {"a": frame(w.get("a")), "b": frame(w.get("b"))}
+            dist, src = float(w.get("dist") or 0.0), str(w.get("src") or "")
+        except (TypeError, ValueError, IndexError):
+            toast(self, "Tramos y mediciones", "Lo guardado de este archivo no se puede leer.", level="warn")
+            return
+        self.in_f, self.out_f, self.segments, self.meas = in_f, out_f, segs, meas
+        self._refresh_segments()
+        self._update_range()
+        self.dist.setValue(dist)
+        self.meas_src.setText(src)
+        self._update_measure()
+        what = [t for t, on in (("tramo", in_f is not None or out_f is not None), ("segmentos", segs),
+                                ("medición", meas["a"] is not None or meas["b"] is not None or dist)) if on]
+        self.statusBar().showMessage(f"Recuperado lo marcado en este archivo: {', '.join(what)}", 6000)
 
     def _refresh_meas_list(self):
         if not hasattr(self, "meas_list") or not hasattr(self, "measure_store"):

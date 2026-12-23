@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout, QLabel, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QLabel, QVBoxLayout)
+
+from ..ui.decimal_spin import DecimalSpinBox
 
 CODECS = {"h264": "H.264", "hevc": "H.265", "m4v": "MPEG-4"}
 
@@ -38,7 +40,7 @@ class DvrDialog(QDialog):
         lay.addWidget(self.label)
         if found.kind == "flujo":
             form = QFormLayout()
-            self.fps = QDoubleSpinBox()
+            self.fps = DecimalSpinBox()
             self.fps.setRange(0.5, 240)
             self.fps.setDecimals(3)
             self.fps.setValue(found.fps or 25.0)

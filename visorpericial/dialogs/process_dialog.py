@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
                                QGridLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTabWidget,
                                QVBoxLayout, QWidget)
 
+from ..ui.decimal_spin import DecimalSpinBox
 from .. import media, operations as ops
 from .save import ask_file
 from ..glossary import explain
@@ -131,7 +132,7 @@ class ProcessDialog(QDialog):
             self.fps_mode.addItem(k, v)
         self.fps_mode.setToolTip(explain("fps") + "\n\n" + explain("Interpolar"))
         f.addRow("Fotogramas por segundo:", self.fps_mode)
-        self.fps = QDoubleSpinBox()
+        self.fps = DecimalSpinBox()
         self.fps.setRange(1, 240)
         self.fps.setDecimals(3)
         nominal = media.parse_rate(vs.get("avg_frame_rate")) or 25.0

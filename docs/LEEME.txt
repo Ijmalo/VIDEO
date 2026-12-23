@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.14.0 (prototipo)
+VISOR PERICIAL 0.14.1 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,21 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.14.1
+----------------------
+- DISTANCIA MAL LEÍDA: en un equipo en español, escribir 25.5 metros se leía como 255 y la velocidad salía diez
+  veces mayor. Ahora el punto y la coma valen lo mismo en todas las casillas con decimales. SI MIDIÓ VELOCIDADES
+  CON UNA VERSIÓN ANTERIOR ESCRIBIENDO LA DISTANCIA CON PUNTO, COMPRUÉBELAS.
+- LO MARCADO YA NO SE PIERDE: el tramo, los segmentos, los puntos A y B y la distancia de cada vídeo se guardan en el
+  caso (trabajo.json) y vuelven al abrirlo otra vez, también tras cerrar el programa. Si el archivo ha cambiado no se
+  recuperan, y se avisa. En modo privacidad solo se conservan mientras el programa está abierto.
+- TECLADO: después de elegir un vídeo en la lista, I, O, las flechas laterales y el resto de teclas actúan sobre el
+  vídeo; arriba y abajo recorren la lista. En la casilla «Fotograma», Intro va al fotograma y devuelve el teclado al
+  vídeo; Escape descarta lo escrito.
+- PANEL MEDIR: la velocidad se ve entera, sin ensanchar el panel.
+- ARCHIVO DAÑADO: al abrir uno que no se puede ver ya no quedan la imagen ni los datos del vídeo anterior, y se
+  desactiva lo que no se puede usar.
 
 Novedades de la 0.14.0
 ----------------------

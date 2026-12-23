@@ -7,10 +7,11 @@ from pathlib import Path
 from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
+from ..ui.decimal_spin import DecimalSpinBox
 from ..annotations import render as R
 from ..media import human_time
 
@@ -547,12 +548,12 @@ class StampTemplateDialog(QDialog):
         lay = QVBoxLayout(self)
         form = QFormLayout()
         st = ops.stamp_style()
-        self.scale = QDoubleSpinBox()
+        self.scale = DecimalSpinBox()
         self.scale.setRange(0.5, 3.0)
         self.scale.setSingleStep(0.1)
         self.scale.setValue(st["font_scale"])
         form.addRow("Tamaño de letra (×):", self.scale)
-        self.margin = QDoubleSpinBox()
+        self.margin = DecimalSpinBox()
         self.margin.setRange(0.3, 3.0)
         self.margin.setSingleStep(0.1)
         self.margin.setValue(st["margin_scale"])

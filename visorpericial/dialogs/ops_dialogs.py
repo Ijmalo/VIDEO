@@ -7,11 +7,12 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QMessageBox,
                                QProgressDialog, QPushButton, QSlider, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
+from ..ui.decimal_spin import DecimalSpinBox
 from .. import jobs, media, operations as ops, report
 from ..ui import theme
 from .save import ask_dir, ask_file
@@ -168,7 +169,7 @@ class VideoQualityRows:
         self.quality.setToolTip("Cuánto se comprime la imagen con los perfiles con pérdida (H.264, H.265, AV1, VP9, "
                                 "MPEG-4). Más baja = archivo más pequeño. Los perfiles sin pérdida no cambian.")
         form.addRow("Calidad:", self.quality)
-        self.target = QDoubleSpinBox()
+        self.target = DecimalSpinBox()
         self.target.setRange(0, 100000)
         self.target.setDecimals(1)
         self.target.setSuffix(" MB")
@@ -502,7 +503,7 @@ class RemuxDialog(QDialog):
         form.addRow(self.fix_ts)
         fmt = (state.info or {}).get("format", {}).get("format_name", "")
         self.raw = any(f in media.RAW_STREAM_FORMATS for f in fmt.split(","))
-        self.fps = QDoubleSpinBox()
+        self.fps = DecimalSpinBox()
         self.fps.setRange(0.5, 1000)
         self.fps.setDecimals(3)
         vs = media.main_video_stream(state.info or {}) or {}
@@ -625,7 +626,7 @@ class PhotoDialog(QDialog):
         bl.addWidget(self.box_w)
         bl.addWidget(QLabel("×"))
         bl.addWidget(self.box_h)
-        self.mp = QDoubleSpinBox()
+        self.mp = DecimalSpinBox()
         self.mp.setRange(0.1, 500)
         self.mp.setValue(2.0)
         self.mp.setSuffix(" MP")

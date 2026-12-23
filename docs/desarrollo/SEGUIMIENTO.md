@@ -643,3 +643,21 @@ fotografías. Probado con unas 60 grabaciones y 100 fotos reales de colecciones 
 - No es posible: GPR de GoPro (LibRaw no lo descomprime y no trae vista previa útil), .ari, .cam y .lri. EPS necesitaría
   Ghostscript. AV2: FFmpeg aún no lo lee. Pendiente: miniaturas de la biblioteca de vídeos HDR sin convertir.
 - **[código]** `tests/test_v0140_formatos.py`.
+
+## 0.14.1: seis fallos de manejo
+
+Encontrados al usar la 0.14.0 como lo haría un perito; Lucas eligió corregirlos antes que las mejoras de comodidad
+(23-12-2026), que quedan para la 0.15.0.
+- ✓ Distancia: Qt sigue el idioma del sistema y tomaba el punto por separador de miles (25.5 daba 255 en español, y
+  25,5 daba 255 en inglés). `ui/decimal_spin.py` (`DecimalSpinBox`) sustituye a `QDoubleSpinBox` en todo el programa: un
+  solo separador es siempre el decimal; «1.250,75» y «1,250.75» valen 1250.75; lo ambiguo no se acepta.
+- ✓ Tramo, segmentos, A, B, distancia y su origen: `library/work_store.py` los guarda por archivo en `trabajo.json` del
+  caso, con número de fotograma y tiempo (manda el tiempo si cambia el índice). No se escribe hasta haber leído lo
+  guardado (`_work_path`), para no pisarlo. Si cambia la firma del archivo no se recuperan. En privacidad, solo memoria.
+- ✓ Teclas con el foco en una lista: `ui/video_keys.py` deja a la lista arriba, abajo, Intro, F2, Supr y Ctrl+A; el
+  resto llega a la ventana.
+- ✓ Casilla «Fotograma»: Intro y Escape devuelven el foco al visor; salir de ella sin escribir no mueve el vídeo.
+- ✓ Panel Medir: el texto de la velocidad se parte en líneas.
+- ✓ Archivo que FFmpeg no abre (`MediaState.unreadable`): visor en negro, contadores a cero y exportación desactivada
+  antes de mostrar el aviso. «Crear copia legible» sigue disponible.
+- **[código]** `tests/test_v0141_uso.py`.
