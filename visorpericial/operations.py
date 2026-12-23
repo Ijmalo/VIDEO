@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from . import tools
+from . import media, tools
 from .hashing import sha256
 
 Progress = Callable[[float], None] | None
@@ -500,7 +500,6 @@ def _sub_codec_for(src: str, out: Path) -> list[str]:
     if out.suffix.lower() not in (".mp4", ".m4v", ".mov"):
         return []
     try:
-        from . import media
         subs = [st for st in media.probe(src).get("streams", []) if st.get("codec_type") == "subtitle"]
     except Exception:
         return []
@@ -519,7 +518,6 @@ def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: boo
     cmd = run_ffmpeg(args, dur, progress, cancelled)
     notes = ""
     try:
-        from . import media
         got = len(media.packet_index(str(out), media.probe(str(out))))
         want = expected_frames
         if want and got > want:
@@ -599,6 +597,49 @@ def has_encoder(name: str) -> bool:
 
 def has_filter(name: str) -> bool:
     return f" {name} " in ffmpeg_caps("filters")
+
+
+HDR_NOTE = ("Vídeo HDR: los colores se han convertido a los de una imagen normal (BT.709) para que se vean bien. "
+            "Los valores de los píxeles no son los del original.")
+HDR_NO_FILTER = "Vídeo HDR: este FFmpeg no trae el filtro zscale, y la imagen puede salir apagada o con otros colores."
+
+
+def is_hdr(src: str, stream_index: int | None = None) -> bool:
+    """¿La pista de vídeo es HDR (HLG de los móviles o PQ de HDR10 y Dolby Vision)?"""
+    try:
+        st = os.stat(src)
+        key = (os.path.abspath(src), st.st_size, st.st_mtime_ns, stream_index)
+    except OSError:
+        return False
+    if key not in _HDR_CACHE:
+        from .media import main_video_stream, probe
+        try:
+            info = probe(src)
+            vs = main_video_stream(info) if stream_index is None else next(
+                (s for s in info.get("streams", []) if s.get("index") == stream_index), None)
+            _HDR_CACHE[key] = (vs or {}).get("color_transfer") in ("smpte2084", "arib-std-b67")
+        except Exception:
+            return False
+    return _HDR_CACHE[key]
+
+
+_HDR_CACHE: dict = {}
+
+
+def hdr_filters(src: str, stream_index: int | None = None) -> list[str]:
+    """Filtros que pasan un vídeo HDR a color normal; vacío si no lo es. Una imagen PNG o JPG no guarda que es HDR:
+    sin esto el fotograma salía apagado y con otros colores (0.14.0). 203 cd/m² es el blanco de referencia de la
+    norma BT.2408; «mobius» deja igual los tonos normales y solo comprime las luces más altas."""
+    if not is_hdr(src, stream_index) or not has_filter("zscale") or not has_filter("tonemap"):
+        return []
+    return ["zscale=t=linear:npl=203", "format=gbrpf32le", "zscale=p=bt709", "tonemap=mobius:desat=0",
+            "zscale=t=bt709:m=bt709:r=tv", "format=yuv444p"]
+
+
+def hdr_note(src: str, stream_index: int | None = None) -> str:
+    if not is_hdr(src, stream_index):
+        return ""
+    return HDR_NOTE if hdr_filters(src, stream_index) else HDR_NO_FILTER
 
 
 def available_presets() -> list[str]:
@@ -928,6 +969,10 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
             cmds.append(" ".join(stabilize_detect(src, trf, stab, pre, post, crop, total, half, cancelled)))
             progress = (lambda v, _p=progress: _p(0.4 + v * 0.6)) if progress else None
         vf, af = build_filters(pr, tmp, trf)
+        # los perfiles de 8 bits no pueden guardar HDR; los demás (H.265, FFV1, ProRes…) lo conservan tal cual
+        to_sdr = "yuv420p" in p["v"] or "264" in p["v"][1] or p["v"][1] == "mpeg4"
+        if to_sdr:
+            vf = hdr_filters(src) + vf
         speed = pr.speed or 1.0
         if total:
             total = total / speed
@@ -961,6 +1006,8 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
         notes.append("A esa velocidad se quita el audio (no sería inteligible).")
     if stab and trf is None:
         notes.append("Este FFmpeg no incluye vid.stab: se ha usado el estabilizador sencillo (deshake).")
+    if to_sdr and is_hdr(src):
+        notes.append(hdr_note(src))
     if cmds:
         return Result([str(out)], " ; ".join(cmds + [" ".join(cmd)]), "\n".join(notes))
     return Result([str(out)], cmd, "\n".join(notes))
@@ -969,11 +1016,11 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
 def make_gif(src: str, out: Path, start: float, end: float, fps: float = 10, width: int = 640,
              view_filters: list[str] | None = None, progress: Progress = None, cancelled: Cancelled = None) -> Result:
     """GIF animado de un tramo con paleta optimizada (dos fases en un solo comando)."""
-    chain = ",".join((view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
+    chain = ",".join(hdr_filters(src) + (view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
     graph = f"[{vsel(src)}]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
     cmd = run_ffmpeg(hw_in() + ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
                       "-loop", "0", str(out)], end - start, progress, cancelled)
-    return Result([str(out)], cmd)
+    return Result([str(out)], cmd, hdr_note(src))
 
 
 def images_to_video(files: list[str], out: Path, fps: float, preset: str, progress: Progress = None,
@@ -1036,6 +1083,7 @@ def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | 
     # skip: fotogramas con el MISMO tiempo antes del pedido (FrameIndex.tie_skip): se descartan por orden
     # linear: flujos sin contenedor (.264 / .265 de DVR) donde buscar por tiempo no es fiable: se decodifica
     # desde el principio y se toma el fotograma por su número de orden
+    filters = hdr_filters(src, stream_index) + list(filters or [])
     if linear and ordinal is not None:
         chain = [f"select=eq(n\\,{ordinal})"] + list(filters or [])
         seek = []
@@ -1052,7 +1100,7 @@ def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | 
                                "(¿tiempo fuera del vídeo o archivo dañado?). No se ha guardado nada.")
     # FFmpeg escribe en un temporal propio y solo se publica si es una imagen válida (ver _run_ffmpeg)
     cmd = run_ffmpeg(args, validate=valid)
-    return Result([str(out)], cmd)
+    return Result([str(out)], cmd, hdr_note(src, stream_index))
 
 
 def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: float, end_t: float,
@@ -1081,10 +1129,12 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
     limit = ["-frames:v", str(count)] if count else ["-t", fmt_t(dur)]
     if linear and count:  # flujo sin contenedor: decodificar desde el principio y contar (ver export_frame)
         seek, limit = [], ["-frames:v", str(count)]
-        sel = ["-vf", f"select=gte(n\\,{first_frame})"]
+        sel = [f"select=gte(n\\,{first_frame})"]
     else:
         seek = ["-ss", fmt_t(ss)]
-        sel = ["-vf", f"select=gte(n\\,{skip})"] if skip else []  # PTS repetidos: ver export_frame
+        sel = [f"select=gte(n\\,{skip})"] if skip else []  # PTS repetidos: ver export_frame
+    sel += hdr_filters(src, stream_index)
+    sel = ["-vf", ",".join(sel)] if sel else []
     # siempre el procesador: con la gráfica no era más rápido (cada fotograma vuelve a la memoria para
     # codificar el PNG) y así los píxeles son idénticos en cualquier equipo
     args = (seek + ["-i", src] + limit + ["-map", vsel(src, stream_index), "-fps_mode", "passthrough"]
@@ -1115,7 +1165,7 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
         shutil.rmtree(work, ignore_errors=True)
         raise
     shutil.rmtree(work, ignore_errors=True)
-    return Result(outs, cmd)
+    return Result(outs, cmd, hdr_note(src, stream_index))
 
 
 def sample_luma(src: str, dur: float, n: int = 40, progress: Progress = None,
@@ -1226,6 +1276,109 @@ def raw_available() -> bool:
     return importlib.util.find_spec("rawpy") is not None
 
 
+PREVIEW_NOTE = ("El programa no sabe revelar este RAW: se muestra la vista previa JPEG que guardó la cámara dentro del "
+                "archivo ({w}×{h} px), que puede ser más pequeña y ya lleva los ajustes de la cámara.")
+
+
+def _raw_preview(path: str, error: Exception):
+    """La mayor vista previa JPEG que lleva dentro un RAW que LibRaw no puede revelar (cámaras muy nuevas, GoPro…)."""
+    import io
+    import mmap
+
+    from PIL import Image
+    best = None
+    with open(path, "rb") as fh, mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as d:
+        p, tries = d.find(b"\xff\xd8\xff"), 0
+        while p >= 0 and tries < 60:
+            tries += 1
+            try:
+                im = Image.open(io.BytesIO(d[p:p + (64 << 20)]), formats=["JPEG"])
+                if best is None or im.width * im.height > best.width * best.height:
+                    im.load()
+                    best = im
+            except Exception:  # noqa: BLE001  (no era una imagen, o es el RAW comprimido como JPEG sin pérdida)
+                pass
+            p = d.find(b"\xff\xd8\xff", p + 3)
+    if best is None or max(best.size) < 320:
+        raise RuntimeError(f"LibRaw no puede revelar este RAW ({error}) y no lleva una vista previa utilizable")
+    best.info["vp_aviso"] = PREVIEW_NOTE.format(w=best.width, h=best.height)
+    return best
+
+
+def _open_jxr(path: str):
+    """JPEG XR: capturas de pantalla HDR de Windows y Xbox. Las de coma flotante usan la escala scRGB (1,0 = 80 cd/m²)."""
+    import numpy as np
+    from PIL import Image
+    try:
+        import imagecodecs
+        a = imagecodecs.jpegxr_decode(Path(path).read_bytes())
+    except (ImportError, AttributeError) as e:
+        raise RuntimeError("Falta el módulo imagecodecs para abrir imágenes JPEG XR") from e
+    note = ""
+    if a.ndim == 3 and a.shape[2] > 3:
+        a = a[:, :, :3]
+    if a.dtype.kind == "f":
+        x = np.nan_to_num(np.clip(a.astype("float32") * (80.0 / 203.0), 0, None))  # blanco de referencia: 203 cd/m²
+        peak = x if x.ndim == 2 else x.max(axis=2)
+        # igual hasta 0,8 y a partir de ahí se comprimen las luces, sin cambiar el tono del color
+        k = 0.8
+        mapped = np.where(peak <= k, peak, k + (1 - k) * (1 - np.exp(-(peak - k) / (1 - k))))
+        gain = np.divide(mapped, peak, out=np.ones_like(peak), where=peak > 0)
+        x = x * (gain if x.ndim == 2 else gain[..., None])
+        a = np.where(x <= 0.0031308, x * 12.92, 1.055 * np.power(x, 1 / 2.4, where=x > 0, out=np.zeros_like(x)) - 0.055)
+        a = (np.clip(a, 0, 1) * 255 + 0.5).astype("uint8")
+        note = "Imagen HDR: los colores se han convertido a los de una pantalla normal."
+    elif a.dtype != np.uint8:
+        a = (a >> 8).astype("uint8")
+        note = "La imagen tiene más de 8 bits por color: se muestra reducida a 8 bits."
+    img = Image.fromarray(a)
+    img.format = "JPEG XR"
+    if note:
+        img.info["vp_aviso"] = note
+    return img
+
+
+def _open_dicom(path: str):
+    """Imagen médica DICOM (primera imagen), con la ventana de contraste que trae el archivo o, si no, todo el rango."""
+    import numpy as np
+    from PIL import Image
+    try:
+        import pydicom
+        from pydicom.pixels import apply_modality_lut, apply_voi_lut
+    except ImportError as e:
+        raise RuntimeError("Falta el módulo pydicom para abrir imágenes DICOM") from e
+    ds = pydicom.dcmread(path, force=True)
+    if str(ds.get("PhotometricInterpretation", "")) == "MONOCHROME":
+        ds.PhotometricInterpretation = "MONOCHROME2"
+    a = ds.pixel_array
+    frames = int(ds.get("NumberOfFrames", 1) or 1)
+    if frames > 1:
+        a = a[0]
+    if a.ndim == 2:
+        a = np.asarray(apply_voi_lut(apply_modality_lut(a, ds), ds), dtype="float32")
+        lo, hi = float(a.min()), float(a.max())
+        if ds.get("BitsStored", 16) != 8 or lo < 0 or hi > 255:
+            a = (a - lo) * (255.0 / (hi - lo)) if hi > lo else a * 0
+        if ds.PhotometricInterpretation == "MONOCHROME1":
+            a = 255 - a
+        a = np.clip(a + 0.5, 0, 255).astype("uint8")
+    elif a.dtype != np.uint8:
+        a = (a / max(1, int(a.max())) * 255).astype("uint8")
+    img = Image.fromarray(a)
+    img.format = "DICOM"
+    img.info["vp_aviso"] = ("Imagen médica DICOM: se muestra " + (f"la primera de {frames} imágenes, " if frames > 1 else "")
+                            + "con un contraste orientativo. No sirve para diagnóstico.")
+    return img
+
+
+# Avisos de la última vista preparada de cada foto (vista previa en vez de revelado, HDR convertido…)
+_VIEW_NOTES: dict[str, str] = {}
+
+
+def view_note(src: str) -> str:
+    return _VIEW_NOTES.get(str(src), "")
+
+
 def open_image(path: str, half_size_over: int = 0):
     """Abre una foto con Pillow. Los RAW de cámara (CR2, NEF, ARW, DNG…) se revelan con LibRaw
     usando el balance de blancos de la cámara, sin ajustes automáticos de brillo."""
@@ -1237,14 +1390,21 @@ def open_image(path: str, half_size_over: int = 0):
             import rawpy
         except Exception as e:
             raise RuntimeError("Falta el módulo rawpy para abrir fotos RAW") from e
-        with rawpy.imread(path) as raw:
-            half = bool(half_size_over) and raw.sizes.width * raw.sizes.height > half_size_over
-            rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8, half_size=half)
+        try:
+            with rawpy.imread(path) as raw:
+                half = bool(half_size_over) and raw.sizes.width * raw.sizes.height > half_size_over
+                rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8, half_size=half)
+        except rawpy.LibRawError as e:
+            return _raw_preview(path, e)
         img = Image.fromarray(rgb)
         img.format = "RAW"
         if half:
             img.info["full_size"] = (rgb.shape[1] * 2, rgb.shape[0] * 2)
         return img
+    if Path(path).suffix.lower() in (".jxr", ".wdp", ".hdp"):
+        return _open_jxr(path)
+    if Path(path).suffix.lower() in (".dcm", ".dicom"):
+        return _open_dicom(path)
     _register_heif()
     return Image.open(path)
 
@@ -1384,6 +1544,7 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
     o = options or PhotoOptions(quality=quality)
     q = max(1, min(100, int(o.quality)))
     img = open_image(src)
+    warn = img.info.get("vp_aviso", "")
     exif = img.info.get("exif") if keep_exif else None
     icc = img.info.get("icc_profile")
     xmp = img.info.get("xmp") if keep_exif else None
@@ -1424,6 +1585,8 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
                                                                           else "") + ".")
         else:
             notes.append(f"No se ha podido llegar a {o.target_kb} KB: se guarda lo más pequeño posible.")
+    if warn:
+        notes.insert(0, warn)
     if (w, h) != (w0, h0):
         notes.insert(0, f"Reducida de {w0}×{h0} a {w}×{h} px (no es el original: es una copia reducida).")
     import tempfile
@@ -1487,6 +1650,7 @@ def image_to_temp_png(src: str, tmp_dir: Path, max_side: int = VIEW_MAX_SIDE,
     try:
         from PIL import ImageOps
         img = open_image(src, half_size_over=max_pixels)
+        _VIEW_NOTES[str(src)] = img.info.get("vp_aviso", "")
         try:
             img.seek(0)
         except Exception:
@@ -1643,7 +1807,6 @@ def _concat_list(files: list[str], dest: Path) -> Path:
 
 def stream_signature(path: str) -> tuple:
     """Parámetros que deben coincidir para unir vídeos sin recodificar."""
-    from . import media
     info = media.probe(path)
     sig = []
     for s in info.get("streams", []):
@@ -1681,7 +1844,6 @@ def concat_reencode(files: list[str], out: Path, progress: Progress = None, canc
                     duration: float | None = None) -> Result:
     """Une vídeos distintos recodificando a H.264/AAC al tamaño del primero. Si alguno no tiene sonido, se le
     pone silencio en su tramo (antes se quitaba el audio de TODA la unión; auditoría 0.11.1, F-05)."""
-    from . import media
     infos = [media.probe(f) for f in files]
     v0 = media.main_video_stream(infos[0]) or {}
     w, h = int(v0.get("width") or 1280), int(v0.get("height") or 720)
@@ -1757,7 +1919,6 @@ AUDIO_EXT = {"aac": ".m4a", "alac": ".m4a", "mp3": ".mp3", "opus": ".opus", "vor
 def extract_audio(src: str, out_dir: Path, stem: str, mode: str = "copy", stream: int | None = None,
                   progress: Progress = None, cancelled: Cancelled = None, duration: float | None = None) -> Result:
     """Extrae la pista de audio: «copy» la copia tal cual; «wav» la convierte a PCM sin pérdida."""
-    from . import media
     info = media.probe(src)
     auds = [s for s in info.get("streams", []) if s.get("codec_type") == "audio"]
     if not auds:
@@ -1782,7 +1943,6 @@ TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "micro
 
 def extract_subtitles(src: str, out_dir: Path, stem: str, progress: Progress = None,
                       cancelled: Cancelled = None) -> Result:
-    from . import media
     info = media.probe(src)
     subs = [s for s in info.get("streams", []) if s.get("codec_type") == "subtitle"]
     if not subs:
@@ -2224,7 +2384,6 @@ EXT_BY_CODEC = {"h264": ".h264", "hevc": ".hevc", "mpeg4": ".m4v", "mjpeg": ".mj
 def extract_all_streams(src: str, out_dir: Path, stem: str, progress: Progress = None,
                         cancelled: Cancelled = None) -> Result:
     """Cada pista (vídeo, audio, subtítulos, datos) en su propio archivo, sin recodificar."""
-    from . import media
     info = media.probe(src)
     outs, cmds, notes = [], [], []
     streams = [s for s in info.get("streams", []) if s.get("codec_type") != "attachment"]
@@ -2274,7 +2433,6 @@ def replace_audio(video: str, audio: str, out: Path, mode: str = "replace", offs
     acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
     if mode == "add":
         # Las pistas originales se copian; solo se codifica la nueva.
-        from . import media
         n_orig = sum(1 for s in media.probe(video)["streams"] if s.get("codec_type") == "audio")
         acodec = ["-c:a", "copy", f"-c:a:{n_orig}", acodec[1]] + acodec[2:]
     args = ["-i", video] + off + ["-i", audio] + maps + ["-c:v", "copy", "-c:s", "copy"] + acodec + [
@@ -2427,7 +2585,6 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
     enc, bsf = SMART_CODECS[codec]
     # El filtro mp4toannexb solo hace falta si el original está en MP4/MOV/MKV (en .ts/.264 ya viene así)
     try:
-        from . import media
         fmt = (media.probe(src).get("format", {}).get("format_name") or "")
     except Exception:
         fmt = ""
@@ -2559,10 +2716,9 @@ def segments_from_csv(path: str) -> list[tuple[float, float, str]]:
     return out
 
 
-VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv",
-              ".webm", ".3gp", ".m4v", ".dav", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".vob", ".mxf",
-              ".dv", ".y4m"}
 
+
+VIDEO_EXTS = media.VIDEO_EXTS
 
 # --------------------------------------------------------------------------- versión 0.8.2: exportar fotos
 
@@ -2660,7 +2816,6 @@ _AV_TECH_TAGS = {"language", "handler_name", "vendor_id", "major_brand", "minor_
 
 def av_identifying_tags(path) -> dict:
     """Etiquetas del contenedor y de las pistas que no son puramente técnicas (título, ubicación, fechas…)."""
-    from . import media
     info = media.probe(str(path))
     out = {}
     for k, v in ((info.get("format") or {}).get("tags") or {}).items():
@@ -2675,7 +2830,6 @@ def av_identifying_tags(path) -> dict:
 
 def _cleanable(p: Path) -> bool:
     """Tipos cuyas copias se limpian con «Limpiar metadatos»."""
-    from . import media
     ext = p.suffix.lower()
     if ext in _SANITIZE_SKIP:
         return False
@@ -2684,7 +2838,6 @@ def _cleanable(p: Path) -> bool:
 
 def _clean_in_place(tmp: Path) -> bool:
     """Limpia un temporal propio antes de publicarlo. True si es un tipo que se limpia."""
-    from . import media
     ext = tmp.suffix.lower()
     if ext in _SANITIZE_SKIP:
         return False
@@ -2732,7 +2885,6 @@ def _sanitize_av(path: Path) -> list[str]:
 def sanitize_output(path: str) -> list[list[str]]:
     """Quita los metadatos de una copia ya creada (o de las imágenes y vídeos de una carpeta creada).
     Devuelve los comandos usados, para el registro de custodia."""
-    from . import media
     p = Path(path)
     if p.is_dir():
         cmds = []

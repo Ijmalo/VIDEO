@@ -623,3 +623,23 @@ serán otros. Las huellas, el registro de custodia y la numeración de fotograma
 - Descartado: huellas en paralelo al exportar muchos fotogramas. Con 100 fotogramas son 0,3 s frente a 6,2 s de
   extracción; no compensa tocar la custodia.
 - **[código]** `tests/test_v0135_velocidad.py`.
+
+## 0.14.0: grabadores, HDR y más formatos
+
+Pedido por Lucas (22-12-2026): los tres puntos propuestos y toda la compatibilidad posible sin riesgo, también en
+fotografías. Probado con unas 60 grabaciones y 100 fotos reales de colecciones públicas (no se incluyen en el repositorio).
+- ✓ `services/dvr.py`: formato de bloques de Xiongmai (XMeye), variantes FC/FD/FA y FD/FC/F0: vídeo, audio G.711, fecha
+  y frecuencia. 13 grabaciones reales copiadas sin errores. Vídeo estándar en envoltorios desconocidos, saltando la
+  cabecera (`-skip_initial_bytes`). MP4 que dicen H.264 y llevan H.265.
+- ✓ La copia se decodifica antes de entregarse (`_check_picture`): si el vídeo está cifrado o dañado no se guarda.
+- ✓ La copia lleva la etiqueta `VP_TIEMPOS=reconstruidos`; `media.times_rebuilt` la trata como un flujo sin contenedor
+  (semáforo en aviso). Una grabación así no conserva ficha en la pestaña: FFmpeg lee basura en ella.
+- ✓ Cerrados, solo se explican: Hikvision «4HKH», el códec 11 de Dahua, .vgz, .VVF, .AJP, .xba, .sec, .tfs.
+- ✓ HDR: `ops.hdr_filters` (BT.2408, blanco a 203 cd/m², `tonemap=mobius`) en fotogramas, secuencias, GIF, hojas de
+  contactos y perfiles de 8 bits. Un gris de referencia de 190 salía 161 con otros colores; ahora 184.
+- ✓ `services/embedded.py`: fotos en movimiento, Live Photos, imágenes múltiples y profundidad.
+- ✓ JPEG XR (`imagecodecs`) y DICOM (`pydicom`); vista previa incrustada si LibRaw no puede con un RAW.
+- ✓ Listas de extensiones únicas en `media.VIDEO_EXTS` e `IMAGE_EXTS`.
+- No es posible: GPR de GoPro (LibRaw no lo descomprime y no trae vista previa útil), .ari, .cam y .lri. EPS necesitaría
+  Ghostscript. AV2: FFmpeg aún no lo lee. Pendiente: miniaturas de la biblioteca de vídeos HDR sin convertir.
+- **[código]** `tests/test_v0140_formatos.py`.

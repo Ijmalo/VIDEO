@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.13.5 (prototipo)
+VISOR PERICIAL 0.14.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,25 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.14.0
+----------------------
+- GRABADORES DE VIDEOVIGILANCIA: si una grabación no se puede ver directamente, el programa explica de qué grabador
+  es y, cuando se puede, ofrece crear una copia MKV que se ve en cualquier programa. El vídeo se copia sin
+  recodificar y el original no se toca. Funciona con los grabadores XMeye (placa Xiongmai, muchas marcas blancas) y
+  con otros que llevan vídeo H.264 o H.265 normal dentro de un archivo propio.
+  Los tiempos de esas copias son reconstruidos: la copia lo lleva anotado y el programa lo avisa. No sirven por sí
+  solos para medir velocidades.
+  No se pueden leer los formatos cerrados, como los antiguos de Hikvision o el último de Dahua: se dice qué pedir.
+- VÍDEOS HDR (iPhone y otros móviles, HDR10, Dolby Vision): los fotogramas, los GIF, las hojas de contactos y las
+  copias en H.264 salían apagados y con otros colores. Ahora salen bien, y se anota que el color se ha convertido.
+- FOTOS EN MOVIMIENTO Y LIVE PHOTOS: Exportar > «Vídeo e imágenes que lleva dentro la foto» saca el vídeo de las
+  fotos de Samsung, Google y otros, abre el .MOV de una Live Photo de iPhone y extrae ráfagas, pares 3D y mapas
+  de profundidad.
+- MÁS FOTOS: capturas HDR de Windows (JXR), imagen médica (DICOM), cámaras 360° (INSP) y más RAW (Hasselblad FFF,
+  Mamiya MEF, Sinar…). Si un RAW es de una cámara demasiado nueva, se muestra la vista previa que lleva dentro y
+  se avisa.
+- MÁS VÍDEOS en las listas de «Abrir»: MOD y TOD (JVC, Panasonic), INSV y LRV (360° y acción), 3G2, M2V, WTV…
 
 Novedades de la 0.13.5
 ----------------------

@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.13.5"
+NOVEDADES_VERSION = "0.14.0"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -153,12 +153,40 @@ SECTIONS: list[tuple[str, str, str]] = [
      <li><b>En lote</b> (barra superior): convertir muchas fotos, cambiar el contenedor o recodificar varios
      vídeos, unir vídeos y crear un vídeo a partir de imágenes.</li></ul>"""),
 
-    ("Fotografías", "foto fotografía heic raw exif gps mapa",
-     """<p>Las fotos se abren igual que los vídeos (JPG, PNG, HEIC, RAW, TIFF, WebP, JPEG XL…). Espacio o →
+    ("Vídeos HDR", "hdr hlg hdr10 dolby vision iphone color apagado",
+     """<p>Los iPhone y otros móviles recientes graban en <b>HDR</b>, con más luz y más colores de los que caben en una
+     imagen normal. Al exportar un fotograma, un GIF, una hoja de contactos o una copia en H.264, el programa
+     convierte los colores para que se vean como deben, y lo anota: los valores de los píxeles ya no son los del
+     original. Las copias en H.265, FFV1 y ProRes, y los recortes sin recodificar, conservan el HDR tal cual.</p>"""),
+
+    ("Grabaciones de videovigilancia", "dvr nvr grabador cámara seguridad xmeye xiongmai hikvision dahua h264 copia legible "
+     "envoltorio propio",
+     """<p>Muchos grabadores guardan el vídeo en un formato propio que otros programas no abren. Al abrir uno, el
+     programa lo examina y pasa una de estas cosas:</p>
+     <ul><li><b>Se ve directamente</b>: la mayoría de los .dav de Dahua, los MP4 de Hikvision y los AVI.</li>
+     <li><b>Se puede crear una copia legible</b>: los grabadores XMeye (placa Xiongmai, que llevan muchas marcas
+     blancas) y otros con vídeo H.264 o H.265 normal dentro. La copia es un MKV en la carpeta «conversiones» del caso,
+     sin recodificar. El original no se modifica y todo queda en el registro de custodia. Si contestó «Ahora no»,
+     use Archivo &gt; «Crear copia legible de una grabación de cámara…».</li>
+     <li><b>No se puede leer</b>: formatos cerrados (el antiguo de Hikvision, el último de Dahua…) o vídeo cifrado. El
+     programa dice qué hay que pedir. Pida siempre la grabación original y, además, una copia en MP4 o AVI.</li></ul>
+     <p><b>Cuidado con los tiempos.</b> En una copia legible los tiempos no los puso la cámara: se reconstruyen con la
+     frecuencia que declara el grabador o, si no la da, con la que usted indique. El programa lo avisa con
+     «Tiempo reconstruido». No sirven por sí solos para medir velocidades: compruébelos con el reloj impreso en la
+     imagen.</p>"""),
+
+    ("Fotografías", "foto fotografía heic raw exif gps mapa live photo movimiento iphone samsung dicom jxr ráfaga profundidad",
+     """<p>Las fotos se abren igual que los vídeos (JPG, PNG, HEIC, RAW, TIFF, WebP, JPEG XL, JXR, DICOM…). Espacio o →
      pasan a la siguiente. Exportar &gt; tal como se ve, solo la zona ampliada, en otro formato, sin GPS o sin
      ningún metadato. La ficha técnica (Ctrl+I) muestra los datos EXIF y, si los hay, el lugar en el mapa.</p>
      <p>Al convertir fotos, la lista de formatos solo muestra los que este equipo puede guardar (AVIF, por
-     ejemplo, no está en todas las versiones de Windows).</p>"""),
+     ejemplo, no está en todas las versiones de Windows).</p>
+     <p><b>Vídeo dentro de la foto</b>: junto al tamaño aparece «con vídeo» si es una Live Photo de iPhone (el vídeo es
+     un .MOV con el mismo nombre, que debe estar en la misma carpeta) o una foto en movimiento de Samsung, Google u
+     otros. Exportar &gt; «Vídeo e imágenes que lleva dentro la foto…» lo abre o lo extrae idéntico, y saca en PNG las
+     demás imágenes: ráfagas, pares 3D, páginas y mapas de profundidad.</p>
+     <p><b>RAW muy nuevos</b>: si el programa aún no sabe revelar los de una cámara, muestra la vista previa que lleva
+     dentro y lo avisa. Los .GPR de GoPro no se pueden abrir: use el JPG que guarda la cámara a la vez.</p>"""),
 
     ("Ficha técnica, huella e integridad", "ficha técnica huella sha256 md5 integridad verificar metadatos",
      """<p><b>Ficha técnica</b> (Ctrl+I): formato, códec, frecuencia real, si es CFR o VFR, fotogramas
@@ -200,8 +228,19 @@ SECTIONS: list[tuple[str, str, str]] = [
      avisos de la sesión.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
-     "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic",
-     """<ul><li>Esta versión es de <b>velocidad</b>: hace lo mismo que antes, en menos tiempo.</li>
+     "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
+     "live photo dicom",
+     """<ul><li><b>Grabadores de videovigilancia</b>: si una grabación no se puede ver directamente, el programa
+     dice de qué grabador es y, cuando se puede, crea una copia que sí se ve, sin recodificar. Vea la sección
+     «Grabaciones de videovigilancia».</li>
+     <li><b>Vídeos HDR</b> (iPhone, HDR10, Dolby Vision): los fotogramas, los GIF, las hojas de contactos y las copias
+     en H.264 ya salen con sus colores. Antes salían apagados.</li>
+     <li><b>Live Photos y fotos en movimiento</b>: en Exportar &gt; «Vídeo e imágenes que lleva dentro la foto…» se
+     saca el vídeo, y también las ráfagas, los pares 3D y los mapas de profundidad.</li>
+     <li><b>Más fotos</b>: JXR (capturas HDR de Windows), DICOM (imagen médica), INSP (360°) y más RAW.</li>
+     <li><b>Más vídeos</b> en las listas de «Abrir»: MOD, TOD, INSV, LRV, 3G2, M2V, WTV…</li></ul>
+     <p>De la 0.13.5:</p>
+     <ul><li>Fue una versión de <b>velocidad</b>: hace lo mismo que antes, en menos tiempo.</li>
      <li><b>Arranque</b>: la ventana tarda menos en aparecer.</li>
      <li><b>Fotos giradas y HEIC</b>: se abren bastante antes, con los mismos píxeles y colores.</li>
      <li><b>Auto: todo el vídeo</b> tarda alrededor de la mitad, con el mismo resultado.</li>

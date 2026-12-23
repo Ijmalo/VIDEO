@@ -68,6 +68,20 @@ def selftest(dest: str | None) -> int:
     except Exception as e:  # noqa: BLE001
         res["image_formats_error"] = str(e)
         ok = False
+    try:  # capturas HDR de Windows (JPEG XR) e imagen médica (DICOM): un JPEG XR de 8×8 de ida y vuelta
+        import imagecodecs
+        import numpy as np
+        import pydicom
+        tiny = np.full((8, 8, 3), 90, "uint8")
+        back = imagecodecs.jpegxr_decode(imagecodecs.jpegxr_encode(tiny, level=1.0))
+        res["jpeg_xr"], res["dicom"] = back.shape == tiny.shape, pydicom.__version__
+        ok &= res["jpeg_xr"]
+    except Exception as e:  # noqa: BLE001
+        res["jpeg_xr_error"] = str(e)
+        ok = False
+    from .operations import has_filter
+    res["hdr"] = has_filter("zscale") and has_filter("tonemap")  # color de los fotogramas de vídeos HDR
+    ok &= res["hdr"]
     res["exiftool"] = find_exiftool() and tools.exiftool_version()
     from pathlib import Path
     icons = Path(__file__).resolve().parent / "icons"

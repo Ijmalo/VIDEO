@@ -42,7 +42,7 @@ def _thumb(s: Sample, width: int):
         return img
     cmd = [tools.ffmpeg(), "-v", "error", "-ss", ops.fmt_t(s.t), "-i", s.src, "-map", ops.vsel(s.src, s.stream_index),
            "-frames:v", "1",
-           "-vf", f"scale={width}:-2", "-f", "image2pipe", "-c:v", "png", "-"]
+           "-vf", ",".join([f"scale={width}:-2"] + ops.hdr_filters(s.src, s.stream_index)), "-f", "image2pipe", "-c:v", "png", "-"]
     r = tools.run(cmd, timeout=120, check=False)
     if r.returncode != 0 or not r.stdout:
         return None

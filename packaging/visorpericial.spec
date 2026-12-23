@@ -31,7 +31,9 @@ a = Analysis(
     pathex=[str(ROOT)],
     binaries=[],
     datas=[(str(ROOT / "visorpericial" / "icons"), "visorpericial/icons")] + QT_ES,
-    hiddenimports=["mpv", "pillow_heif", "rawpy", "pillow_jxl", "PySide6.QtOpenGLWidgets", "PySide6.QtOpenGL", "PySide6.QtSvg"],
+    hiddenimports=["mpv", "pillow_heif", "rawpy", "pillow_jxl", "imagecodecs", "imagecodecs._jpegxr",
+                   "imagecodecs._shared", "imagecodecs._shared_cython",  # las piden los módulos compilados: no se ven
+                   "pydicom", "PySide6.QtOpenGLWidgets", "PySide6.QtOpenGL", "PySide6.QtSvg"],
     excludes=EXCLUDES,
     noarchive=False,
 )
@@ -57,7 +59,7 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "Visor Pericial",
             "CFBundleDisplayName": "Visor Pericial",
-            "CFBundleShortVersionString": "0.13.5",
+            "CFBundleShortVersionString": "0.14.0",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             "CFBundleDocumentTypes": [{

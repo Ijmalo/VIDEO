@@ -14,8 +14,7 @@ from .save import ask_dir, ask_file
 from ..hashing import sha256, sha256_stable
 from .ops_dialogs import SanitizeCheck, finish, run_with_progress
 
-VIDEO_FILES = ("Vídeos (*.mp4 *.mov *.mkv *.avi *.mts *.m2ts *.ts *.mpg *.mpeg *.wmv *.flv *.webm *.3gp *.m4v "
-               "*.dav *.264 *.h264 *.265 *.hevc *.mxf);;Todos (*)")
+VIDEO_FILES = "Vídeos (" + " ".join("*" + e for e in sorted(media.VIDEO_EXTS)) + ");;Todos (*)"
 
 
 class FileListWidget(QVBoxLayout):

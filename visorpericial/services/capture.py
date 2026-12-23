@@ -114,6 +114,8 @@ def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Captur
         raw = work / f"{stem}_base.png"
         ops.export_frame(sel.src, raw, sel.t, sel.gap, sel.stream_index, skip=sel.tie_skip, ordinal=sel.ordinal,
                          linear=sel.linear)
+        if ops.is_hdr(sel.src, sel.stream_index):
+            notes.append(ops.hdr_note(sel.src, sel.stream_index))
         corr = raw
         if sel.filters:
             corr = work / f"{stem}_corregida.png"
@@ -138,6 +140,8 @@ def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Captur
             from PIL import ImageOps
             if str(base) == str(snap):
                 img = ImageOps.exif_transpose(img)  # la orientación del origen se aplica UNA sola vez
+            if img.info.get("vp_aviso"):
+                notes.append(img.info["vp_aviso"])
             if img.mode not in ("RGB", "RGBA", "L"):
                 notes.append(f"La foto ({img.mode}) se convierte a RGB de 8 bits para marcarla.")
             if img.mode == "RGBA":
