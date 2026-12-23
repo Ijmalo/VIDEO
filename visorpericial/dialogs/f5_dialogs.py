@@ -84,7 +84,9 @@ class ContactSheetDialog(QDialog):
                 t0, t1 = 0.0, idx.times[-1] if len(idx) else 0.0
             name = Path(win.state.path).name
             vs = self._current_stream()
-            return [CS.Sample(win.state.path, t, name, vs) for t in CS.sample_times(t0, t1, step)]
+            from ..services import aspect
+            sar = aspect.sar(win.state.info, win.aspect)
+            return [CS.Sample(win.state.path, t, name, vs, sar) for t in CS.sample_times(t0, t1, step)]
         return self.list_samples([(e.path, e.name, e.missing, dict(e.meta or {})) for e in win.files.visible()],
                                  step, probe, omitted)
 

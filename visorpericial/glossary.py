@@ -49,6 +49,10 @@ GLOSSARY: dict[str, str] = {
     "Resolución": "Tamaño de la imagen en píxeles (ancho × alto).",
     "Relación de aspecto": "Forma de la imagen y de sus píxeles. Si el píxel no es cuadrado (1:1), la imagen se "
                            "estira al mostrarla.",
+    "Proporción": "Relación entre el ancho y el alto con la que se ve la imagen. Muchas cámaras de vigilancia guardan "
+                  "píxeles que no son cuadrados: si no se corrige, coches y personas salen estrechados o achatados. "
+                  "Elija otra solo si sabe que el archivo no la indica bien (un círculo o una rueda vista de frente "
+                  "deben verse redondos). El original no cambia.",
     "Formato de píxel": "Cómo se guarda el color de cada píxel (yuv420p es el habitual: el color tiene menos "
                         "resolución que el brillo).",
     "Barrido": "Progresivo: cada fotograma es una imagen completa. Entrelazado: cada imagen se forma con dos "

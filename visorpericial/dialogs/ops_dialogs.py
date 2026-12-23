@@ -2,18 +2,18 @@
 conversión de fotos y registro de custodia."""
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QTextOption
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog,
                                QFormLayout, QHBoxLayout, QHeaderView, QLabel, QListWidget, QListWidgetItem, QMessageBox,
-                               QProgressDialog, QPushButton, QSlider, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QProgressDialog, QPushButton, QSlider, QSplitter, QTableWidget, QTableWidgetItem,
+                               QTextBrowser, QVBoxLayout, QWidget)
 
 from ..ui.decimal_spin import DecimalSpinBox
 from .. import jobs, media, operations as ops, report
+from ..services import log_view
 from ..ui import theme
 from .save import ask_dir, ask_file
 from ..hashing import sha256
@@ -246,7 +246,7 @@ class SanitizeCheck(QCheckBox):
 
     def __init__(self, parent=None):
         # texto corto: el largo ensanchaba todas las ventanas de exportación (U03); el detalle va en la ayuda
-        super().__init__("Limpiar metadatos (EXIF, GPS…)", parent)
+        super().__init__("Limpiar metadatos (EXIF, GPS…) en todas las copias", parent)
         self.setToolTip("Quita de la copia EXIF, GPS, XMP, IPTC, fechas, cámara y comentarios.\n"
                         "El original no se toca. El registro de custodia anota que la copia se limpió y la huella "
                         "de la copia ya limpia. Se conservan el perfil de color y la orientación de las fotos.")
@@ -881,28 +881,44 @@ class PhotoDialog(QDialog):
 
 
 class LogDialog(QDialog):
+    """Registro de custodia: arriba, una línea por operación (qué se hizo, con qué archivo y qué salió); abajo, todo
+    lo que se guardó de la elegida (0.15.0)."""
+
     def __init__(self, case, parent=None):
         super().__init__(parent)
         self.case = case
         self.setWindowTitle(f"Registro de custodia · {case.root}")
-        self.resize(1100, 600)
+        self.resize(1000, 640)
         lay = QVBoxLayout(self)
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(["Fecha", "Acción", "Usuario", "Entrada", "SHA-256 entrada", "Salidas"])
-        self.table.verticalHeader().setVisible(False)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.table.horizontalHeader().setStretchLastSection(True)
         self.warn = QLabel()
         self.warn.setWordWrap(True)
         self.warn.setStyleSheet("padding:8px;border-radius:6px;background:#d64545;color:white")
         self.warn.hide()
         lay.addWidget(self.warn)
-        lay.addWidget(self.table)
+        split = QSplitter(Qt.Vertical)
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["Nº", "Fecha", "Operación", "Archivo", "Resultado"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SingleSelection)
+        self.table.setTextElideMode(Qt.ElideMiddle)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.currentCellChanged.connect(lambda r, *_: self._show(r))
+        split.addWidget(self.table)
+        self.detail = QTextBrowser()
+        self.detail.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        split.addWidget(self.detail)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        lay.addWidget(split, 1)
         row = QHBoxLayout()
         b_csv = QPushButton("Exportar CSV…")
+        b_csv.setToolTip("Todos los datos de todas las operaciones, para abrirlos en una hoja de cálculo")
         b_csv.clicked.connect(self.export_csv)
         b_pdf = QPushButton("Exportar PDF…")
+        b_pdf.setToolTip("Informe con un resumen de una línea por operación y un anexo con el detalle técnico")
         b_pdf.clicked.connect(self.export_pdf)
         b_close = QPushButton("Cerrar")
         b_close.clicked.connect(self.close)
@@ -913,30 +929,34 @@ class LogDialog(QDialog):
         lay.addLayout(row)
         self.load()
 
-    def rows(self):
-        out = []
-        for e in self.case.entries():
-            salidas = "\n".join(f"{s.get('archivo')}  (SHA-256 {s.get('sha256')})" for s in e.get("salidas", []))
-            out.append((e.get("fecha"), e.get("accion"), e.get("usuario"), e.get("entrada", ""),
-                        e.get("entrada_sha256", ""), salidas))
-        return out
-
     def load(self):
-        rows = self.rows()
+        self.entries = self.case.entries()
+        rows = log_view.summary(self.entries)
         note = self.case.integrity_note()
         self.warn.setText("⚠ " + note + ". Las líneas afectadas se muestran en rojo y se incluyen tal cual en "
                           "los informes." if note else "")
         self.warn.setVisible(bool(note))
         self.table.setRowCount(len(rows))
         for r, row in enumerate(rows):
-            bad = str(row[1] or "").startswith("⚠")
-            for c, v in enumerate(row):
-                it = QTableWidgetItem(str(v or ""))
-                if bad:
+            for c, key in enumerate(("n", "fecha", "accion", "archivo", "resultado")):
+                it = QTableWidgetItem(str(row[key]))
+                it.setToolTip(str(row[key]))
+                if row["danada"] or row["resultado"].startswith("⚠"):
                     it.setBackground(QColor(214, 69, 69, 90))
                 self.table.setItem(r, c, it)
         self.table.resizeColumnsToContents()
-        self.table.resizeRowsToContents()
+        for c, most in ((2, 300), (3, 260)):  # un nombre largo no puede echar fuera el resultado
+            self.table.setColumnWidth(c, min(self.table.columnWidth(c), most))
+        if rows:  # lo último que se ha hecho
+            self.table.setCurrentCell(len(rows) - 1, 0)
+            self.table.scrollToBottom()
+
+    def _show(self, r: int):
+        if 0 <= r < len(self.entries):
+            e = self.entries[r]
+            self.detail.setHtml(f"<h3>{r + 1}. {report._esc(e.get('accion'))}</h3>" + "".join(
+                f"<p style='margin:3px 0'><b>{report._esc(k)}:</b> {report._cell(v)}</p>"
+                for k, v in log_view.annex(e)))
 
     def export_csv(self):
         from .save import save_dialog
@@ -950,18 +970,8 @@ class LogDialog(QDialog):
         if not dest:
             return
         entries = self.case.entries()
-        body = [f"<p>Carpeta del caso: {report._esc(self.case.root)}</p>"]
-        note = self.case.integrity_note()
-        if note:
-            body.append(f"<p style='color:#b00;font-weight:bold'>⚠ {report._esc(note)}</p>")
-        for e in entries:
-            rows = [(k, json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
-                    for k, v in e.items()]
-            body.append(f"<h2>{report._esc(e.get('fecha'))} · {report._esc(e.get('accion'))}</h2>")
-            body.append(report.html_table(rows, ["Campo", "Valor"]))
-        report.write_pdf("\n".join(body), dest, "Registro de cadena de custodia")
-
-
+        report.write_pdf(log_view.pdf_body(entries, self.case.root, self.case.integrity_note()), dest,
+                         "Registro de cadena de custodia")
 
 
 class ModeBar(QWidget):

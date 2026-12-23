@@ -661,3 +661,23 @@ Encontrados al usar la 0.14.0 como lo haría un perito; Lucas eligió corregirlo
 - ✓ Archivo que FFmpeg no abre (`MediaState.unreadable`): visor en negro, contadores a cero y exportación desactivada
   antes de mostrar el aviso. «Crear copia legible» sigue disponible.
 - **[código]** `tests/test_v0141_uso.py`.
+
+## 0.15.0: proporción, ir a un tiempo y comodidad
+
+Dos ideas de VLC elegidas por Lucas (23-12-2026) y las mejoras de comodidad del informe de uso de la 0.14.0.
+- ✓ Proporción: `services/aspect.py`. Un fotograma de un vídeo de 704×576 con píxeles 16:11 salía un 31 % estrechado.
+  En pantalla corrige mpv (`video-aspect-override`); al exportar se añade `_proporcion` junto al original, que no cambia.
+  Secuencia: subcarpeta `proporcion_corregida`. GIF, hoja de contactos, anotaciones, comparación y multicámara salen
+  corregidos. La copia amplía un solo lado: no pierde píxeles. La elegida se guarda por vídeo (`work_store`, `aspect`) y
+  se declara al recodificar (`setsar`). Recorte sin pérdida y cambio de formato conservan la del archivo.
+- ✓ Ir a un tiempo: `dialogs/goto_dialog.py`, Ctrl+Mayús+G o clic en el tiempo.
+- ✓ Paneles: de 330 y 341 px a 264 y unos 300; a 1440 px de ancho la imagen pasa de 757 a 862 px. Se aplica una sola vez
+  a quien ya tenía distribución guardada (`ui/panels_narrow`). Tecla H (`toggle_panels`), sin tocar las preferencias.
+- ✓ Menús: Ver, Reproducir, Analizar y Comparar. Editar vídeo y Exportar en la barra son menús aparte con las mismas
+  acciones (en macOS un menú no puede estar en dos sitios); su visibilidad la lleva `_menu_state`.
+- ✓ Registro: `services/log_view.py` prepara el resumen y el anexo. Una clave sin nombre conocido sale con el suyo y las
+  líneas dañadas siguen en rojo. `registro_custodia.jsonl` y el CSV no cambian.
+- ✓ Detalles: lista sin columna Tipo y con el nombre a lo ancho, botones del tramo según haya tramo, avisos completos
+  (`dialogs/notices_dialog.py`), histograma sin textos pisados, «Anotar», «Medir velocidad…» en el buscador.
+- Para después (informe de uso): unir las dos formas de comparar cámaras e informe único del caso.
+- **[código]** `tests/test_v0150_comodidad.py`.

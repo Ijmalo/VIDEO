@@ -239,6 +239,7 @@ def stylesheet() -> str:
     QPushButton {{ min-height: {CTRL}px; padding: 0 12px; border: 1px solid {c['border']}; border-radius: 6px;
                   background: {c['panel2']}; }}
     QPushButton:hover {{ background: {c['hover']}; }}
+    QPushButton:disabled {{ color: {c['muted']}; background: transparent; }}
     QWidget#panel QPushButton {{ padding: 0 6px; }}
     QPushButton:default {{ border-color: {c['accent']}; }}
     QPushButton#primary {{ background: {c['accent']}; color: white; border: none; font-weight: 600; }}

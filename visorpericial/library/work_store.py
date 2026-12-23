@@ -1,4 +1,4 @@
-"""Lo marcado en cada vídeo (tramo, segmentos, puntos A y B, distancia), guardado en el caso (0.14.1).
+"""Lo marcado en cada vídeo (tramo, segmentos, puntos A y B, distancia, proporción), guardado en el caso (0.14.1).
 
 Antes solo vivía en la pestaña: al pasar a otro archivo de la lista o cerrar el programa se perdía sin aviso. Se
 guardan el número de fotograma y su TIEMPO: si el índice cambia (provisional o exacto), manda el tiempo. En modo
@@ -12,7 +12,7 @@ from pathlib import Path
 from .case_state import _load, _save
 
 FILE = "trabajo.json"
-FIELDS = ("in", "out", "segments", "a", "b", "dist", "src")
+FIELDS = ("in", "out", "segments", "a", "b", "dist", "src", "aspect")
 
 
 def is_empty(work: dict) -> bool:

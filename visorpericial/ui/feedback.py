@@ -16,7 +16,8 @@ _HISTORY: list[dict] = []  # todos los avisos de la sesión (hora, nivel, títul
 
 
 class Toast(QFrame):
-    """Aviso discreto: una sola línea en la esquina inferior derecha del visor, sin tapar la imagen. El texto
+    """Aviso discreto en la esquina inferior derecha del visor, sin tapar la imagen: una sola línea si todo ha ido
+    bien, y hasta cuatro si hay un problema, porque lo que hay que saber no puede quedar cortado (0.15.0). El texto
     completo está en la descripción emergente y en el historial «Avisos» de la barra de estado (todos los
     cambios quedan avisados ahí aunque el aviso ya se haya cerrado)."""
 
@@ -50,7 +51,15 @@ class Toast(QFrame):
         full = title + (" · " + first if first else "")
         avail = min(420, max(240, (parent.width() if parent is not None else 800) // 3))
         fm = self.label.fontMetrics()
-        self.label.setText(fm.elidedText(full, Qt.ElideRight, avail))
+        if level in ("warn", "alert") and fm.horizontalAdvance(full) > avail:
+            room = Qt.TextWordWrap
+            while fm.boundingRect(0, 0, avail, 9999, room, full).height() > fm.lineSpacing() * 4 + 2:
+                full = full[:-8].rstrip() + "…" if not full.endswith("…") else full[:-9].rstrip() + "…"
+            self.label.setWordWrap(True)
+            self.label.setText(full)
+            self.label.setFixedSize(avail, fm.boundingRect(0, 0, avail, 9999, room, full).height() + 2)
+        else:
+            self.label.setText(fm.elidedText(full, Qt.ElideRight, avail))
         tip = "<b>" + html.escape(title) + "</b>" + ("<br>" + html.escape(text).replace("\n", "<br>") if text else "")
         self.setToolTip(tip)
         self.label.setToolTip(tip)

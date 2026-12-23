@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QTableWidgetItem, QVBoxLayout)
 
 from .. import jobs, media
-from ..services import multicam as MC
+from ..services import aspect, multicam as MC
 
 SYNC_FILE = "sincronizacion.json"
 
@@ -41,6 +41,7 @@ class MultiCamDialog(QDialog):
         st = win.state
         from ..hashing import file_sig
         self.cams = [self._cam(st.path, st.index, st.info, win.sha_of(st.path), file_sig(st.path)), None]
+        self.cams[0]["size"] = aspect.target(st.info, getattr(win, "aspect", ""))  # la proporción que se ve en el visor
         self.pairs: list[tuple[float, float]] = []
         self.sync = MC.fit([])
         # Caché de fotogramas por (cámara, generación de carga, fotograma): un fotograma de una cámara B
@@ -150,7 +151,7 @@ class MultiCamDialog(QDialog):
             dur = media.fnum(info.get("format", {}).get("duration"))
         end, reliable = MC.coverage_end(list(idx.times) if idx is not None else [], dur)
         return {"path": path, "idx": idx, "info": info, "sha": sha, "sig": sig, "stream": vs.get("index"),
-                "start": st0, "end": end, "end_ok": reliable}
+                "start": st0, "end": end, "end_ok": reliable, "size": aspect.target(info)}
 
     def load_b(self, path: str | None, on_ready=None):
         if not path:
@@ -431,8 +432,8 @@ class MultiCamDialog(QDialog):
 
         def job(progress=None, cancelled=None):
             from .. import operations as ops
-            ops.export_frame(cam["path"], out, idx.times[i], idx.seek_gap(i), cam["stream"], skip=idx.tie_skip(i),
-                             ordinal=i)
+            ops.export_frame(cam["path"], out, idx.times[i], idx.seek_gap(i), cam["stream"],
+                             aspect.filters(cam["size"]), skip=idx.tie_skip(i), ordinal=i)
             return str(out)
 
         def stale() -> bool:
@@ -488,7 +489,8 @@ class MultiCamDialog(QDialog):
             else:
                 imgs.append(Image.open(self.cache[(k, self.gen[k], i)]))
                 labels.append([f"Cámara {'AB'[k]}: {name}", f"Fotograma {i} · {self._tlabel(k, t)}",
-                               "Imagen original (sin ajustes)"])
+                               "Imagen original (sin ajustes)" if not cam["size"] else
+                               f"Sin ajustes, proporción corregida a {cam['size'][0]}×{cam['size'][1]}"])
         ta = cur[0][1]
         s = self.sync
         title = (f"COMPARACIÓN MULTICÁMARA (DERIVADA) · referencia A t relativo {ta:.6f} s · desfase B {s['offset']:+.6f} s · "

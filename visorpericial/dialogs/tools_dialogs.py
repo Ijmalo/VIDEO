@@ -430,7 +430,8 @@ class StampOptions(QWidget):
 
 
 class ExportFrameDialog(QDialog):
-    def __init__(self, frame: int, parent=None, adjusted: bool = False, has_date: bool = True):
+    def __init__(self, frame: int, parent=None, adjusted: bool = False, has_date: bool = True,
+                 size: tuple[int, int] | None = None):
         super().__init__(parent)
         self.setWindowTitle(f"Exportar fotograma {frame}")
         lay = QVBoxLayout(self)
@@ -449,6 +450,13 @@ class ExportFrameDialog(QDialog):
         self.annotate.toggled.connect(self.stamp_opts.setEnabled)
         self.annotate.toggled.connect(self.stamp_opts.setVisible)   # U10: plegar
         lay.addWidget(self.stamp_opts)
+        # vídeo con píxeles no cuadrados o proporción elegida a mano (0.15.0)
+        self.aspect = QCheckBox("Crear también una copia con la proporción corregida"
+                                + (f" ({size[0]} × {size[1]})\n(en ella se imprimen los datos: el fotograma tal como "
+                                   "está guardado sale deformado)" if size else ""))
+        self.aspect.setChecked(bool(size))
+        self.aspect.setVisible(bool(size))
+        lay.addWidget(self.aspect)
         self.enhanced = QCheckBox("Crear también una copia «mejorada» con los ajustes de imagen actuales\n"
                                   "(derivado: los ajustes exactos quedan anotados en su ficha y en el registro)")
         self.enhanced.setChecked(adjusted)
@@ -477,7 +485,8 @@ class FramesExportDialog(QDialog):
                ("datos", "Con los datos impresos"),
                ("ambas", "Ambas: limpias y, en una subcarpeta, con los datos impresos")]
 
-    def __init__(self, total: int, rng: tuple[int, int] | None, parent=None, has_date: bool = True):
+    def __init__(self, total: int, rng: tuple[int, int] | None, parent=None, has_date: bool = True,
+                 size: tuple[int, int] | None = None):
         super().__init__(parent)
         from PySide6.QtWidgets import QButtonGroup, QRadioButton
         self.setWindowTitle("Exportar fotogramas como imágenes")
@@ -510,6 +519,13 @@ class FramesExportDialog(QDialog):
         self.output.currentIndexChanged.connect(lambda _i: self._stamp_shown())
         self.stamp_opts.setVisible(False)
         lay.addWidget(self.stamp_opts)
+        # vídeo con píxeles no cuadrados o proporción elegida a mano (0.15.0)
+        self.aspect = QCheckBox("Corregir la proporción" + (
+            f" ({size[0]} × {size[1]}): las imágenes corregidas van en una subcarpeta\ny los datos se imprimen sobre "
+            "ellas. Las limpias se guardan tal cual" if size else ""))
+        self.aspect.setChecked(bool(size))
+        self.aspect.setVisible(bool(size))
+        lay.addWidget(self.aspect)
         note = QLabel("Cada imagen sale del fotograma original, sin ajustes, y lleva en el nombre su número y su "
                       "marca de tiempo (p. ej. «video_f000125_t00-00-05.000.png»). Se crea además un índice CSV "
                       "con el número, el tiempo, el PTS y la huella SHA-256 de cada imagen.")

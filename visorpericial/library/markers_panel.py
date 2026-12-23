@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QHBoxLayout, QHeaderView, QLabel,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QGridLayout, QHeaderView, QLabel,
                                QPushButton, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..media import human_time
@@ -45,24 +45,23 @@ class MarkersPanel(QWidget):
         self.current_path: str | None = None
         lay = QVBoxLayout(self)
         lay.setContentsMargins(4, 4, 4, 4)
-        top = QHBoxLayout()
+        top = QGridLayout()  # dos filas: en una sola se cortaban en el panel estrecho (0.15.0)
         self.add_btn = QPushButton("Añadir (N)")
         self.add_btn.setToolTip("Añadir un marcador en el instante actual del vídeo (N)")
         self.add_btn.clicked.connect(self.addRequested)
-        top.addWidget(self.add_btn)
+        top.addWidget(self.add_btn, 0, 0)
         self.back_btn = QPushButton("Volver")
         self.back_btn.setToolTip("Volver al archivo y al instante en que estaba antes de ir a un marcador")
         self.back_btn.clicked.connect(self.backRequested)
         self.back_btn.setEnabled(False)
-        top.addWidget(self.back_btn)
+        top.addWidget(self.back_btn, 0, 1)
         self.del_btn = QPushButton("Borrar")
         self.del_btn.clicked.connect(self._delete)
-        top.addWidget(self.del_btn)
+        top.addWidget(self.del_btn, 1, 0)
         self.chrono_btn = QPushButton("Cronología…")
         self.chrono_btn.setToolTip("Cronología del archivo actual: tiempos relativos a un instante cero")
         self.chrono_btn.clicked.connect(self.chronologyRequested)
-        top.addWidget(self.chrono_btn)
-        top.addStretch(1)
+        top.addWidget(self.chrono_btn, 1, 1)
         lay.addLayout(top)
         self.only_cur = QCheckBox("Solo los del archivo actual")
         self.only_cur.toggled.connect(lambda _b: self.refresh())

@@ -1,6 +1,6 @@
 """Selección inmutable de lo que se va a marcar (foto o fotograma) y obtención de la base sin pérdida.
 
-La selección se fija UNA vez, al pulsar «Añadir marcas», con copias de todos los datos (origen, firma,
+La selección se fija UNA vez, al pulsar «Anotar», con copias de todos los datos (origen, firma,
 huella si ya existe, pista, ordinal, PTS, repetidos, estado del índice, giro, ajustes y zona visible).
 Nada de lo que pase después en el visor (otro archivo, otro fotograma, análisis que termina) la cambia."""
 from __future__ import annotations
@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .. import operations as ops
+from . import aspect
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,8 @@ class Selection:
     rotation: int = 0
     filters: tuple[str, ...] = ()   # correcciones del visor (FFmpeg), en orden; sin el giro
     adj_desc: str = ""
+    size: tuple[int, int] | None = None   # vídeo: tamaño con la proporción corregida (services/aspect.py)
+    size_desc: str = ""
     visible: tuple[float, float, float, float] | None = None   # zona visible (imagen girada)
     view_path: str | None = None    # foto: copia de vista (ya orientada) o el original
     reduced: bool = False           # foto: la vista es una copia reducida
@@ -112,14 +115,18 @@ def capture(sel: Selection, work: Path, progress=None, cancelled=None) -> Captur
         sha = verify_source(sel.src, sel.sig, sel.sha,
                             (lambda v: progress(v * 0.6)) if progress else None, cancelled)
         raw = work / f"{stem}_base.png"
-        ops.export_frame(sel.src, raw, sel.t, sel.gap, sel.stream_index, skip=sel.tie_skip, ordinal=sel.ordinal,
-                         linear=sel.linear)
+        square = aspect.filters(sel.size)  # se marca sobre la imagen como se ve, no estrechada (0.15.0)
+        ops.export_frame(sel.src, raw, sel.t, sel.gap, sel.stream_index, square, skip=sel.tie_skip,
+                         ordinal=sel.ordinal, linear=sel.linear)
+        if sel.size:
+            notes.append(sel.size_desc[:1].upper() + sel.size_desc[1:] + ".")
         if ops.is_hdr(sel.src, sel.stream_index):
             notes.append(ops.hdr_note(sel.src, sel.stream_index))
         corr = raw
         if sel.filters:
             corr = work / f"{stem}_corregida.png"
-            ops.export_frame(sel.src, corr, sel.t, sel.gap, sel.stream_index, list(sel.filters), skip=sel.tie_skip,
+            ops.export_frame(sel.src, corr, sel.t, sel.gap, sel.stream_index, list(sel.filters) + square,
+                             skip=sel.tie_skip,
                              ordinal=sel.ordinal, linear=sel.linear)
             if any(f.startswith(("bwdif", "yadif")) for f in sel.filters):
                 notes.append("Desentrelazado calculado por FFmpeg a partir del vídeo (no sobre la imagen suelta).")

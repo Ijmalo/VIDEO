@@ -261,10 +261,13 @@ class Histogram(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(cols[k])
             p.drawPath(path)
+        texts = [f"Negros recortados {self.clip[0]:.1f} %", f"Blancos recortados {self.clip[1]:.1f} %"]
+        if sum(p.fontMetrics().horizontalAdvance(t) for t in texts) > W - 24:  # en el panel no caben: se pisaban
+            texts = [f"Negros {self.clip[0]:.1f} %", f"Blancos {self.clip[1]:.1f} %"]
         p.setPen(QColor("#f59e0b") if self.clip[0] > 0.5 else QColor(150, 150, 150))
-        p.drawText(QRectF(4, H, W / 2, 16), Qt.AlignLeft, f"Negros recortados {self.clip[0]:.1f} %")
+        p.drawText(QRectF(4, H, W / 2, 16), Qt.AlignLeft, texts[0])
         p.setPen(QColor("#f59e0b") if self.clip[1] > 0.5 else QColor(150, 150, 150))
-        p.drawText(QRectF(W / 2, H, W / 2 - 4, 16), Qt.AlignRight, f"Blancos recortados {self.clip[1]:.1f} %")
+        p.drawText(QRectF(W / 2, H, W / 2 - 4, 16), Qt.AlignRight, texts[1])
 
 
 class LevelsHistogram(Histogram):
@@ -280,7 +283,8 @@ class LevelsHistogram(Histogram):
         self.setMaximumHeight(130)
         self.setMouseTracking(True)
         self.setToolTip("Histograma de la imagen visible. Arrastre los triángulos para ajustar negro, medios tonos "
-                        "(gamma) y blanco. Doble clic: restablecer los niveles.")
+                        "(gamma) y blanco. Doble clic: restablecer los niveles.\nNegros y Blancos: parte de la imagen "
+                        "que es negro o blanco puro y ha perdido el detalle (recortada).")
         self._drag = None
         for s in (black, white, gamma):
             s.valueChanged.connect(self.update)

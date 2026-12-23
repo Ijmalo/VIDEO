@@ -23,6 +23,7 @@ class Sample:
     t: float | None       # None = foto
     label: str
     stream_index: int | None = None   # pista de vídeo (la misma que muestra el visor); None = la principal
+    sar: str = ""                     # forma del píxel si se eligió otra proporción; «» = la que indica el vídeo
 
 
 def sample_times(start: float, end: float, interval: float) -> list[float]:
@@ -40,9 +41,11 @@ def _thumb(s: Sample, width: int):
         img = ImageOps.exif_transpose(img).convert("RGB")
         img.thumbnail((width, width * 2))
         return img
+    # alto según la proporción con la que se ve, no según los píxeles guardados: salían estrechadas (0.15.0)
+    shape = ([f"setsar={s.sar}"] if s.sar else []) + [f"scale={width}:trunc({width}/dar/2)*2", "setsar=1"]
     cmd = [tools.ffmpeg(), "-v", "error", "-ss", ops.fmt_t(s.t), "-i", s.src, "-map", ops.vsel(s.src, s.stream_index),
            "-frames:v", "1",
-           "-vf", ",".join([f"scale={width}:-2"] + ops.hdr_filters(s.src, s.stream_index)), "-f", "image2pipe", "-c:v", "png", "-"]
+           "-vf", ",".join(shape + ops.hdr_filters(s.src, s.stream_index)), "-f", "image2pipe", "-c:v", "png", "-"]
     r = tools.run(cmd, timeout=120, check=False)
     if r.returncode != 0 or not r.stdout:
         return None

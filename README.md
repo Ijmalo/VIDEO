@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.14.1**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.15.0**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -28,7 +28,8 @@ de custodia.
 | Recodificación con perfiles (H.264, H.264 sin pérdida, H.265, FFV1, ProRes, todo-intra, MPEG-4 AVI), tramo, escala, desentrelazado y opción de aplicar los ajustes de imagen | FFmpeg, `-fps_mode passthrough` para no alterar la cadencia |
 | Exportar el fotograma actual (PNG/TIFF/JPG) o todos los del tramo, con su número en el nombre, ficha `.txt` y huella | FFmpeg (fotograma original, sin ajustes) |
 | Convertir fotos HEIC → JPG/PNG/TIFF por lotes, conservando o quitando (sanitizar) los EXIF | Pillow + pillow-heif |
-| **Añadir marcas** (fotograma o foto): flechas rectas y curvas, formas, textos, llamadas, sellos numerados, regla, dibujo libre, pixelado, desenfoque y cubierta opaca; color de línea y de relleno en todas las herramientas, ambos con opción transparente; capas, deshacer y borradores; perfiles de exportación y «Compartir protegido» que comprueba que lo tapado queda tapado | editor propio sobre la base exacta del fotograma |
+| Proporción de la imagen: la que indica el archivo o la elegida a mano; al exportar, copia corregida junto al fotograma original | mpv y FFmpeg (`scale`) |
+| **Anotar** (fotograma o foto): flechas rectas y curvas, formas, textos, llamadas, sellos numerados, regla, dibujo libre, pixelado, desenfoque y cubierta opaca; color de línea y de relleno en todas las herramientas, ambos con opción transparente; capas, deshacer y borradores; perfiles de exportación y «Compartir protegido» que comprueba que lo tapado queda tapado | editor propio sobre la base exacta del fotograma |
 | Marcadores temporales (N) con categoría y comentario, cronología con instante cero, hoja de contactos, miniatura sobre la línea de tiempo, repetición instantánea (R), cámara lenta (S) | `marcadores.json` del caso |
 | Mediciones A/B guardadas con sensibilidad ±k fotogramas, comparador original/ajustada, histograma, preajustes y deshacer de ajustes | PTS reales del archivo |
 | Comparar dos cámaras sincronizadas (desfase y deriva con residuos, «Sin imagen» fuera de cobertura), reproducción hacia atrás, jog/shuttle, buscar comando (Ctrl/Cmd+Mayús+P) | |
