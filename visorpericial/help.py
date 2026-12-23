@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.15.0"
+NOVEDADES_VERSION = "0.15.1"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -267,16 +267,22 @@ SECTIONS: list[tuple[str, str, str]] = [
      Densidad de la interfaz, el tamaño de botones y textos. Ver &gt; Modo &gt; Restablecer la distribución
      de los paneles los devuelve a su sitio.</p>"""),
 
-    ("Si algo va lento o falla", "lento rendimiento problema error aceleración hardware diagnóstico",
+    ("Si algo va lento o falla", "lento rendimiento problema error aceleración hardware diagnóstico versión autor",
      """<p>Ver &gt; Rendimiento ajusta cuánto trabaja la aplicación en segundo plano. Ayuda &gt; Aceleración por
      hardware muestra qué hace la tarjeta gráfica. Ayuda &gt; Diagnóstico de rendimiento anota tiempos (sin
      rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha muestra los
-     avisos de la sesión con su texto completo.</p>"""),
+     avisos de la sesión con su texto completo.</p>
+     <p>Si tiene que comunicar un problema, indique la <b>versión</b>: se lee siempre en la esquina inferior izquierda
+     de la ventana, junto al autor del programa (en pantalla completa se oculta con el resto de las barras). Ayuda &gt;
+     Acerca de da además el identificador exacto de la compilación.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
-     "live photo dicom proporción menús paneles registro",
-     """<ul><li><b>Proporción de la imagen</b>: los vídeos de cámara con píxeles no cuadrados salían estrechados al exportar
+     "live photo dicom proporción menús paneles registro autor",
+     """<ul><li><b>Versión y autor a la vista</b>: abajo a la izquierda de la ventana se lee siempre la versión del
+     programa y su autor. Los mensajes de la barra de estado salen a su lado, sin taparlos.</li></ul>
+     <p><b>De la 0.15.0</b></p>
+     <ul><li><b>Proporción de la imagen</b>: los vídeos de cámara con píxeles no cuadrados salían estrechados al exportar
      un fotograma. Ahora se crea además una copia corregida, y se puede elegir la proporción si el archivo no la indica
      bien. Vea «Proporción de la imagen».</li>
      <li><b>Ir a un tiempo</b>: Ctrl+Mayús+G, o un clic en el tiempo.</li>

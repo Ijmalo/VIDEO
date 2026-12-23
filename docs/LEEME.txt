@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.15.0 (prototipo)
+VISOR PERICIAL 0.15.1 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,12 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.15.1
+----------------------
+- VERSIÓN Y AUTOR SIEMPRE A LA VISTA: abajo a la izquierda de la ventana se lee la versión del programa y su autor
+  (10815.7 + IA), en los tres modos. Los mensajes de la barra de estado salen a su lado, sin taparlos. Solo se
+  ocultan en pantalla completa, como el resto de las barras.
 
 Novedades de la 0.15.0
 ----------------------
