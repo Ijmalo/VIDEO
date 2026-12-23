@@ -52,6 +52,7 @@ class MpvWidget(QOpenGLWidget):
         self.setMinimumSize(240, 90)  # 0.11: cabe en portátiles al 150 % (U01)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+        self._blank = False
         self.setAcceptDrops(True)
         import os
         debug = bool(os.environ.get("VISOR_DEBUG"))
@@ -141,8 +142,19 @@ class MpvWidget(QOpenGLWidget):
             self._ctx.update()
         self.update()
 
+    def set_blank(self, on: bool):
+        """Visor en negro: el archivo no se puede ver y no debe quedar la imagen del anterior (0.14.1)."""
+        if on != self._blank:
+            self._blank = on
+            self.update()
+
     def paintGL(self):
         if self._ctx is None:
+            return
+        if self._blank:
+            p = QPainter(self)
+            p.fillRect(self.rect(), Qt.black)
+            p.end()
             return
         r = self.devicePixelRatioF()
         w, h = int(self.width() * r), int(self.height() * r)

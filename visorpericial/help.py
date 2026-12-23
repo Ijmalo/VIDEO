@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.14.0"
+NOVEDADES_VERSION = "0.14.1"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -62,7 +62,9 @@ SECTIONS: list[tuple[str, str, str]] = [
      Navegar). <b>Ctrl + ← / →</b>: fotograma clave anterior o siguiente. <b>↑ / ↓</b>: un segundo.</li>
      <li><b>J / K / L</b>: como en los editores de vídeo. L adelante (cada pulsación dobla la velocidad), J
      hacia atrás, K pausa; con K pulsada, J y L van fotograma a fotograma.</li>
-     <li><b>Inicio / Fin</b>: primer y último fotograma. <b>Ctrl+G</b>: ir a un fotograma por su número.</li>
+     <li><b>Inicio / Fin</b>: primer y último fotograma. <b>Ctrl+G</b>: ir a un fotograma por su número
+     (Intro va a él y Escape lo deja como estaba; con las dos, las teclas vuelven a ser del vídeo).</li>
+     <li>Con la lista de archivos activa, <b>↑ / ↓</b> pasan de un archivo a otro; las demás teclas son del vídeo.</li>
      <li>La <b>rueda Jog</b> de la barra inferior se arrastra a izquierda o derecha (cada 8 píxeles, un
      fotograma).</li>
      <li><b>R</b> repite los últimos segundos y vuelve al punto. Mantener <b>S</b>: cámara lenta.</li></ul>"""),
@@ -101,6 +103,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      """<p>En el panel derecho, pestaña del tramo: marque un tramo y pulse «Añadir tramo» para cada parte que
      quiera conservar. Se ven en la línea de tiempo como bloques numerados: clic para elegirlo, doble clic para
      volver a ajustar sus asas y Supr para quitarlo. Ctrl+Z deshace cualquiera de estos cambios.</p>
+     <p>El tramo y los segmentos de cada vídeo se guardan en el caso: puede pasar a otro archivo o cerrar el programa
+     y seguirán ahí al volver. Si el archivo ha cambiado desde entonces no se recuperan, y el programa lo avisa.</p>
      <p>Después, «Exportar segmentos» los saca como archivos separados o unidos en uno.</p>"""),
 
     ("Exportar fotogramas", "exportar fotograma imagen png jpg captura como el anterior ctrl+e ctrl+alt+e",
@@ -142,7 +146,11 @@ SECTIONS: list[tuple[str, str, str]] = [
 
     ("Medir tiempos y distancias", "medir tiempo distancia velocidad a b medición",
      """<p>Teclas <b>A</b> y <b>B</b>: marcan dos puntos en el tiempo y se muestra cuánto pasa entre ellos (en
-     fotogramas y segundos). La pestaña <b>Medir</b> del panel derecho tiene las herramientas de medida.</p>"""),
+     fotogramas y segundos). La pestaña <b>Medir</b> del panel derecho tiene las herramientas de medida.</p>
+     <p><b>Velocidad media</b>: en Medir, escriba la distancia real entre los dos puntos. Los decimales se pueden
+     escribir con punto o con coma: 25.5 y 25,5 son lo mismo. Compruebe siempre la cifra que queda en la casilla.</p>
+     <p>Los puntos A y B, la distancia y su origen se guardan en el caso para cada vídeo y se recuperan al volver a
+     abrirlo.</p>"""),
 
     ("Convertir, recodificar y comprimir", "convertir formato recodificar comprimir peso calidad lote tamaño",
      """<ul><li><b>Cambiar formato sin recodificar</b>: cambia la «caja» del archivo (MP4, MKV, MOV…) sin tocar
@@ -201,7 +209,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      <b>registro de custodia</b>: quién hizo qué, cuándo, con qué archivo y con qué huella. Menú Caso o botón
      «Caso» de la barra (modo Pericial): nuevo caso, abrir otro, ver el registro, crear y verificar el
      manifiesto de derivados.</p>
-     <p>El <b>modo privacidad</b> no guarda historial ni recientes.</p>"""),
+     <p>El <b>modo privacidad</b> no guarda historial ni recientes. Lo marcado en cada vídeo (tramo, segmentos y
+     medición) se conserva solo mientras el programa está abierto.</p>"""),
 
     ("Análisis y detección", "analizar escenas negro congelado silencios eventos vfr cadencia",
      """<p>En modo Pericial se analiza el archivo entero: índice exacto de fotogramas, cadencia real, saltos de
@@ -230,7 +239,17 @@ SECTIONS: list[tuple[str, str, str]] = [
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
      "live photo dicom",
-     """<ul><li><b>Grabadores de videovigilancia</b>: si una grabación no se puede ver directamente, el programa
+     """<ul><li><b>Distancia mal leída</b>: en un equipo en español, escribir 25.5 metros se leía como 255 y la velocidad
+     salía diez veces mayor. Ahora el punto y la coma valen lo mismo. Si midió velocidades con una versión anterior
+     escribiendo la distancia con punto, compruébelas.</li>
+     <li><b>Lo marcado ya no se pierde</b>: el tramo, los segmentos y la medición de cada vídeo se guardan en el caso y
+     vuelven al abrirlo otra vez.</li>
+     <li><b>Teclado</b>: tras elegir un vídeo en la lista, las teclas actúan sobre el vídeo. En la casilla «Fotograma»,
+     Intro y Escape devuelven el teclado al vídeo.</li>
+     <li><b>Panel Medir</b>: la velocidad se ve entera.</li>
+     <li><b>Archivo dañado</b>: ya no quedan la imagen ni los datos del vídeo anterior.</li></ul>
+     <p><b>De la 0.14.0</b></p>
+     <ul><li><b>Grabadores de videovigilancia</b>: si una grabación no se puede ver directamente, el programa
      dice de qué grabador es y, cuando se puede, crea una copia que sí se ve, sin recodificar. Vea la sección
      «Grabaciones de videovigilancia».</li>
      <li><b>Vídeos HDR</b> (iPhone, HDR10, Dolby Vision): los fotogramas, los GIF, las hojas de contactos y las copias

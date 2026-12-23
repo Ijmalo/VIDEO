@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDia
                                QTableView, QToolButton, QVBoxLayout, QWidget)
 
 from .. import media, privacy
+from ..ui import video_keys
 from .media_list import FILTERS, STATUSES, MediaEntry, MediaFilterProxy, MediaListModel, scan
 from .thumbs import ThumbCache
 
@@ -153,6 +154,7 @@ class FilesPanel(QWidget):
             v.doubleClicked.connect(self._double)
             v.activated.connect(self._double)
             v.setContextMenuPolicy(Qt.CustomContextMenu)
+            video_keys.install(v)  # tras un clic, I, O y las flechas laterales son para el vídeo (0.14.1)
             v.customContextMenuRequested.connect(lambda pos, v=v: self._context(v, pos))
             v.selectionModel().currentChanged.connect(self._current_changed)
         from PySide6.QtGui import QKeySequence, QShortcut

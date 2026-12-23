@@ -13,7 +13,6 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
-                               QDoubleSpinBox,
                                QFileDialog, QFrame, QListWidget,
                                QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
                                QMessageBox, QProgressBar, QPushButton, QScrollArea, QSizePolicy, QSlider, QSpinBox, QStyle, QTableWidget,
@@ -31,6 +30,8 @@ from .dialogs.tools_dialogs import BatchEncodeDialog, BatchRemuxDialog, ExportFr
 from .glossary import GLOSSARY, explain, frame_type_tip, frame_types_html
 from .hashing import file_hashes, file_sig
 from .media import human_size, human_time
+from .ui import video_keys
+from .ui.decimal_spin import DecimalSpinBox
 from .operations import CURVES, levels_filter
 from .paths import IS_MAC, config_dir, default_cases_dir
 from .player import MpvWidget
@@ -624,6 +625,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _loadfile(self, path: str, **kw):
         """loadfile en el reproductor visible, anotando qué tiene cargado."""
         self.view.loaded_path = path
+        self.view.set_blank(False)
         if getattr(self, "diag", None) is not None:
             self.diag.on_load(path, self.view)
         self.p.loadfile(path, **kw)
@@ -740,7 +742,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.frame_spin.setButtonSymbols(QSpinBox.NoButtons)
         self.frame_spin.setKeyboardTracking(False)
         self.frame_spin.setToolTip("Escriba un número y pulse Intro para ir a ese fotograma")
-        self.frame_spin.editingFinished.connect(lambda: self.goto_frame(self.frame_spin.value()))
+        self._frame_edited = False
+        self.frame_spin.lineEdit().textEdited.connect(lambda _t: setattr(self, "_frame_edited", True))
+        self.frame_spin.valueChanged.connect(lambda _v: setattr(self, "_frame_edited", True))
+        self.frame_spin.editingFinished.connect(self._frame_typed)
+        self.frame_spin.lineEdit().returnPressed.connect(self._focus_video)
         info.addWidget(self.frame_spin)
         self.total_lbl = QLabel("/ —")
         self.total_lbl.setObjectName("muted")
@@ -1358,10 +1364,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._case_state_problems()
         self.timeline.thumb_fn = self._timeline_thumb
         self._reload_measures()
+        self._reload_work()
         self._build_histogram_dock()
         self._remember_case(str(self.case.root))
         self._session_timer = QTimer(self)
         self._session_timer.setInterval(60_000)
+        self._session_timer.timeout.connect(self.keep_work)
         self._session_timer.timeout.connect(self.save_session)
         self._session_timer.start()
 
@@ -1386,6 +1394,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.files.model.touch(e)
         self._case_state_problems()
         self._reload_measures()
+        self._reload_work()
         self._markers_changed()
 
     def _store_classification(self, e):
@@ -1896,6 +1905,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         lay.addWidget(_section("Varios segmentos"))
         self.seg_list = QListWidget()
         self.seg_list.setMaximumHeight(120)
+        video_keys.install(self.seg_list)
         self.seg_list.itemDoubleClicked.connect(lambda it: self.goto_frame(self.segments[self.seg_list.row(it)][0]))
         self.seg_list.currentRowChanged.connect(
             lambda r: self.timeline.set_segments(self.timeline.segments, r if r >= 0 else None))
@@ -1960,15 +1970,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         lay.addWidget(_section("Velocidad"))
         row = QHBoxLayout()
         row.addWidget(QLabel("Distancia"))
-        self.dist = QDoubleSpinBox()
+        self.dist = DecimalSpinBox()
         self.dist.setRange(0, 100000)
         self.dist.setDecimals(2)
         self.dist.setSuffix(" m")
+        self.dist.setToolTip("Escriba los decimales con punto o con coma: 25.5 y 25,5 son lo mismo")
         self.dist.valueChanged.connect(self._update_measure)
+        self.dist.lineEdit().returnPressed.connect(self._focus_video)
         row.addWidget(self.dist, 1)
         lay.addLayout(row)
         self.speed_out = QLabel("—")
         self.speed_out.setStyleSheet(f"font-size:{theme.FONT_L + 2}px;font-weight:600")
+        self.speed_out.setWordWrap(True)  # en una sola línea ensanchaba el panel y cortaba la cifra (0.14.1)
         self.speed_out.setTextInteractionFlags(Qt.TextSelectableByMouse)
         lay.addWidget(self.speed_out)
         note = QLabel("El tiempo se calcula con las marcas de tiempo reales de cada fotograma, no con los fps "
@@ -2676,6 +2689,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         old = getattr(self, "case", None)
         if old is not None:
+            self.keep_work()
             self.save_session()  # la sesión del caso que se deja queda en SU carpeta
         pending = list(old.pending) if old is not None else []
         self.case = CaseFolder(d)
@@ -2925,6 +2939,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             "state": {k: getattr(st, k) for k in self._STATE_KEYS},
             "ui": {"in_f": self.in_f, "out_f": self.out_f, "segments": list(self.segments),
                    "scenes": list(self.scenes), "events": list(self.events), "meas": dict(self.meas),
+                   "src": self.meas_src.text(),
                    "t": self._target_time() or 0.0, "zoom": self.view._zoom, "pan": list(self.view._pan),
                    "rot": self.rot.currentIndex(), "adj": self._get_adjust()},
         }
@@ -2978,7 +2993,37 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self._drop_view(gone.get("view"))
             self._cur_doc = self.doc_tabs.currentIndex()
 
+    def _blank_counters(self):
+        """Fotograma, tiempo, Δ y tipo a cero: hasta que se sepan los del archivo nuevo no se enseñan los del
+        anterior (0.14.1)."""
+        self.frame_spin.blockSignals(True)
+        self.frame_spin.setValue(0)
+        self.frame_spin.blockSignals(False)
+        self.total_lbl.setText("/ –")
+        self.time_chip.setText("00:00:00.000")
+        self.time_chip.setToolTip("Tiempo desde el inicio del vídeo.\n\n" + explain("PTS"))
+        self.delta_chip.setText("Δ —")
+        self.type_chip.setText("—")
+        self.dup_chip.hide()
+        self.hud.setText("")
+        self._tick_sig = None
+
+    def _show_unreadable(self):
+        """El archivo abierto no se puede ver: ni imagen ni datos del anterior, y nada que exportar (0.14.1)."""
+        self.state.unreadable = True
+        try:
+            self.p.command("stop")
+        except Exception:
+            pass
+        self.view.loaded_path = None
+        self.view.set_blank(True)
+        self._blank_counters()
+        self._set_enabled(True)
+        self._update_status_chips()
+
     def _unload(self):
+        self.keep_work()
+        self._work_path = None
         for j in self._jobs:
             j.cancel()
         self._jobs = []
@@ -3008,6 +3053,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _load(self, path: str, restore: dict | None = None):
         if not path or not Path(path).is_file():
             return
+        self.keep_work()  # lo marcado en el archivo que se deja
+        self._work_path = None
         for j in self._jobs:
             j.cancel()
         self._jobs = []
@@ -3035,6 +3082,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.timeline.set_wave([], 0.0)
         self._schedule_wave()
         self.clear_measure()
+        self.meas_src.clear()
+        self._blank_counters()
         if self.compare_file:
             self.compare_file = None
             try:
@@ -3247,6 +3296,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.events = list(ui.get("events") or [])
         self.timeline.set_events([(a, b, self.EVENT_KINDS[k][1]) for a, b, k in self.events])
         self.meas = dict(ui.get("meas") or {"a": None, "b": None})
+        self.meas_src.setText(ui.get("src") or "")
+        if len(st.index):
+            self._work_path = st.path  # la pestaña ya trae lo suyo: no se vuelve a leer del caso
         self._update_measure()
         self.rot.setCurrentIndex(ui.get("rot") or 0)
         if ui.get("zoom") and not warm:
@@ -3279,15 +3331,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _submit_doc(self, fn, *args, priority, name, on_done=None, on_fail=None, on_progress=None,
                     delay_ms: int = 0):
-        """Trabajo ligado al documento visible: si al terminar ya se ve otro, el resultado se descarta."""
+        """Trabajo ligado al documento visible: si al terminar ya se ve otro, o la ventana se
+        ha cerrado (y con ella el reproductor), el resultado se descarta."""
         tag = self._doc_tag()
 
         def ok(res, tag=tag):
-            if tag == self._doc_tag() and on_done:
+            if tag == self._doc_tag() and on_done and not getattr(self, "_closing", False):
                 on_done(res)
 
         def ko(msg, tag=tag):
-            if tag == self._doc_tag() and on_fail:
+            if tag == self._doc_tag() and on_fail and not getattr(self, "_closing", False):
                 on_fail(msg)
         return self.sched.submit(fn, *args, priority=priority, tag=tag, name=name, on_done=ok, on_fail=ko,
                                  on_progress=(lambda v, tag=tag: tag == self._doc_tag() and on_progress(v))
@@ -3418,6 +3471,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             # sin ficha: lo que FFmpeg cree leer aquí no es de fiar, y al volver a la pestaña se examina otra vez
             self.state.info = None
             self._update_file_meta()
+            self._show_unreadable()
             self.state.changed.emit()
             self.offer_dvr(path, found)
             return
@@ -3439,6 +3493,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             toast(self, "Archivo más corto", f"Este archivo dura {human_time(dur)}: se muestra su final en lugar de "
                                              f"{human_time(ps)}.", level="accent")
         if info and "error" in info and not self.state.is_image:
+            self._show_unreadable()
             QMessageBox.warning(self, "Abrir", "FFmpeg no reconoce este archivo:\n" + info["error"])
             return
         self._after_probe()
@@ -3552,6 +3607,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             if self.modality == "analisis" and not self.state.analysis_error:
                 self._start_analysis(path)
         self._update_status_chips()
+        self._work_apply()
         self._verify_markers()
         self.state.changed.emit()
 
@@ -3646,6 +3702,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self.state.analysis = a
         level, text = self._show_analysis(a)
+        self._work_apply()
         self._verify_markers()
         self._update_range()
         self._refresh_segments()
@@ -3720,17 +3777,18 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     # ================================================================== reproducción
     def _set_enabled(self, on: bool):
         for wdg in (self.info_btn, self.exp_btn, self.edit_btn, self.transport, self.timeline, self.photo_btn):
-            wdg.setEnabled(on)
+            wdg.setEnabled(on and (wdg is self.info_btn or not self.state.unreadable))
         self._menu_state()
 
     def _menu_state(self):
         """Menús y panel lateral activos solo cuando tienen sentido (con archivo; vídeo o foto)."""
         has = bool(self.state.path)
-        vid = has and not self.state.is_image
+        bad = self.state.unreadable
+        vid = has and not self.state.is_image and not bad
         for act in getattr(self, "_file_acts", []):
             act.setEnabled(has)
         for act in getattr(self, "_video_acts", []):
-            act.setEnabled(vid)
+            act.setEnabled(vid or (bad and act.text().startswith("Crear copia legible")))
         if hasattr(self, "_audio_root"):
             self._audio_root.setEnabled(vid)
         # marcadores temporales y edición de vídeo: solo con un vídeo abierto (V02, V06)
@@ -4028,6 +4086,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         k = idx.prev_key(i - 1) if direction < 0 else idx.next_key(i + 1)
         if k is not None:
             self.goto_frame(k)
+
+    def _focus_video(self):
+        """Devuelve el teclado al vídeo: tras escribir en una casilla e Intro o Escape, I, O y las flechas vuelven a
+        actuar sobre él (0.14.1)."""
+        QTimer.singleShot(0, self.view.setFocus)  # después de que la casilla termine de atender la tecla
+
+    def _frame_typed(self):
+        if self._frame_edited:  # salir de la casilla sin haber escrito no mueve ni pausa el vídeo
+            self._frame_edited = False
+            self.goto_frame(self.frame_spin.value())
 
     def focus_frame_box(self):
         self.frame_spin.setFocus()
@@ -4400,7 +4468,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def keyPressEvent(self, e):
         k, mod = e.key(), e.modifiers()
         fw = QApplication.focusWidget()
-        if isinstance(fw, (QAbstractSpinBox, QLineEdit)) and k != Qt.Key_Escape:
+        if k == Qt.Key_Escape and isinstance(fw, (QAbstractSpinBox, QLineEdit)):
+            if fw is self.frame_spin:  # se descarta lo escrito
+                fw.blockSignals(True)
+                fw.setValue(max(0, self.current_frame()) if len(self.state.index) else 0)
+                fw.blockSignals(False)
+                self._frame_edited = False
+            self._focus_video()
+            e.accept()
+            return
+        if isinstance(fw, (QAbstractSpinBox, QLineEdit)):
             # una tecla que el campo de texto no usa (p. ej. «I» en la casilla de fotograma) no debe
             # marcar el tramo ni mover el vídeo
             e.accept()
@@ -4680,6 +4757,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return False
         if self.state.is_image:
             QMessageBox.information(self, APP_NAME, "Esta función es para vídeo. Para fotos use «Fotos».")
+            return False
+        if self.state.unreadable:
+            QMessageBox.information(self, APP_NAME, "Este archivo no se puede ver, así que no hay fotogramas que "
+                                                    "exportar, medir ni recortar.")
             return False
         if not len(self.state.index):
             self.ensure_index()
@@ -7095,8 +7176,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         lines += [f"<span style='color:{wcol}'>⚠ {w}</span>" for w in self.measure_warnings()]
         self.meas_out.setText("<br>".join(lines))
         if v["ms"]:
-            self.speed_out.setText(f"≈ {v['ms'] * 3.6:.1f} km/h  ·  {v['ms']:.2f} m/s (media, según los tiempos del "
-                                   "archivo)")
+            self.speed_out.setText(f"≈ {v['ms'] * 3.6:.1f} km/h  ·  {v['ms']:.2f} m/s\n(media, según los tiempos "
+                                   "del archivo)")
         else:
             self.speed_out.setText("Indique la distancia para calcular la velocidad")
 
@@ -7307,6 +7388,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                                                    "exporte ahora el registro (Caso > Registro de custodia)."))
         if self.isFullScreen():
             self.toggle_fullscreen()
+        self.keep_work()
         self.save_session()
         from .services import guard
         guard.remove_provider(getattr(self, "_guard_provider", None))
