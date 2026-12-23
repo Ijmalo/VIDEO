@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.14.1"
+NOVEDADES_VERSION = "0.15.0"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -55,15 +55,29 @@ SECTIONS: list[tuple[str, str, str]] = [
      <p>En Archivo &gt; «Al cambiar de archivo, empezar en» se elige si el siguiente archivo empieza al principio,
      donde se dejó o en el mismo tiempo que el anterior.</p>"""),
 
+    ("Dónde está cada cosa: los menús", "menús menú barra dónde está ver reproducir analizar comparar editar exportar",
+     """<ul><li><b>Archivo</b>: abrir, carpetas, pestañas y ficha técnica. <b>Edición</b>: deshacer y rehacer.</li>
+     <li><b>Ver</b>: modo, paneles, zoom, lupa, proporción de la imagen, línea de tiempo, tema y rendimiento.</li>
+     <li><b>Reproducir</b>: velocidad, ir a un fotograma o a un tiempo, saltos, capítulos, repetir y marcadores.</li>
+     <li><b>Analizar</b>: medir velocidad o tiempo, cambios de escena, imagen negra o congelada, silencios y saltos de
+     tiempo.</li>
+     <li><b>Comparar</b>: original y ajustada, con otro vídeo o cámaras sincronizadas.</li>
+     <li><b>Editar vídeo</b> y <b>Exportar</b>: lo mismo que los botones de la barra superior.</li>
+     <li><b>Audio</b> y, en Pericial, <b>Caso</b>.</li></ul>
+     <p>En modo Ver no aparecen Analizar, Comparar, Editar vídeo ni Exportar. Si no encuentra algo, Ctrl+Mayús+P lo
+     busca por su nombre: por ejemplo, «velocidad» o «negra».</p>"""),
+
     ("Reproducir y moverse por el vídeo", "reproducir pausa espacio fotograma flechas jkl velocidad saltar",
      """<ul><li><b>Espacio</b>: reproducir o pausar. Funciona siempre que la ventana esté delante, aunque haya
      pulsado antes en la lista de archivos o en un botón (salvo mientras escribe en un campo de texto).</li>
-     <li><b>← / →</b>: fotograma anterior o siguiente. <b>Mayús + ← / →</b>: salto grande (se ajusta en Ver &gt;
-     Navegar). <b>Ctrl + ← / →</b>: fotograma clave anterior o siguiente. <b>↑ / ↓</b>: un segundo.</li>
+     <li><b>← / →</b>: fotograma anterior o siguiente. <b>Mayús + ← / →</b>: salto grande (se ajusta en
+     Reproducir &gt; Salto con Mayús + flecha). <b>Ctrl + ← / →</b>: fotograma clave anterior o siguiente. <b>↑ / ↓</b>: un segundo.</li>
      <li><b>J / K / L</b>: como en los editores de vídeo. L adelante (cada pulsación dobla la velocidad), J
      hacia atrás, K pausa; con K pulsada, J y L van fotograma a fotograma.</li>
      <li><b>Inicio / Fin</b>: primer y último fotograma. <b>Ctrl+G</b>: ir a un fotograma por su número
      (Intro va a él y Escape lo deja como estaba; con las dos, las teclas vuelven a ser del vídeo).</li>
+     <li><b>Ir a un tiempo</b>: Ctrl+Mayús+G, o un clic en el tiempo de la barra inferior. Se puede escribir
+     12:35, 1:02:03,5, 75 (segundos) o 12m35s. Antes de ir se ve a qué fotograma corresponde.</li>
      <li>Con la lista de archivos activa, <b>↑ / ↓</b> pasan de un archivo a otro; las demás teclas son del vídeo.</li>
      <li>La <b>rueda Jog</b> de la barra inferior se arrastra a izquierda o derecha (cada 8 píxeles, un
      fotograma).</li>
@@ -117,11 +131,27 @@ SECTIONS: list[tuple[str, str, str]] = [
      vídeo, su primer fotograma vuelve a preguntar. Nunca escribe encima de una imagen anterior.</li>
      <li><b>Todos los fotogramas como imágenes</b> (Exportar &gt;): el vídeo entero o el tramo, con un índice
      CSV con la huella de cada imagen.</li>
-     <li>También: tramo como GIF animado y hoja de contactos.</li></ul>"""),
+     <li>También: tramo como GIF animado y hoja de contactos.</li></ul>
+     <p>Si el vídeo no tiene los píxeles cuadrados, se crea además una copia con la proporción corregida: vea
+     «Proporción de la imagen».</p>
+     <p><b>Limpiar metadatos en todas las copias</b>, al final de cada menú, es una casilla: mientras esté marcada, todo
+     lo que se exporte sale sin EXIF, GPS ni fechas.</p>"""),
+
+    ("Proporción de la imagen", "proporción aspecto estirada achatada estrecha deformada 4:3 16:9 píxeles cuadrados círculo rueda",
+     """<p>Muchas cámaras de vigilancia guardan la imagen estrechada: por ejemplo, 704×576 píxeles que hay que ver a
+     1024×576. El programa la corrige en pantalla cuando el archivo lo indica. Si no lo indica, o lo indica mal, elija la
+     proporción en el panel derecho, pestaña <b>Imagen</b> &gt; Proporción, o en Ver &gt; Proporción de la imagen: 4:3,
+     16:9, 5:4, 3:2, píxeles cuadrados u otra que escriba.</p>
+     <p>Para comprobarla, busque algo redondo visto de frente, como una rueda o una señal: debe verse redondo.</p>
+     <p><b>Al exportar</b>, el fotograma original se guarda siempre tal como está en el archivo, y al lado una copia con
+     la proporción corregida; los datos se imprimen en esa copia. También salen corregidos el GIF, la hoja de contactos,
+     las anotaciones y la comparación de cámaras. Queda anotado en el registro.</p>
+     <p>La proporción elegida se guarda en el caso para cada vídeo. Al recodificar, la copia la lleva indicada. Un recorte
+     sin pérdida o un cambio de formato conservan la que diga el archivo original.</p>"""),
 
     ("Mejorar la imagen", "ajustes brillo contraste niveles curva nitidez gris girar panel derecho imagen",
      """<p>Panel derecho, pestaña <b>Imagen</b> (P muestra u oculta el panel): brillo, contraste, gamma,
-     saturación, niveles, curvas, nitidez, ecualizar, escala de grises, desentrelazar y girar.</p>
+     saturación, niveles, curvas, nitidez, ecualizar, escala de grises, desentrelazar, girar y proporción.</p>
      <p>Los ajustes solo cambian lo que se ve en pantalla. Al exportar se puede elegir aplicarlos en una copia
      «mejorada», que queda anotada como derivada. Ctrl+Alt+Z deshace el último cambio de ajustes. Ctrl+Alt+C
      compara original y ajustada; Ctrl+Alt+I muestra el histograma.</p>"""),
@@ -129,13 +159,15 @@ SECTIONS: list[tuple[str, str, str]] = [
     ("Ampliar y mover la imagen", "zoom ampliar lupa mover minimapa rueda",
      """<p>Rueda del ratón: ampliar hacia el puntero. Arrastrar: mover la imagen ampliada. Mayús + arrastrar:
      ampliar una zona. Doble clic o 0: ver la imagen completa. <b>Z</b>: lupa de píxeles reales (Alt + rueda
-     cambia su aumento). Con mucho aumento aparece un minimapa que indica qué parte se ve.</p>"""),
+     cambia su aumento). Con mucho aumento aparece un minimapa que indica qué parte se ve.</p>
+     <p><b>H</b> oculta los dos paneles para ver la imagen más grande; otra vez H los devuelve. Con Ctrl+B y P se
+     ocultan por separado el izquierdo y el derecho, y su borde se arrastra para cambiar el ancho.</p>"""),
 
-    ("Marcar sobre la imagen (flechas, textos, ocultaciones)", "marcas anotar flechas texto ocultar pixelar editor ctrl+mayús+e",
-     """<p>Botón «Marcar» de la barra o Ctrl+Mayús+E: abre el editor de marcas sobre la foto o el fotograma
+    ("Anotar la imagen (flechas, textos, ocultaciones)", "marcar marcas anotar flechas texto ocultar pixelar editor ctrl+mayús+e",
+     """<p>Botón «Anotar» de la barra o Ctrl+Mayús+E: abre el editor de anotaciones sobre la foto o el fotograma
      actual. Herramientas: flechas, textos, formas, numeración, medidas, ocultaciones (pixelar, desenfocar,
      tapar) y más. Ctrl+Z / Ctrl+Mayús+Z deshacen y rehacen dentro del editor.</p>
-     <p>Exportar (Ctrl+E dentro del editor) crea una copia nueva con las marcas; la imagen original no cambia.
+     <p>Exportar (Ctrl+E dentro del editor) crea una copia nueva con las anotaciones; la imagen original no cambia.
      El trabajo se guarda como borrador por si se cierra sin querer.</p>"""),
 
     ("Marcadores temporales", "marcadores marcador n momentos importantes panel marcadores",
@@ -146,7 +178,9 @@ SECTIONS: list[tuple[str, str, str]] = [
 
     ("Medir tiempos y distancias", "medir tiempo distancia velocidad a b medición",
      """<p>Teclas <b>A</b> y <b>B</b>: marcan dos puntos en el tiempo y se muestra cuánto pasa entre ellos (en
-     fotogramas y segundos). La pestaña <b>Medir</b> del panel derecho tiene las herramientas de medida.</p>
+     fotogramas y segundos). La pestaña <b>Medir</b> del panel derecho tiene las herramientas de medida; también se
+     abre con Analizar &gt; «Medir velocidad o tiempo entre dos fotogramas». A−1, A+1, B−1 y B+1 mueven cada punto un
+     fotograma.</p>
      <p><b>Velocidad media</b>: en Medir, escriba la distancia real entre los dos puntos. Los decimales se pueden
      escribir con punto o con coma: 25.5 y 25,5 son lo mismo. Compruebe siempre la cifra que queda en la casilla.</p>
      <p>Los puntos A y B, la distancia y su origen se guardan en el caso para cada vídeo y se recuperan al volver a
@@ -209,18 +243,21 @@ SECTIONS: list[tuple[str, str, str]] = [
      <b>registro de custodia</b>: quién hizo qué, cuándo, con qué archivo y con qué huella. Menú Caso o botón
      «Caso» de la barra (modo Pericial): nuevo caso, abrir otro, ver el registro, crear y verificar el
      manifiesto de derivados.</p>
+     <p><b>Registro de custodia</b> (Caso &gt; Registro de custodia…): una línea por operación con la fecha, qué se hizo,
+     con qué archivo y qué resultó. Al elegir una se ve debajo todo su detalle. El <b>PDF</b> lleva primero ese resumen
+     y después un anexo con rutas, huellas y órdenes, con la misma numeración. El <b>CSV</b> lleva todos los datos.</p>
      <p>El <b>modo privacidad</b> no guarda historial ni recientes. Lo marcado en cada vídeo (tramo, segmentos y
      medición) se conserva solo mientras el programa está abierto.</p>"""),
 
     ("Análisis y detección", "analizar escenas negro congelado silencios eventos vfr cadencia",
      """<p>En modo Pericial se analiza el archivo entero: índice exacto de fotogramas, cadencia real, saltos de
-     tiempo y fotogramas repetidos. En Ver &gt; se pueden detectar cambios de escena, imagen negra, imagen
-     congelada y, en Audio, silencios; todo aparece en la línea de tiempo y en la lista de eventos. Alt+Av Pág y Alt+Re Pág
+     tiempo y fotogramas repetidos. En el menú Analizar se pueden detectar cambios de escena, imagen
+     negra, imagen congelada y silencios; todo aparece en la línea de tiempo y en la lista de eventos. Alt+Av Pág y Alt+Re Pág
      saltan al cambio de escena siguiente o anterior.</p>"""),
 
     ("Deshacer y rehacer", "deshacer rehacer ctrl+z ctrl+mayús+z",
      """<p><b>Ctrl+Z</b> deshace y <b>Ctrl+Mayús+Z</b> rehace el último cambio de la ventana que está delante:
-     tramo, segmentos, marcadores, lista de archivos o, en el editor de marcas, las marcas. Si está escribiendo
+     tramo, segmentos, marcadores, lista de archivos o, en el editor de anotaciones, las anotaciones. Si está escribiendo
      en un campo de texto, primero deshace lo escrito en él. Los ajustes de imagen tienen su propio deshacer
      (Ctrl+Alt+Z).</p>"""),
 
@@ -233,13 +270,26 @@ SECTIONS: list[tuple[str, str, str]] = [
     ("Si algo va lento o falla", "lento rendimiento problema error aceleración hardware diagnóstico",
      """<p>Ver &gt; Rendimiento ajusta cuánto trabaja la aplicación en segundo plano. Ayuda &gt; Aceleración por
      hardware muestra qué hace la tarjeta gráfica. Ayuda &gt; Diagnóstico de rendimiento anota tiempos (sin
-     rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha guarda los
-     avisos de la sesión.</p>"""),
+     rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha muestra los
+     avisos de la sesión con su texto completo.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
-     "live photo dicom",
-     """<ul><li><b>Distancia mal leída</b>: en un equipo en español, escribir 25.5 metros se leía como 255 y la velocidad
+     "live photo dicom proporción menús paneles registro",
+     """<ul><li><b>Proporción de la imagen</b>: los vídeos de cámara con píxeles no cuadrados salían estrechados al exportar
+     un fotograma. Ahora se crea además una copia corregida, y se puede elegir la proporción si el archivo no la indica
+     bien. Vea «Proporción de la imagen».</li>
+     <li><b>Ir a un tiempo</b>: Ctrl+Mayús+G, o un clic en el tiempo.</li>
+     <li><b>Más sitio para la imagen</b>: paneles más estrechos, y la tecla <b>H</b> oculta los dos.</li>
+     <li><b>Menús ordenados</b>: Ver se reparte en Ver, Reproducir, Analizar y Comparar; Editar vídeo y Exportar están
+     también en la barra de menús. Vea «Dónde está cada cosa».</li>
+     <li><b>Registro de custodia</b>: se lee como un resumen de una línea por operación, con el detalle técnico
+     aparte.</li>
+     <li><b>«Marcar» se llama «Anotar»</b>, para no confundirlo con marcar un tramo o un marcador.</li>
+     <li><b>Detalles</b>: los nombres de la lista se leen mejor, los botones del tramo solo se activan cuando hay tramo,
+     y los avisos con problemas se leen enteros.</li></ul>
+     <p><b>De la 0.14.1</b></p>
+     <ul><li><b>Distancia mal leída</b>: en un equipo en español, escribir 25.5 metros se leía como 255 y la velocidad
      salía diez veces mayor. Ahora el punto y la coma valen lo mismo. Si midió velocidades con una versión anterior
      escribiendo la distancia con punto, compruébelas.</li>
      <li><b>Lo marcado ya no se pierde</b>: el tramo, los segmentos y la medición de cada vídeo se guardan en el caso y

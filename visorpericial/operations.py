@@ -811,6 +811,7 @@ class Processing:
     quality: str = "Del perfil"                      # VIDEO_QUALITY
     target_mb: float = 0.0                           # peso objetivo del archivo (MB); 0 = según la calidad
     audio_kbps: int = 0                              # 0 = la del perfil
+    sar: str = ""                                    # forma del píxel que se declara (proporción elegida a mano)
 
     def describe(self) -> dict:
         from dataclasses import asdict, fields
@@ -899,6 +900,8 @@ def build_filters(pr: Processing, tmp_dir: Path, trf: Path | None = None) -> tup
     a: list[str] = []
     if pr.deinterlace:
         v.append("bwdif=mode=send_frame")
+    if pr.sar:  # los píxeles no cambian: solo se corrige lo que el vídeo dice de su forma
+        v.append(f"setsar={pr.sar}")
     if pr.crop:
         w, h, x, y = pr.crop
         v.append(f"crop={w}:{h}:{x}:{y}")
@@ -1107,7 +1110,7 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
                     first_frame: int, gap: float, progress: Progress = None,
                     cancelled: Cancelled = None, count: int | None = None,
                     times: list[float] | None = None, stream_index: int | None = None, skip: int = 0,
-                    linear: bool = False) -> Result:
+                    linear: bool = False, filters: list[str] | None = None) -> Result:
     """Exporta los fotogramas del tramo (incluidos los extremos). Los archivos se nombran con el
     número de fotograma del vídeo original. Con `count` (nº de fotogramas del tramo) se extraen
     exactamente esos y se comprueba que han salido todos; `gap` como en export_frame.
@@ -1133,7 +1136,7 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
     else:
         seek = ["-ss", fmt_t(ss)]
         sel = [f"select=gte(n\\,{skip})"] if skip else []  # PTS repetidos: ver export_frame
-    sel += hdr_filters(src, stream_index)
+    sel += hdr_filters(src, stream_index) + list(filters or [])
     sel = ["-vf", ",".join(sel)] if sel else []
     # siempre el procesador: con la gráfica no era más rápido (cada fotograma vuelve a la memoria para
     # codificar el PNG) y así los píxeles son idénticos en cualquier equipo

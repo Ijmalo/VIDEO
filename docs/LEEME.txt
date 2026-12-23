@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.14.1 (prototipo)
+VISOR PERICIAL 0.15.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,24 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.15.0
+----------------------
+- PROPORCIÓN DE LA IMAGEN: muchas cámaras guardan los píxeles estrechados (704×576 que debe verse a 1024×576). En
+  pantalla se veía bien, pero el fotograma exportado salía deformado. Ahora se guarda el fotograma tal cual y,
+  además, una copia con la proporción corregida. Si el archivo no la indica bien, se elige en el panel Imagen o en
+  Ver > Proporción de la imagen, y se guarda en el caso para ese vídeo.
+- IR A UN TIEMPO: Ctrl/Cmd+Mayús+G, o clic en el tiempo. Acepta 12:35, 1:02:03,5, 75 o 12m35s y enseña a qué
+  fotograma va.
+- MÁS SITIO PARA LA IMAGEN: paneles más estrechos, y la tecla H oculta y devuelve los dos.
+- MENÚS ORDENADOS: Ver se reparte en Ver, Reproducir, Analizar y Comparar. Editar vídeo y Exportar están también en
+  la barra de menús. «Detectar silencios» pasa de Audio a Analizar.
+- REGISTRO DE CUSTODIA LEGIBLE: una línea por operación (fecha, qué se hizo, archivo y resultado) y el detalle
+  técnico aparte, en la ventana y en un anexo del PDF. No se deja fuera ningún dato; el CSV no cambia.
+- «MARCAR» SE LLAMA «ANOTAR»: flechas, textos y ocultaciones.
+- DETALLES: nombres de archivo más legibles en la lista; los botones del tramo solo se activan cuando hay tramo; los
+  avisos con problemas se leen enteros y la campana los muestra completos; A−1 y A+1 están junto a los puntos A y B;
+  «Limpiar metadatos» va al final de los menús y dice que afecta a todas las copias.
 
 Novedades de la 0.14.1
 ----------------------

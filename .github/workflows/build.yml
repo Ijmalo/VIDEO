@@ -93,6 +93,9 @@ jobs:
         run: |
           cp docs/LEEME.txt dist/LEEME.txt
           cd dist && ditto -c -k --sequesterRsrc --keepParent "Visor Pericial.app" "../VisorPericial-macOS-${{ matrix.arch }}.zip"
+      - name: Abrir archivos como lo hace el Finder
+        timeout-minutes: 8
+        run: ./scripts/check_open_macos.sh "dist/Visor Pericial.app"
       - uses: actions/upload-artifact@v4
         with:
           name: VisorPericial-macOS-${{ matrix.arch }}

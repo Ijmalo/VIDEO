@@ -1,4 +1,4 @@
-"""Editor «Añadir marcas» (F3/F4): flechas rectas y curvas, formas, dibujo libre, texto, llamadas, sellos,
+"""Editor «Anotar» (F3/F4): flechas rectas y curvas, formas, dibujo libre, texto, llamadas, sellos,
 regla, pixelado, desenfoque y cubierta opaca sobre la imagen corregida de una foto o un fotograma.
 
 - Se abre sin preguntar dónde guardar. El destino se pide al pulsar «Exportar copia».
@@ -1159,7 +1159,7 @@ class MarksEditor(QDialog):
         self.host, self.sel, self.cap, self.work = host, sel, cap, Path(work_dir)
         self.stamp_rows = stamp_rows
         self.case = host.case  # el registro va siempre al caso en que se empezó
-        self.setWindowTitle(f"Añadir marcas — {sel.label()} · caso «{Path(sel.case_root).name}»")
+        self.setWindowTitle(f"Anotar — {sel.label()} · caso «{Path(sel.case_root).name}»")
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setWindowFlag(Qt.WindowMaximizeButtonHint, True)
         self.settings = host.settings
@@ -2184,7 +2184,7 @@ class MarksEditor(QDialog):
 
     def closeEvent(self, e):
         if self.has_changes():
-            box = QMessageBox(QMessageBox.Question, "Añadir marcas",
+            box = QMessageBox(QMessageBox.Question, "Anotar",
                               "Hay cambios sin exportar ni guardar como borrador.", parent=self)
             save = box.addButton("Guardar borrador", QMessageBox.AcceptRole)
             discard = box.addButton("Descartar", QMessageBox.DestructiveRole)

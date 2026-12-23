@@ -6,7 +6,7 @@ import html
 from datetime import datetime
 
 from PySide6.QtCore import QMarginsF, QSizeF
-from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument
+from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument, QTextOption
 
 from . import APP_NAME, APP_VERSION, tools
 
@@ -15,19 +15,25 @@ def _esc(v) -> str:
     return html.escape(str(v if v is not None else "—"))
 
 
-def html_table(rows: list[tuple], headers: list[str]) -> str:
+def _cell(v) -> str:
+    return _esc(v).replace("\n", "<br>")
+
+
+def html_table(rows: list[tuple], headers: list[str], widths: tuple = (), alert: set | frozenset = frozenset()) -> str:
+    """`widths`: anchos de las columnas en %. `alert`: filas que se resaltan en rojo (por su posición)."""
+    size = [f" width='{w}%'" for w in widths] or [""] * len(headers)
     out = ["<table cellspacing='0' cellpadding='4' width='100%'>",
-           "<tr>" + "".join(f"<th>{_esc(h)}</th>" for h in headers) + "</tr>"]
+           "<tr>" + "".join(f"<th{s}>{_esc(h)}</th>" for h, s in zip(headers, size)) + "</tr>"]
     for n, r in enumerate(rows):
-        bg = " bgcolor='#f4f6f9'" if n % 2 else ""
-        out.append(f"<tr{bg}>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>")
+        bg = " bgcolor='#f8d0d0'" if n in alert else " bgcolor='#f4f6f9'" if n % 2 else ""
+        out.append(f"<tr{bg}>" + "".join(f"<td>{_cell(c)}</td>" for c in r) + "</tr>")
     out.append("</table>")
     return "\n".join(out)
 
 
 CSS = ("body{font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:10pt;color:#111}"
        "h1{font-size:16pt;margin-bottom:6px} h2{font-size:13pt;margin-top:18px;margin-bottom:6px;color:#1f3a68}"
-       "p{font-size:10pt} table{border-width:1px;border-style:solid;border-color:#c9ced8}"
+       "h3{font-size:10.5pt;margin-top:14px;margin-bottom:4px} p{font-size:10pt} table{border-width:1px;border-style:solid;border-color:#c9ced8}"
        "th{font-size:9.5pt;font-weight:bold;background-color:#e6e9ef;text-align:left;padding:4px}"
        "td{font-size:9.5pt;padding:4px;vertical-align:top}")
 
@@ -49,6 +55,10 @@ def write_pdf(html_body: str, dest: str, title: str) -> None:
     f.setPointSizeF(10)
     doc.setDefaultFont(f)
     doc.setDefaultStyleSheet(CSS)
+    # rutas, huellas y órdenes largas no tienen espacios: se parten donde haga falta en vez de salirse de la celda
+    opt = doc.defaultTextOption()
+    opt.setWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+    doc.setDefaultTextOption(opt)
     footer = (f"<p style='color:#666;font-size:8pt'>Generado con {APP_NAME} {APP_VERSION} · FFmpeg "
               f"{_esc(tools.ffmpeg_version())} · {datetime.now().astimezone().isoformat(timespec='seconds')}</p>")
     doc.setHtml(f"<html><body><h1>{_esc(title)}</h1>{html_body}{footer}</body></html>")

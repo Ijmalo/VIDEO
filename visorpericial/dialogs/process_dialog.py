@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
 
 from ..ui.decimal_spin import DecimalSpinBox
 from .. import media, operations as ops
+from ..services import aspect
 from .save import ask_file
 from ..glossary import explain
 from ..media import human_time
@@ -272,6 +273,7 @@ class ProcessDialog(QDialog):
             reverse=self.reverse.isChecked(),
             overlay=[k for k, cb in self.ov.items() if cb.isChecked()] or None,
             overlay_text=self.ov_text.text(), overlay_pos=self.ov_pos.currentText(), overlay_size=self.ov_size.value(),
+            sar=aspect.sar(self.state.info, getattr(self.parent(), "aspect", "")),
             start_offset=start or 0.0, start_frame=start_frame, file_name=Path(self.state.path).name,
             **self.qrows.values())
 

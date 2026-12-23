@@ -16,6 +16,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPushButton, QVBoxLayout)
 
+from .services import aspect
 from .ui import video_keys
 from .ui.feedback import toast
 
@@ -80,17 +81,23 @@ class CopyAdjustDialog(QDialog):
 
 class F6Mixin:
     # ================================================================== mediciones guardadas
-    def _build_measure_extras(self, lay):
-        """Fila de ajuste fino ±1 y lista de mediciones guardadas (en el panel Medir)."""
+    def _build_nudge_row(self, lay):
+        """Ajuste fino: mover los puntos A y B un fotograma."""
         row = QHBoxLayout()
+        self.nudge_btns = {"a": [], "b": []}
         for key in ("a", "b"):
             for d in (-1, 1):
                 b = QPushButton(f"{key.upper()}{d:+d}")
                 b.setToolTip(f"Mover el punto {key.upper()} un fotograma {'atrás' if d < 0 else 'adelante'}")
                 b.clicked.connect(lambda _=False, k=key, d=d: self.nudge_measure(k, d))
                 b.setFocusPolicy(Qt.TabFocus)
+                b.setEnabled(False)  # hasta que se marque el punto
+                self.nudge_btns[key].append(b)
                 row.addWidget(b)
         lay.addLayout(row)
+
+    def _build_measure_extras(self, lay):
+        """Lista de mediciones guardadas (en el panel Medir)."""
         # etiquetas fijas encima de cada campo (U10): el texto de ayuda dentro del campo se cortaba en un panel
         # estrecho y desaparecía al escribir
         from PySide6.QtWidgets import QLabel
@@ -162,7 +169,7 @@ class F6Mixin:
         measured = self.meas["a"] is not None or self.meas["b"] is not None or self.dist.value() > 0
         return {"in": mark(self.in_f), "out": mark(self.out_f), "segments": [s for s in segs if all(s)],
                 "a": mark(self.meas["a"]), "b": mark(self.meas["b"]),
-                "dist": self.dist.value(),
+                "dist": self.dist.value(), "aspect": self.aspect,
                 "src": self.meas_src.text().strip() if measured else ""}
 
     def keep_work(self):
@@ -198,6 +205,7 @@ class F6Mixin:
             segs = [(frame(x), frame(y)) for x, y in w.get("segments") or []]
             meas = {"a": frame(w.get("a")), "b": frame(w.get("b"))}
             dist, src = float(w.get("dist") or 0.0), str(w.get("src") or "")
+            asp = str(w.get("aspect") or "")
         except (TypeError, ValueError, IndexError):
             toast(self, "Tramos y mediciones", "Lo guardado de este archivo no se puede leer.", level="warn")
             return
@@ -205,10 +213,11 @@ class F6Mixin:
         self._refresh_segments()
         self._update_range()
         self.dist.setValue(dist)
+        self.set_aspect(asp if asp == aspect.SQUARE or aspect.parse(asp) else "")
         self.meas_src.setText(src)
         self._update_measure()
         what = [t for t, on in (("tramo", in_f is not None or out_f is not None), ("segmentos", segs),
-                                ("medición", meas["a"] is not None or meas["b"] is not None or dist)) if on]
+                                ("medición", meas["a"] is not None or meas["b"] is not None or dist), ("proporción", self.aspect)) if on]
         self.statusBar().showMessage(f"Recuperado lo marcado en este archivo: {', '.join(what)}", 6000)
 
     def _refresh_meas_list(self):

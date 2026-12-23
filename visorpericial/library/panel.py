@@ -8,13 +8,13 @@ from __future__ import annotations
 from pathlib import Path
 
 from PySide6.QtCore import QItemSelectionModel, QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QHeaderView,
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
                                QLabel, QLineEdit, QListView, QMenu, QMessageBox, QPushButton, QStackedWidget,
                                QTableView, QToolButton, QVBoxLayout, QWidget)
 
 from .. import media, privacy
 from ..ui import video_keys
-from .media_list import FILTERS, STATUSES, MediaEntry, MediaFilterProxy, MediaListModel, scan
+from .media_list import COLUMNS, FILTERS, STATUSES, MediaEntry, MediaFilterProxy, MediaListModel, scan
 from .thumbs import ThumbCache
 
 
@@ -59,6 +59,8 @@ class FilesPanel(QWidget):
         self.proxy.layoutChanged.connect(self._update_pos)
         self.proxy.rowsInserted.connect(self._update_pos)
         self.proxy.modelReset.connect(self._update_pos)
+        for sig in (self.proxy.rowsInserted, self.proxy.rowsRemoved, self.proxy.modelReset):
+            sig.connect(self._fit_name)
         self.setAcceptDrops(True)
 
     # ------------------------------------------------------------------ interfaz
@@ -76,7 +78,7 @@ class FilesPanel(QWidget):
             b.clicked.connect(fn)
             top.addWidget(b)
             return b
-        self.open_dir_btn = tb("Abrir carpeta", "Muestra las fotos y vídeos de una carpeta", lambda: self.choose_folder())
+        self.open_dir_btn = tb("Carpeta", "Abrir una carpeta y mostrar sus fotos y vídeos", lambda: self.choose_folder())
         self.add_btn = tb("Añadir…", "Añadir archivos o una carpeta a la lista", self._add_menu)
         self.more_btn = tb("⋯", "Guardar o abrir la lista, refrescar, vaciar", self._more_menu)
         # en un panel estrecho los botones con texto pasan a icono (con su nombre en la ayuda) en lugar de
@@ -123,8 +125,14 @@ class FilesPanel(QWidget):
         self.table.sortByColumn(0, Qt.AscendingOrder)
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(24)
-        self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.table.setTextElideMode(Qt.ElideMiddle)  # lo que distingue dos grabaciones suele ir al final del nombre
+        head = self.table.horizontalHeader()
+        head.setStretchLastSection(True)
+        self._name_w = None  # ancho del nombre elegido a mano; None = todo lo que quepa junto a la duración
+        fm = self.table.fontMetrics()
+        for c, longest in ((2, "00:00:00"), (3, "0000.0 MB"), (4, "0000-00-00 00:00")):
+            self.table.setColumnWidth(c, max(fm.horizontalAdvance(longest), fm.horizontalAdvance(COLUMNS[c]) + 8) + 16)
+        head.sectionResized.connect(self._name_resized)
         self.table.setShowGrid(False)
         self.table.setWordWrap(False)
         self.table.setIconSize(QSize(16, 16))
@@ -204,8 +212,28 @@ class FilesPanel(QWidget):
             self.thumbs.cancel_all()
             self.stack.setCurrentWidget(self.table)
             for c in range(1, self.model.columnCount()):
-                self.table.setColumnHidden(c, mode == "compacta")
+                # el tipo no se muestra: lo dice el icono de cada archivo (0.15.0)
+                self.table.setColumnHidden(c, mode == "compacta" or c == 1)
+            self._fit_name()
         self.select_id(self.current_id, scroll=True)
+
+    def _fit_name(self, *_):
+        """El nombre ocupa lo que deja la duración, o toda la lista si es largo; el resto de datos se ve desplazándola.
+        Antes se repartían el sitio entre todas las columnas y el nombre quedaba en «cam…»."""
+        if self.table.isColumnHidden(2):  # vista compacta: solo el nombre (la última visible se estira sola)
+            return
+        view = self.table.viewport().width()
+        fm = self.table.fontMetrics()
+        longest = sorted((e.name for e in self.model.entries), key=len)[-5:]
+        need = max((fm.horizontalAdvance(n) for n in longest), default=0) + 16 + 24  # con su icono
+        w = self._name_w or max(140, min(view, max(need, view - self.table.columnWidth(2))))
+        self._fitting = True
+        self.table.setColumnWidth(0, w)
+        self._fitting = False
+
+    def _name_resized(self, section: int, _old: int, new: int):
+        if section == 0 and not getattr(self, "_fitting", False) and QApplication.mouseButtons() & Qt.LeftButton:
+            self._name_w = new  # lo arrastró el usuario: se respeta
 
     def active_view(self) -> QAbstractItemView:
         return self.stack.currentWidget()
@@ -250,6 +278,7 @@ class FilesPanel(QWidget):
         m.addAction("Abrir lista…", self.load_list_dialog)
         m.addSeparator()
         m.addAction("Ordenar por nombre (orden natural)", self.sort_natural)
+        m.addAction("Ordenar por tipo (fotos y vídeos)", lambda: self.table.sortByColumn(1, Qt.AscendingOrder))
         m.addAction("Vaciar la lista", self.clear_list)
         m.exec(self.more_btn.mapToGlobal(self.more_btn.rect().bottomLeft()))
 
@@ -682,6 +711,8 @@ class FilesPanel(QWidget):
         from PySide6.QtCore import QEvent
         views = {self.table.viewport(): self.table, self.icons.viewport(): self.icons}
         v = views.get(obj)
+        if v is self.table and ev.type() == QEvent.Resize:
+            self._fit_name()
         if v is not None and ev.type() in (QEvent.DragEnter, QEvent.DragMove) and (
                 ev.mimeData().hasFormat(MediaListModel.MIME) or ev.mimeData().hasUrls()):
             ev.setDropAction(Qt.MoveAction if ev.mimeData().hasFormat(MediaListModel.MIME) else Qt.CopyAction)
