@@ -110,6 +110,7 @@ def main():
 
     from . import APP_ID, APP_NAME
     from .paths import IS_MAC
+    from .ui.application import VisorApplication
 
     fmt = QSurfaceFormat()
     if IS_MAC:
@@ -118,7 +119,7 @@ def main():
     fmt.setSwapInterval(1)
     QSurfaceFormat.setDefaultFormat(fmt)
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
-    app = QApplication(sys.argv)
+    app = VisorApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
     app.setStyle("Fusion")
@@ -129,8 +130,6 @@ def main():
     f.setPixelSize(_theme.FONT_M)
     app.setFont(f)
     install_translations(app)
-    from .ui import fit as ui_fit
-    ui_fit.install(app)  # ningún diálogo mayor que la pantalla (U03)
     from PySide6.QtGui import QIcon
     app_icon = Path(__file__).resolve().parent / "icons" / "app.png"
     if app_icon.is_file():
@@ -141,9 +140,10 @@ def main():
         os.environ["LC_NUMERIC"] = "C"
 
     from .mainwindow import MainWindow
-    initial = sys.argv[1] if len(sys.argv) > 1 else None
-    w = MainWindow(initial)
+    # todos los archivos indicados, no solo el primero (0.13.4)
+    w = MainWindow([a for a in sys.argv[1:] if not a.startswith("-")] or None)
     w.show()
+    app.set_open_handler(w.open_from_system)
     sys.exit(app.exec())
 
 

@@ -5,11 +5,12 @@ import os
 import re
 import shutil
 import tempfile
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QObject, QPoint, QSettings, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QAction, QActionGroup, QDesktopServices, QFont, QFontMetrics, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (QAbstractSpinBox, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDockWidget,
                                QDoubleSpinBox,
@@ -56,7 +57,7 @@ SHORTCUTS = [
                       ("Mayús + ← / →", "Salto grande atrás / adelante (10 fotogramas; Ver ▸ Navegar)"),
                       (f"{MOD} + ← / →", "Fotograma clave anterior / siguiente"),
                       ("↑ / ↓", "1 segundo adelante / atrás"), ("Inicio / Fin", "Primer / último fotograma"),
-                      ("Re Pág / Av Pág", "Cambio de escena anterior / siguiente"),
+                      ("Alt + Re Pág / Av Pág", "Cambio de escena anterior / siguiente"),
                       (f"{MOD}+G", "Ir a un fotograma"), ("M", "Silenciar"),
                       ("J / K / L", "Atrás / pausa / adelante (cada pulsación dobla la velocidad; con K pulsada, "
                                     "fotograma a fotograma)"),
@@ -88,7 +89,7 @@ SHORTCUTS = [
                          (f"{MOD}+Alt+E", "Exportar fotograma como el anterior (mismas opciones y carpeta)"),
                          ("Botón derecho en la línea de tiempo", "Marcar inicio o final, recortar, exportar"),
                          (f"{MOD}+K", "Recortar sin pérdida"), (f"{MOD}+Mayús+E", "Añadir marcas a la imagen"),
-                         (f"{MOD}+Mayús+← / →", "Archivo anterior / siguiente de la lista"),
+                         (f"Re Pág / Av Pág o {MOD}+Mayús+← / →", "Archivo anterior / siguiente de la lista"),
                          (f"{MOD}+Mayús+P", "Buscar cualquier comando"), (f"{MOD}+Alt+T", "Centro de tareas"),
                          (f"{MOD}+Alt+K", "Gestor de casos"), ("?", "Esta lista de atajos"),
                          ("F1", "Ayuda de la aplicación (con buscador)")]),
@@ -389,14 +390,15 @@ def _section(text: str) -> QLabel:
 
 
 class MainWindow(QMainWindow, F6Mixin, F7Mixin):
-    def __init__(self, initial: str | None = None):
+    _recentChecked = Signal(object)  # recientes que ya no están (se comprueban en otro hilo)
+
+    def __init__(self, initial: str | list[str] | None = None):
         super().__init__()
+        self._recentChecked.connect(self._recent_checked, Qt.QueuedConnection)
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._init_undo()
         self.settings = QSettings(str(config_dir() / "settings.ini"), QSettings.IniFormat)
-        from .ui import fit as ui_fit
-        ui_fit.install()  # ningún diálogo mayor que la pantalla (U03)
         theme.set_density(str(self.settings.value("ui/density", "normal")))
         theme.apply_theme(QApplication.instance(), self.settings.value("theme", "oscuro"))
         ops.MODE = "pericial" if self.settings.value("work_mode", "rapido") == "pericial" else "rapido"
@@ -498,7 +500,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._set_enabled(False)
         self._refresh_welcome()
         if initial:
-            QTimer.singleShot(200, lambda: self._open_many([initial]))
+            QTimer.singleShot(200, lambda: self._open_many([initial] if isinstance(initial, str)
+                                                               else list(initial)))
+        self._install_filters()
+
+    def _install_filters(self):
+        """Filtros de eventos de toda la aplicación. Van al final, con la ventana ya construida: montarla genera
+        unos 18.000 eventos y cada uno pasaba por ellos en Python (un tercio del arranque; 0.13.5)."""
+        from .ui import fit, undo_keys
+        fit.install()  # ningún diálogo mayor que la pantalla (U03)
+        # Espacio = reproducir/pausa en toda la ventana, tenga el foco quien lo tenga (la lista de archivos o un
+        # botón se lo quedaban), salvo mientras se escribe en un campo de texto (0.13.0)
+        self._space_filter = undo_keys.add_key_filter(SpaceKeyFilter(self))
+        self._undo_keys = undo_keys.install(self, self.undo_any, self.redo_any)
 
     # ================================================================== reproductores (uno por pestaña)
     MAX_PLAYERS = 8
@@ -547,6 +561,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             old.player.pause = True
             if getattr(self, "compare_file", None):
                 old.player["lavfi-complex"] = ""  # la comparación es de la pestaña que se deja
+                # sin la composición, ese reproductor se queda sin imagen: al volver se carga de nuevo el
+                # archivo en su punto (0.13.4: la pestaña quedaba en negro)
+                old.loaded_path = None
         except Exception:
             pass
         old.set_magnifier(False)
@@ -623,11 +640,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # ocultar un panel; auditoría 0.11.1, U-02)
         from .ui.feedback import ToastAnchorWatcher
         self.video_area.installEventFilter(ToastAnchorWatcher(self))
-        # Espacio = reproducir/pausa en toda la ventana, tenga el foco quien lo tenga (la lista de archivos o un
-        # botón se lo quedaban), salvo mientras se escribe en un campo de texto (0.13.0)
-        from .ui import undo_keys
-        self._space_filter = undo_keys.add_key_filter(SpaceKeyFilter(self))
-        self._undo_keys = undo_keys.install(self, self.undo_any, self.redo_any)
         self.video_area.setObjectName("videoArea")
         self.video_area.setAttribute(Qt.WA_StyledBackground, True)
         grid = QGridLayout(self.video_area)
@@ -689,7 +701,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._overlay_wait = False
         # Los codificadores por hardware se buscan al arrancar, en segundo plano, para que los
         # perfiles por hardware salgan los primeros (y por defecto) al exportar.
-        jobs.start(lambda progress=None, cancelled=None: ops.register_hw_presets())
+        # Esperan a que la ventana ya se vea (0.13.5): son varios FFmpeg que competían con el arranque. Si antes se
+        # abre un diálogo que los necesita, él mismo los busca.
+        QTimer.singleShot(1500, self, lambda: jobs.start(
+            lambda progress=None, cancelled=None: ops.register_hw_presets()))
         from .services import perf as _perf
         self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)
@@ -952,6 +967,34 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         sa.setWidget(w)
         return sa
 
+    def _check_recent(self, paths: list[str]):
+        if not paths or getattr(self, "_recent_checking", False):
+            return
+        self._recent_checking = True
+        sig = self._recentChecked
+
+        def look():
+            gone = {p for p in paths if not os.path.isfile(p)}
+            try:
+                sig.emit(gone)
+            except RuntimeError:  # la ventana ya se cerró
+                pass
+        # hilo «daemon» y no jobs.start: si la unidad de red no contesta, no retrasa el cierre del programa
+        threading.Thread(target=look, name="recientes", daemon=True).start()
+
+    def _open_recent(self, path: str):
+        if Path(path).is_file():
+            self.open_file(path)
+        else:
+            self.statusBar().showMessage(f"No se encuentra el archivo: {Path(path).name}", 5000)
+            self._check_recent(self._recent())
+
+    def _recent_checked(self, gone: set):
+        self._recent_checking = False
+        if not getattr(self, "_closing", False) and gone != self._recent_gone:
+            self._recent_gone = gone
+            self._refresh_welcome()
+
     def _refresh_welcome(self):
         while self.recent_box.count():
             it = self.recent_box.takeAt(0)
@@ -961,7 +1004,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 old.setParent(None)
                 old.deleteLater()
         priv = self.privacy_mode()
-        recent = [] if priv else [r for r in self._recent() if Path(r).is_file()][:6]
+        # si los archivos siguen ahí se mira en segundo plano: un reciente en una unidad de red desconectada
+        # podía parar el arranque varios segundos (0.13.4). Los que falten se quitan en cuanto se sabe.
+        gone = self.__dict__.setdefault("_recent_gone", set())
+        allr = [] if priv else self._recent()
+        recent = [r for r in allr if r not in gone][:6]
+        self._check_recent(allr)
         if priv:
             lab = QLabel("Modo privacidad: los archivos recientes no se muestran.")
             lab.setObjectName("muted")
@@ -978,7 +1026,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
             b.setToolTip(r)
             b.setStyleSheet("text-align:left")
-            b.clicked.connect(lambda _=False, path=r: self.open_file(path))
+            b.clicked.connect(lambda _=False, path=r: self._open_recent(path))
             self.recent_box.addWidget(b)
         # en modo privacidad, sin rutas a la vista (al compartir pantalla): solo el nombre del caso (U09)
         self.welcome_case.setText(Path(str(self.case.root)).name if priv else str(self.case.root))
@@ -1174,6 +1222,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.case_btn.setPopupMode(QToolButton.InstantPopup)
         self._case_tb = tb.addWidget(self.case_btn)  # solo en Pericial (en Editar no hay caso a la vista)
 
+        # orden en que los botones pasan a solo icono cuando no caben (0.13.4)
+        self._tb_shrink = [self.batch_btn, self.info_btn, self.mark_btn, self.case_btn, self.edit_btn, self.exp_btn,
+                           self.photo_btn, self.open_btn] + list(self.mode_btns.values())
+        self._style_toolbar_ext()
+
         # paneles y atajos
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
@@ -1235,7 +1288,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         need += self.style().pixelMetric(QStyle.PM_ScrollBarExtent) + 4
         # mínimo moderado (no obliga a la ventana a ser más ancha que la pantalla); si el panel queda más
         # estrecho que su contenido aparece la barra horizontal, nunca se corta
-        self.dock.setMinimumWidth(min(max(300, need), 320))
+        self.dock.setMinimumWidth(min(max(300, need), 340))
         self.dock.setMaximumWidth(16777215)
         if self.dock.isVisible() and self.dock.width() < need:
             free = self.centralWidget().width() - self.centralWidget().minimumSizeHint().width()
@@ -1252,8 +1305,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         dock.setObjectName("left_dock")
         dock.setTitleBarWidget(QWidget())
         dock.setFeatures(QDockWidget.NoDockWidgetFeatures)
-        icons = {"foto": theme.icon("file-image", size=16), "video": theme.icon("file-video", size=16)}
-        self.files = FilesPanel(self.sched, self.settings, self, icon_fn=lambda e: icons.get(e.kind))
+        # se pide cada vez (theme.icon la guarda): así cambia con el tema
+        self.files = FilesPanel(self.sched, self.settings, self, icon_fn=lambda e: theme.icon(
+            "file-image" if e.kind == "foto" else "file-video", size=16))
         self.files.openRequested.connect(self.open_entry)
         self.markers_panel = MarkersPanel(self)
         self.markers_panel.addRequested.connect(self.add_marker)
@@ -1586,7 +1640,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _page(self) -> tuple[QWidget, QVBoxLayout]:
         w = QWidget()
         lay = QVBoxLayout(w)
-        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setContentsMargins(8, 12, 8, 12)
         lay.setSpacing(8)
         return w, lay
 
@@ -1625,6 +1679,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         w, lay = self._page()
         lay.addWidget(_section("Ajustes (solo en pantalla)"))
         arow = QHBoxLayout()
+        arow.setSpacing(4)
         self.auto_frame_btn = QPushButton("Auto: este fotograma")
         self.auto_frame_btn.setIcon(theme.icon("sparkles"))
         self.auto_frame_btn.setProperty("iconName", "sparkles")
@@ -2130,8 +2185,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         v.addAction("Terminar comparación", self.end_compare)
         v.addSeparator()
         v.addAction("Detectar cambios de escena", self.detect_scenes)
-        v.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "PgDown")
-        v.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "PgUp")
+        v.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "Alt+PgDown")
+        v.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "Alt+PgUp")
         v.addAction("Detectar imagen negra", lambda: self.detect_events("black"))
         v.addAction("Detectar imagen congelada", lambda: self.detect_events("freeze"))
         v.addAction("Lista de eventos detectados…", self.show_events)
@@ -2204,13 +2259,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # Acciones que necesitan un archivo abierto, y las que solo tienen sentido con vídeo
         self._audio_root = a
         need_file = {"Cerrar pestaña", "Ficha técnica", "Verificar integridad del original", "Ampliar", "Reducir",
-                     "Ver la imagen completa", "Lupa de píxeles reales"}
+                     "Ver la imagen completa", "Lupa de píxeles reales",
+                     "Archivo siguiente de la lista", "Archivo anterior de la lista"}  # también con fotos (0.13.4)
         video_only = {"Ir a fotograma…", "Fotograma clave anterior", "Fotograma clave siguiente",
                       "Línea de tiempo completa", "Comparar con otro vídeo…", "Terminar comparación",
                       "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
                       "Detectar imagen negra", "Detectar imagen congelada", "Lista de eventos detectados…",
-                      "Capítulo siguiente", "Capítulo anterior", "Subtítulos",
-                      "Archivo siguiente de la lista", "Archivo anterior de la lista"}
+                      "Capítulo siguiente", "Capítulo anterior", "Subtítulos"}
         self._file_acts, self._video_acts = [], []
         for menu in (m, v):
             for act in menu.actions():
@@ -2272,6 +2327,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.avisos_btn.clicked.connect(self.show_avisos)
         sb.messageChanged.connect(self._status_to_avisos)  # los mensajes de la barra también quedan anotados
         sb.addPermanentWidget(self.avisos_btn)
+        self.hw_lbl.setContentsMargins(0, 0, 8, 0)  # que el texto no quede pegado al borde de la ventana
         sb.addPermanentWidget(self.hw_lbl)
         self._update_case_lbl()
         self._update_status_chips()
@@ -2423,11 +2479,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def _markers_undo_note(self):
         """Los cambios de marcadores (añadir, borrar, renombrar, clasificar) se detectan aquí, vengan de donde
         vengan, comparando con el estado anterior."""
-        from dataclasses import asdict
         now = self._markers_snapshot()
         prev = self._mk_prev
         self._mk_prev = now
-        if prev is None or self._undo_busy or [asdict(m) for m in prev] == [asdict(m) for m in now]:
+
+        def by_hand(ms):  # sin lo que MarkerStore.verify completa solo al conocerse la huella o el índice exacto:
+            # eso creaba un paso «Editar marcador» que nadie había hecho y pedía un Ctrl+Z de más (0.13.5)
+            return [(m.id, m.path, m.t, m.name, m.category, m.color, m.comment) for m in ms]
+        if prev is None or self._undo_busy or by_hand(prev) == by_hand(now):
             return
         label = ("Añadir marcador" if len(now) > len(prev) else "Borrar marcador" if len(now) < len(prev)
                  else "Editar marcador")
@@ -2476,12 +2535,52 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def set_theme(self, name: str):
         self.settings.setValue("theme", name)
         theme.apply_theme(QApplication.instance(), name)
-        for b in self.findChildren(QToolButton) + self.findChildren(QPushButton):
-            ic = b.property("iconName")
-            if ic:
-                b.setIcon(theme.icon(ic, "#ffffff" if b.objectName() in ("play", "primary") else None))
+        theme.refresh_icons(self)
+        self._style_toolbar_ext()
         self.timeline.update()
         self._refresh_welcome()
+
+    def _style_toolbar_ext(self):
+        """El botón «más» de la barra (sale cuando algo no cabe) lleva nuestro icono: el de Qt no se veía."""
+        for b in self.toolbar.findChildren(QToolButton, "qt_toolbar_ext_button"):
+            b.setIcon(theme.icon("chevrons-right", size=12))
+            b.setToolTip("Más botones de la barra")
+
+    def _fit_toolbar(self):
+        """Los botones con texto pasan a solo icono, de uno en uno, hasta que cabe toda la barra: antes los
+        últimos (Exportar, En lote, Caso, paneles y ayuda) desaparecían en ventanas estrechas (0.13.4)."""
+        tb = getattr(self, "toolbar", None)
+        if tb is None or not hasattr(self, "_tb_shrink") or getattr(self, "_tb_fitting", False):
+            return
+        # visibles según el modo (no según isHidden: la propia barra oculta los que no le caben)
+        on = {id(tb.widgetForAction(a)) for a in tb.actions() if a.isVisible()}
+        shown = [b for b in self._tb_shrink if id(b) in on or b in self.mode_btns.values()]
+        # anchos de cada botón con y sin texto (se miden una vez por densidad)
+        cache = self.__dict__.setdefault("_tb_widths", {})
+        self._tb_fitting = True
+        try:
+            for b in shown:
+                k = (id(b), theme.DENSITY)
+                if k not in cache:
+                    st = b.toolButtonStyle()
+                    b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+                    b.ensurePolished()
+                    small = b.sizeHint().width()
+                    b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+                    cache[k] = (small, b.sizeHint().width())
+                    b.setToolButtonStyle(st)
+            now = sum(cache[(id(b), theme.DENSITY)][b.toolButtonStyle() != Qt.ToolButtonIconOnly] for b in shown)
+            full = sum(cache[(id(b), theme.DENSITY)][1] for b in shown)
+            over = tb.sizeHint().width() - now + full - tb.width()
+            for b in shown:
+                small, big = cache[(id(b), theme.DENSITY)]
+                want = Qt.ToolButtonIconOnly if over > 0 else Qt.ToolButtonTextBesideIcon
+                if over > 0:
+                    over -= big - small
+                if b.toolButtonStyle() != want:
+                    b.setToolButtonStyle(want)
+        finally:
+            self._tb_fitting = False
 
     def _toggle_hud(self, on: bool):
         self.settings.setValue("hud", on)
@@ -2495,6 +2594,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        self._fit_toolbar()
         from .ui.feedback import _relayout
         _relayout(self)
         too_big = False
@@ -2638,7 +2738,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if self.privacy_mode():
             menu.addAction("Modo privacidad: recientes ocultos").setEnabled(False)
             return
-        rec = [r for r in self._recent() if Path(r).is_file()]
+        gone = self.__dict__.setdefault("_recent_gone", set())  # comprobado en segundo plano
+        rec = [r for r in self._recent() if r not in gone]
+        self._check_recent(self._recent())
         if not rec:
             menu.addAction("Sin archivos recientes").setEnabled(False)
         for r in rec:
@@ -2659,8 +2761,30 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._drop_buf = getattr(self, "_drop_buf", [])
         self._drop_buf.append(path)
         if len(self._drop_buf) == 1:
-            QTimer.singleShot(0, lambda: self._open_many(self._drop_buf.copy(), siblings=False)
-                              or self._drop_buf.clear())
+            QTimer.singleShot(0, self._drop_flush)
+
+    def _drop_flush(self):
+        paths, self._drop_buf = self._drop_buf, []  # se vacía antes: un fallo al abrir no lo deja atascado
+        self._open_many(paths, siblings=False)
+
+    def open_from_system(self, paths: list[str]):
+        """Archivos que pide abrir el sistema: «Abrir con» o doble clic en el Finder del Mac (0.13.4). Los que
+        llegan casi a la vez se abren juntos; con un diálogo abierto se espera a que se cierre."""
+        self._sys_buf = getattr(self, "_sys_buf", []) + [p for p in paths if p]
+        if not hasattr(self, "_sys_timer"):
+            self._sys_timer = QTimer(self, singleShot=True, interval=150, timeout=self._sys_flush)
+        self._sys_timer.start()
+
+    def _sys_flush(self):
+        if QApplication.activeModalWidget() is not None:
+            self._sys_timer.start()
+            return
+        paths, self._sys_buf = self._sys_buf, []
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self._open_many(paths, siblings=False)
 
     def _open_many(self, paths: list[str], siblings: bool | None = None):
         """Abrir desde el diálogo, arrastrando o desde recientes (F2):
@@ -2680,6 +2804,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 self.set_files_visible(True)
                 return
             if not Path(p).is_file():
+                self.statusBar().showMessage(f"No se encuentra el archivo: {Path(p).name}", 5000)
                 return
             sib = (str(self.settings.value("files/siblings", "false")).lower() == "true") if siblings is None \
                 else siblings
@@ -3016,11 +3141,39 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self.state.view_path = view_path
         self.state.view_full = full
+        if view_path != src:
+            self._trim_view_copies(view_path)
         self._loadfile(view_path)
         QTimer.singleShot(200, self._photo_bar_update)
         if full:
             toast(self, f"Foto de {full[0] * full[1] / 1e6:.0f} MP: vista reducida para ir fluido",
                   "Exportaciones, ficha técnica y huella usan siempre el original.", level="accent")
+
+    VIEW_COPIES_MAX = 1_500_000_000  # bytes de copias para el visor que se guardan en la sesión
+
+    def _trim_view_copies(self, newest: str):
+        """Borra las copias para el visor más antiguas si entre todas ocupan demasiado (pasando muchas fotos giradas
+        o HEIC). Nunca las de las pestañas abiertas; si se vuelve a una foto, su copia se prepara otra vez."""
+        copies = self._view_copies = [p for p in getattr(self, "_view_copies", []) if p != newest] + [newest]
+        used = {newest} | {(d.get("state") or {}).get("view_path") for d in self.docs}
+
+        def size(p):
+            try:
+                return os.path.getsize(p)
+            except OSError:
+                return 0
+        total = sum(size(p) for p in copies)
+        for p in list(copies):
+            if total <= self.VIEW_COPIES_MAX:
+                break
+            if p in used:
+                continue
+            total -= size(p)
+            try:
+                os.unlink(p)
+            except OSError:  # en uso (Windows): se intenta la próxima vez
+                continue
+            copies.remove(p)
 
     def _view_failed(self, src: str, msg: str):
         if self.state.path == src:
@@ -3437,14 +3590,25 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.state.hashes = h
         self.hash_lbl.setText(h["sha256"])
         self._verify_markers()
+        if getattr(self, "_verify_first", None) == self.state.path:
+            self._verify_first = None
+            toast(self, "Huella calculada", "No había una huella anterior de este archivo con la que comparar. "
+                                            "Queda anotada: desde ahora «Verificar integridad» dirá si ha cambiado.",
+                  level="info")
         (case or self.case).log("Archivo abierto (solo lectura)", entrada=self.state.path, entrada_sha256=h["sha256"],
                       detalles={"md5": h["md5"], "tamaño_bytes": Path(self.state.path).stat().st_size})
         self.state.changed.emit()
 
     def verify_hash(self):
-        if not self.state.sha256:
+        if not self.state.path:
             return
         path, before = self.state.path, self.state.sha256
+        if not before:
+            # sin huella anterior no hay nada con lo que comparar: se calcula, se anota y se explica (0.13.4)
+            self._verify_first = path
+            self.statusBar().showMessage("Calculando la huella del original…", 4000)
+            self.ensure_hash()
+            return
 
         def done(h):
             ok = bool(h and h["sha256"] == before)
@@ -4147,6 +4311,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         big = bool(mod & Qt.ShiftModifier)
         ctrl = bool(mod & (Qt.ControlModifier | Qt.MetaModifier))
+        if self.ui_mode == "ver" and not ctrl and k in (Qt.Key_I, Qt.Key_O, Qt.Key_A, Qt.Key_B):
+            # en Ver no hay panel donde ver el tramo ni las medidas, y A y B lanzaban el análisis completo
+            if self.state.path and not self.state.is_image:
+                self.statusBar().showMessage("El tramo (I, O) y la medición (A, B) se marcan en los modos Editar y "
+                                             "Pericial", 4000)
+            return
         if k in (Qt.Key_PageDown, Qt.Key_PageUp) and not big:
             self.file_step(1 if k == Qt.Key_PageDown else -1)
             return
@@ -4241,9 +4411,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         curve, heq = self.curve.currentData() or "", self.histeq.isChecked()
         src = None if gpu_adjust.is_neutral(params, curve, heq) else gpu_adjust.live_shader(curve, heq, params)
         try:
-            if src != getattr(self, "_shader_src", None):
-                self._shader_src = src
-                self._shader_files = getattr(self, "_shader_files", [])
+            # lo aplicado se recuerda en CADA reproductor: con un solo valor para toda la ventana, una pestaña con
+            # un reproductor nuevo y el mismo ajuste se quedaba sin aplicarlo (0.13.4)
+            v = self.view
+            if src != getattr(v, "shader_src", None):
+                v.shader_src = src
+                v.shader_files = getattr(v, "shader_files", [])
                 self.p.command_async("change-list", "glsl-shaders", "clr", "")
                 if src:
                     self._shader_n = getattr(self, "_shader_n", 0) + 1
@@ -4251,13 +4424,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                     f.parent.mkdir(parents=True, exist_ok=True)
                     f.write_text(src, encoding="utf-8")
                     self.p.command_async("change-list", "glsl-shaders", "append", str(f))
-                    self._shader_files.append(f)
-                while len(self._shader_files) > 3:  # los anteriores ya no los usa mpv
-                    self._shader_files.pop(0).unlink(missing_ok=True)
-            if not getattr(self, "_mpv_eq_reset", False):
+                    v.shader_files.append(f)
+                while len(v.shader_files) > 3:  # los anteriores ya no los usa este reproductor
+                    v.shader_files.pop(0).unlink(missing_ok=True)
+            if not getattr(v, "eq_reset", False):
                 for prop in ("brightness", "contrast", "gamma", "saturation"):
                     self.p.command_async("set", prop, "0")  # el ajuste lo hace el sombreador
-                self._mpv_eq_reset = True
+                v.eq_reset = True
             if getattr(self, "_vf_now", "") != "":
                 self._vf_now = ""
                 self.p.command_async("set", "vf", "")
@@ -4319,21 +4492,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             dur = self.state.index.times[-1]
 
         def job(progress=None, cancelled=None):
-            data = bytearray()
-            n = 40
-            for k in range(n):
-                if cancelled and cancelled():
-                    raise RuntimeError("Operación cancelada")
-                t = dur * (k + 0.5) / n
-                r = tools.run([tools.ffmpeg(), "-v", "error", "-ss", f"{t:.3f}", "-i", src, "-map", ops.vsel(src),
-                               "-frames:v", "1",
-                               "-vf", "scale=240:-2,format=gray", "-f", "rawvideo", "-"], timeout=60)
-                data += r.stdout or b""
-                if progress:
-                    progress((k + 1) / n)
+            data = ops.sample_luma(src, dur, 40, progress, cancelled)
             if not data:
                 raise RuntimeError("No se pudo leer ningún fotograma del vídeo")
-            return gpu_adjust.auto_levels(gpu_adjust.luma_histogram(bytes(data)))
+            return gpu_adjust.auto_levels(gpu_adjust.luma_histogram(data))
 
         def done(vals):
             # si mientras tanto se cambió de pestaña o de archivo, el ajuste no es de lo que se ve: se descarta
@@ -4590,8 +4752,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a = m.addAction("Añadir marcador temporal aquí", self.add_marker)
             a.setShortcut("N")
             a.setShortcutContext(Qt.WidgetShortcut)
-            m.addAction("Marcar punto A aquí", lambda: self.mark_measure("a")).setShortcut("A")
-            m.addAction("Marcar punto B aquí", lambda: self.mark_measure("b")).setShortcut("B")
+            if self.ui_mode != "ver":  # en Ver no hay panel de medidas
+                m.addAction("Marcar punto A aquí", lambda: self.mark_measure("a")).setShortcut("A")
+                m.addAction("Marcar punto B aquí", lambda: self.mark_measure("b")).setShortcut("B")
             m.addAction(theme.icon("gauge"), "Analizar archivo", self.analyze_act.trigger)
         lupa = m.addAction("Lupa")
         lupa.setCheckable(True)
@@ -4839,6 +5002,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         src, sha0 = self.state.path, self.sha_of(self.state.path)
 
         def done(res):
+            from .hashing import sha256
             from .state import SourceRef
             sha = res.src_sha
             hashes = getattr(res, "hashes", None) or {}
@@ -4853,11 +5017,10 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 f"Fotograma original decodificado, sin ajustes de imagen\n", encoding="utf-8")
             res.outputs.append(str(sidecar))
             st_ctx["sha"] = sha
+            to_stamp = []  # (imagen, copia, datos, título)
             if annotate:
-                ann = ops.unique_path(out.with_name(out.stem + "_con_datos.png"))
-                ops.stamp_image(str(out), ann, self._stamp_rows(st_ctx, st_keys, i, st_text), st_pos,
-                                f"{APP_NAME} · fotograma {i}")
-                res.outputs.append(str(ann))
+                to_stamp.append((str(out), ops.unique_path(out.with_name(out.stem + "_con_datos.png")),
+                                 self._stamp_rows(st_ctx, st_keys, i, st_text), f"{APP_NAME} · fotograma {i}"))
             details = {"fotograma": i, "tiempo": t, "pts": round(t + st_ctx["st"], 6), "pista": vs.get("index"),
                        "indice": "exacto (todos los fotogramas decodificados)" if exact_idx
                        else "provisional (tiempos de paquete; el análisis aún no había terminado)"}
@@ -4882,12 +5045,28 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 res.outputs.append(str(side2))
                 details.update(copia_mejorada=enh, ajustes=adj_desc, filtros=chain)
                 if annotate:
-                    ann2 = ops.unique_path(Path(enh).with_name(Path(enh).stem + "_con_datos.png"))
-                    ops.stamp_image(enh, ann2, self._stamp_rows(st_ctx, st_keys, i, st_text)
-                                    + [("Ajustes", adj_desc)], st_pos,
-                                    f"{APP_NAME} · COPIA MEJORADA (derivado) · fotograma {i}")
-                    res.outputs.append(str(ann2))
-            finish(self, case, SourceRef(src, sha), "Exportación de fotograma", res, details)
+                    to_stamp.append((enh, ops.unique_path(Path(enh).with_name(Path(enh).stem + "_con_datos.png")),
+                                     self._stamp_rows(st_ctx, st_keys, i, st_text) + [("Ajustes", adj_desc)],
+                                     f"{APP_NAME} · COPIA MEJORADA (derivado) · fotograma {i}"))
+
+            def end(_r=None):
+                finish(self, case, SourceRef(src, sha), "Exportación de fotograma", res, details)
+            if not to_stamp:
+                return end()
+
+            # imprimir los datos en un fotograma 4K tarda de 0,4 a 1 s: fuera del hilo de la interfaz, que se
+            # quedaba parada (0.13.4)
+            def stamp_all(progress=None, cancelled=None):
+                for img, dst, rows, title in to_stamp:
+                    ops.stamp_image(img, dst, rows, st_pos, title)
+                    res.outputs.append(str(dst))
+                    res.hashes = {**hashes, **(getattr(res, "hashes", None) or {}), str(dst): sha256(str(dst))}
+
+            def failed(msg):
+                # el fotograma ya está exportado: se registra igualmente y se avisa
+                res.notes = (res.notes + "\n" if res.notes else "") + f"⚠ No se pudieron imprimir los datos: {msg}"
+                end()
+            self.tasks.start("Imprimiendo los datos en la copia", stamp_all, on_done=end, on_fail=failed)
 
         sig, linear = st_ctx["sig"], st_ctx["linear"]
 
@@ -5011,8 +5190,6 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                        "Guardar copia sin " + ("ubicación" if only_gps else "metadatos"), [src])
         if out is None:
             return
-        if out.exists():
-            out.unlink()  # ExifTool no sobrescribe; ask_file ya confirmó que se puede reemplazar
         run_with_progress(self, "Quitando metadatos",
                           lambda progress=None, cancelled=None: ops.strip_metadata(src, out, only_gps),
                           on_done=lambda res, _s=self.state.source(): finish(self, self.case, _s,
@@ -6155,6 +6332,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             a.setVisible(per and not img)
         for a in self._photo_tb:
             a.setVisible(per and img)
+        QTimer.singleShot(0, self._fit_toolbar)
         for i in (2, 3):  # Tramo y Medir solo tienen sentido en vídeo
             self.tabs.setTabVisible(i, not img)
         if img and self.tabs.currentIndex() in (2, 3):
@@ -6173,14 +6351,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not self.state.path:
             return []
         folder = Path(self.state.path).parent
-        if getattr(self, "_photo_dir", None) != str(folder):
+        # la fecha de la carpeta cambia al añadir o quitar archivos: así las fotos nuevas aparecen (0.13.4)
+        try:
+            key = (str(folder), folder.stat().st_mtime_ns)
+        except OSError:
+            key = (str(folder), 0)
+        if getattr(self, "_photo_dir", None) != key:
             try:
                 files = [str(f) for f in folder.iterdir() if f.is_file() and media.is_image(str(f))
                          and not f.name.startswith(".")]
             except OSError:
                 files = []
             files.sort(key=lambda f: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", Path(f).name)])
-            self._photo_dir, self._photo_files = str(folder), files
+            self._photo_dir, self._photo_files = key, files
         return self._photo_files
 
     def photo_go(self, i: int):
@@ -6627,13 +6810,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.case.log("Detección de cambios de escena", entrada=path, entrada_sha256=self.state.sha256,
                           detalles={"umbral": thr, "cambios": len(times), "tiempos": [round(t, 6) for t in times[:500]]})
             toast(self, f"{len(times)} cambios de escena",
-                  "Marcados en violeta en la línea de tiempo. Re Pág / Av Pág para saltar entre ellos.")
+                  "Marcados en violeta en la línea de tiempo. Alt + Re Pág / Av Pág para saltar entre ellos.")
 
         run_with_progress(self, "Detectando cambios de escena", ops.detect_scenes, path, thr, duration=dur,
                           on_done=done)
 
     def goto_scene(self, d: int):
         if not self.scenes:
+            if self.state.path and not self.state.is_image:
+                self.statusBar().showMessage("No hay cambios de escena: búsquelos con Ver ▸ Detectar cambios de "
+                                             "escena", 4000)
             return
         t = self._time() or 0.0
         if d > 0:

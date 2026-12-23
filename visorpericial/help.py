@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.13.3"
+NOVEDADES_VERSION = "0.13.5"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -33,7 +33,7 @@ SECTIONS: list[tuple[str, str, str]] = [
      """<p>En el extremo izquierdo de la barra superior se elige el modo. Cada uno muestra solo lo necesario
      para lo que se va a hacer. Cambiar de modo no cierra ni recarga nada.</p>
      <ul><li><b>Ver</b> (Ctrl+1; Cmd+1 en Mac): solo mirar. Imagen grande, lista de archivos a la izquierda y
-     ningún panel más. Al abrir un archivo no se lee entero ni se analiza nada en segundo plano: abre al
+     ningún panel más. El tramo (I, O) y la medición (A, B) se marcan en los otros dos modos. Al abrir un archivo no se lee entero ni se analiza nada en segundo plano: abre al
      momento.</li>
      <li><b>Editar</b> (Ctrl+2): recortar, ajustar la imagen, exportar y convertir, usando la tarjeta gráfica
      para que sea rápido. Las asas de inicio y final están siempre en los extremos de la línea de tiempo para
@@ -49,7 +49,7 @@ SECTIONS: list[tuple[str, str, str]] = [
      ventana, o Archivo &gt; Abrir carpeta (Ctrl+Mayús+O) para cargar una carpeta entera en la lista.</p>
      <p>La <b>lista de archivos</b> (panel izquierdo, Ctrl+B) permite buscar por nombre, filtrar por tipo,
      ordenar y reordenar arrastrando. Con las teclas Av Pág / Re Pág o Ctrl+Mayús+→ / ← se pasa al archivo
-     siguiente o anterior.</p>
+     siguiente o anterior, en los tres modos y tanto con fotos como con vídeos.</p>
      <p><b>Pestañas</b>: Ctrl+T abre un archivo en una pestaña nueva; cada pestaña recuerda su posición, su
      tramo y sus ajustes. Ctrl+Alt+P fija una pestaña para que no se sustituya al pasar de archivo.</p>
      <p>En Archivo &gt; «Al cambiar de archivo, empezar en» se elige si el siguiente archivo empieza al principio,
@@ -178,7 +178,8 @@ SECTIONS: list[tuple[str, str, str]] = [
     ("Análisis y detección", "analizar escenas negro congelado silencios eventos vfr cadencia",
      """<p>En modo Pericial se analiza el archivo entero: índice exacto de fotogramas, cadencia real, saltos de
      tiempo y fotogramas repetidos. En Ver &gt; se pueden detectar cambios de escena, imagen negra, imagen
-     congelada y, en Audio, silencios; todo aparece en la línea de tiempo y en la lista de eventos.</p>"""),
+     congelada y, en Audio, silencios; todo aparece en la línea de tiempo y en la lista de eventos. Alt+Av Pág y Alt+Re Pág
+     saltan al cambio de escena siguiente o anterior.</p>"""),
 
     ("Deshacer y rehacer", "deshacer rehacer ctrl+z ctrl+mayús+z",
      """<p><b>Ctrl+Z</b> deshace y <b>Ctrl+Mayús+Z</b> rehace el último cambio de la ventana que está delante:
@@ -199,8 +200,33 @@ SECTIONS: list[tuple[str, str, str]] = [
      avisos de la sesión.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
-     "análisis fotogramas",
-     """<ul><li>El <b>análisis exacto</b> ya no pierde fotogramas de vez en cuando: con las versiones recientes
+     "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic",
+     """<ul><li>Esta versión es de <b>velocidad</b>: hace lo mismo que antes, en menos tiempo.</li>
+     <li><b>Arranque</b>: la ventana tarda menos en aparecer.</li>
+     <li><b>Fotos giradas y HEIC</b>: se abren bastante antes, con los mismos píxeles y colores.</li>
+     <li><b>Auto: todo el vídeo</b> tarda alrededor de la mitad, con el mismo resultado.</li>
+     <li>Las copias temporales de fotos ya no crecen sin límite al pasar muchas en una sesión.</li>
+     <li><b>Deshacer un marcador</b>: a veces había que pulsar Ctrl+Z dos veces; ahora basta una.</li></ul>
+     <p>De la 0.13.4:</p>
+     <ul><li><b>Copia sin metadatos</b>: si algo falla al crearla, la copia que hubiera antes con ese nombre se
+     conserva (antes se borraba).</li>
+     <li><b>Comparar con otro vídeo</b>: al ir a otra pestaña y volver, el vídeo ya no se queda en negro.</li>
+     <li><b>Tiempos</b>: ya no puede salir «00:00:60.000»; se escribe «00:01:00.000».</li>
+     <li><b>Mac</b>: «Abrir con» y el doble clic en el Finder abren el archivo. En Windows, si se abren varios a la
+     vez, se cargan todos.</li>
+     <li><b>Re Pág / Av Pág</b> pasan siempre de archivo. Los cambios de escena van con <b>Alt+Re Pág /
+     Alt+Av Pág</b>.</li>
+     <li>Con una foto abierta también funcionan «Archivo siguiente» y «Archivo anterior» de la lista.</li>
+     <li><b>Verificar integridad</b>: si aún no había huella, la calcula, la anota y lo explica.</li>
+     <li>En modo <b>Ver</b>, las teclas I, O, A y B ya no marcan nada ni lanzan análisis.</li>
+     <li>Las fotos que se añaden a una carpeta mientras se está viendo aparecen al pasar a la siguiente.</li>
+     <li><b>Ventanas estrechas</b>: los botones de la barra superior pasan a solo icono en vez de desaparecer.</li>
+     <li>Los iconos cambian de color con el tema, y los textos ya no se cortan en la línea de tiempo ni en el
+     panel derecho.</li>
+     <li>La ventana no se para al imprimir datos en un fotograma 4K, ni al arrancar si un archivo reciente está en
+     una unidad de red desconectada.</li></ul>
+     <p>De la 0.13.3:</p>
+     <ul><li>El <b>análisis exacto</b> ya no pierde fotogramas de vez en cuando: con las versiones recientes
      de FFmpeg (las que van en Windows y Mac) a veces faltaba alguno en el índice, sobre todo en vídeos con
      tiempos repetidos o fotogramas B.</li>
      <li>En <b>Windows</b> se detecta también una copia exportada que alguien reescribe sin cambiar su tamaño ni

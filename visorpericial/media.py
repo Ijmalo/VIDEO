@@ -594,11 +594,12 @@ def human_time(t: float | None, ms: bool = True) -> str:
     if t is None or math.isnan(t):
         return "—"
     sign = "-" if t < 0 else ""
-    t = abs(t)
-    h = int(t // 3600)
-    m = int((t % 3600) // 60)
-    s = t % 60
-    return f"{sign}{h:02d}:{m:02d}:{s:06.3f}" if ms else f"{sign}{h:02d}:{m:02d}:{int(s):02d}"
+    # se redondea a milésimas ANTES de separar horas, minutos y segundos: al revés, 59,9996 s salía como
+    # «00:00:60.000» (0.13.4)
+    whole, frac = f"{abs(t):.3f}".split(".") if ms else (int(abs(t)), "")
+    m, s = divmod(int(whole), 60)
+    h, m = divmod(m, 60)
+    return f"{sign}{h:02d}:{m:02d}:{s:02d}" + (f".{frac}" if ms else "")
 
 
 def summary(info: dict) -> list[tuple[str, str, str]]:
