@@ -2381,6 +2381,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         c.addAction("Abrir carpeta de caso…", self.choose_case)
         c.addAction("Mostrar carpeta del caso", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         c.addAction("Registro de custodia…", self.show_log)
+        c.addAction("Informe del caso…", self.case_report)
         c.addAction("Cronología del archivo actual…", self.show_chronology)
         self.privacy_act = c.addAction("Modo privacidad (sin historial ni recientes)")
         self.privacy_act.setCheckable(True)

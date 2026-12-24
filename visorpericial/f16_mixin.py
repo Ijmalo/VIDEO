@@ -184,3 +184,64 @@ class F16Mixin:
         self._set_segments_from_times([(a, b) for a, b, *_ in self._seg_times()] + list(spans))
         toast(self, f"{len(self.segments) - before} segmentos añadidos",
               "Están en el panel derecho, en «Varios segmentos». «Exportar…» los guarda sin recodificar.")
+
+    # ================================================================== informe del caso
+    def case_report(self):
+        """Caso ▸ Informe del caso: un PDF con todo lo que hay en el caso (services/case_report.py)."""
+        import tempfile
+
+        from PySide6.QtWidgets import QDialog
+
+        from . import report
+        from .dialogs.case_report_dialog import CaseReportDialog
+        from .dialogs.ops_dialogs import run_with_progress
+        from .dialogs.save import save_dialog
+        from .operations import unique_path
+        from .services import case_report as cr
+        case = self.case
+        data = cr.collect(case, self.marker_store)
+        if not data.originals and not data.pictures and not data.measures and not data.markers:
+            QMessageBox.information(self, "Informe del caso", "Este caso todavía está vacío: abra algún archivo, exporte "
+                                    "fotogramas o guarde mediciones, y vuelva a esta función.")
+            return
+        dlg = CaseReportDialog(data, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        form, sections, pictures = dlg.form(), dlg.sections(), dlg.pictures() if "imagenes" in dlg.sections() else []
+        try:
+            cr.save_form(case.root, form)
+        except OSError:
+            pass  # solo sirve para no volver a escribirlo la próxima vez
+        dest = save_dialog(self, "Guardar el informe del caso", str(unique_path(case.sub("informes") / "informe_del_caso.pdf")),
+                           "PDF (*.pdf)")
+        if not dest:
+            return
+        tmp = tempfile.TemporaryDirectory(prefix="visor_informe_")
+
+        def work(progress=None, cancelled=None):
+            return cr.prepare(data, pictures, Path(tmp.name), dlg.verify.isChecked(), "camara" in sections, progress, cancelled)
+
+        def done(small):
+            title = form.get("titulo") or "Informe del caso"
+            try:
+                report.write_pdf(cr.body(data, form, sections, pictures, small), dest, title,
+                                 {Path(f).name: f for f, _w, _h in small.values()},
+                                 " · ".join(x for x in (title, form.get("referencia")) if x))
+                if not Path(dest).is_file() or not Path(dest).stat().st_size:
+                    raise OSError("el archivo no se ha podido escribir")
+            except OSError as e:
+                QMessageBox.warning(self, "Informe del caso", f"No se pudo guardar: {e}")
+                return
+            finally:
+                tmp.cleanup()
+            from . import operations as ops
+            bad = [Path(o.path).name for o in data.originals if o.check.startswith("⚠")]
+            bad += [Path(d["archivo"]).name for d in data.derived if str(d.get("comprobacion") or "").startswith("⚠")]
+            case.log("Informe del caso", salidas=ops.outputs_with_hash([dest]), detalles={
+                "apartados": [t for k, t in cr.SECTIONS if k in sections], "imagenes_incluidas": len(small),
+                "huellas_comprobadas": dlg.verify.isChecked(), "con_problemas": bad})
+            toast(self, "Informe del caso guardado", Path(dest).name + (
+                f"\n⚠ No se pudo confirmar la huella de {len(bad)} archivo(s); el informe dice cuáles." if bad else ""),
+                level="warn" if bad or data.warnings else "ok", folder=str(Path(dest).parent), timeout_ms=0 if bad else 9000)
+
+        run_with_progress(self, "Preparando el informe del caso", work, on_done=done, on_fail=lambda _m: tmp.cleanup())
