@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.16.1"
+NOVEDADES_VERSION = "0.16.2"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -346,7 +346,12 @@ SECTIONS: list[tuple[str, str, str]] = [
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
      "live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
-     """<p>Versión de <b>velocidad</b>. Hace lo mismo que antes, con menos esperas:</p>
+     """<ul><li><b>Arranque</b>: la ventana aparece antes, sobre todo en Windows.</li>
+     <li><b>Corregido</b>: al recortar o convertir algunos vídeos con sonido AAC (por ejemplo, MPG y VOB en Windows), la
+     exportación podía quedarse parada sin terminar nunca.</li>
+     <li><b>Corregido</b>: en Windows, el diagnóstico de rendimiento anotaba siempre 0 de memoria.</li></ul>
+     <p><b>De la 0.16.1</b></p>
+     <p>Versión de <b>velocidad</b>. Hace lo mismo que antes, con menos esperas:</p>
      <ul><li><b>Abrir archivos</b>: la imagen aparece antes y la ventana sigue respondiendo mientras se abre.</li>
      <li><b>Arrastrar la línea de tiempo</b>: sin parones y con más imágenes por segundo.</li>
      <li><b>Editar y Pericial</b>: se pasa de un modo a otro al momento, y el histograma ya no frena la reproducción.</li>

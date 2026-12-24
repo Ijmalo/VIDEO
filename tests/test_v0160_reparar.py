@@ -57,7 +57,10 @@ def test_repair_gives_back_every_frame_and_its_time(src, tmp_path, name):
     out = tmp_path / f"ok{broken.suffix}"
     res, plan = repair.repair(str(broken), out, found.details["dano"], str(src / name))
     assert md5(out, "0:v:0") == md5(src / name, "0:v:0"), "imagen o tiempos distintos"
-    assert [x.split(",")[1] for x in md5(out, "0:a:0")] == [x.split(",")[1] for x in md5(src / name, "0:a:0")]
+    # el último bloque de sonido puede llevar al final el relleno del codificador: cuánto sobra solo lo decía el índice
+    # perdido, y FFmpeg 9.1 lo recorta en el original
+    got, want = ([x.split(",")[1] for x in md5(f, "0:a:0")] for f in (out, src / name))
+    assert len(got) == len(want) > 100 and got[:-1] == want[:-1]
     assert broken.read_bytes() == before
     assert media.times_rebuilt(media.probe(str(out))) and "25.000 fps" in res.notes
     assert not any("indice.bin" in c for c in res.command)  # en el registro no quedan rutas de temporales

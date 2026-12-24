@@ -108,6 +108,16 @@ SHORTCUTS = [
 ]
 
 
+def _warm_up(progress=None, cancelled=None):
+    """Con la ventana ya a la vista: lo que después se pide a menudo queda listo sin esperar entonces."""
+    import platform
+
+    import PIL.Image  # noqa: F401 — la primera foto, el histograma…
+    platform.release()      # lo pide el registro de custodia, igual que la versión de FFmpeg
+    tools.ffmpeg_version()
+    return ops.register_hw_presets()
+
+
 class SpaceKeyFilter(QObject):
     """La barra espaciadora reproduce o pausa siempre que la ventana principal esté delante: también con el foco
     en la lista de archivos, en un botón o en una pestaña, que antes se quedaban la tecla (0.13.0). No actúa
@@ -730,8 +740,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         # Esperan a que la ventana ya se vea (0.13.5): son varios FFmpeg que competían con el arranque. Si antes se
         # abre un diálogo que los necesita, él mismo los busca.
         QTimer.singleShot(1500, self, lambda: jobs.start(
-            lambda progress=None, cancelled=None: (tools.ffmpeg_version(),  # la pide el registro: sin esperar entonces
-                                                   ops.register_hw_presets())))
+            _warm_up, on_done=lambda _r: self.case.note_opened()))
         from .services import perf as _perf
         self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)
@@ -2759,7 +2768,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         if not d:
             d = str(default_cases_dir() / datetime.now().strftime("Caso_%Y-%m-%d"))
             self.settings.setValue("case_dir", d)
-        return CaseFolder(d)
+        return CaseFolder(d, later=True)  # se anota al terminar el primer trabajo de fondo (o antes, si hace falta)
 
     def _update_case_lbl(self):
         self.case_lbl.setText(self._case_lbl_text())
@@ -7790,6 +7799,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
                                 "eliminan. ¿Cerrar de todos modos?") != QMessageBox.Yes:
             e.ignore()
             return
+        self.case.note_opened()
         if self.case.pending:
             lost = self.case.queue_failed
             QMessageBox.warning(self, APP_NAME, f"{len(self.case.pending)} anotación(es) del registro de custodia no se "

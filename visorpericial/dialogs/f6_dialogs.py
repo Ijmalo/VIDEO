@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -12,7 +11,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..ui.decimal_spin import DecimalSpinBox
-from ..annotations import render as R
 from ..media import human_time
 
 
@@ -148,6 +146,8 @@ class CompareDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Comparar original y ajustada — {title}")
         self.setAttribute(Qt.WA_DeleteOnClose, True)
+        from PIL import Image
+        from ..annotations import render as R
         a = Image.open(raw_path).convert("RGB")
         b = Image.open(corr_path).convert("RGB")
         if rot:
@@ -249,6 +249,7 @@ class Histogram(QWidget):
             return
         self._key = key
         small = img.scaled(320, 320, Qt.KeepAspectRatio, Qt.FastTransformation).convertToFormat(QImage.Format_RGB888)
+        from ..annotations import render as R  # con Pillow: se carga al usarlo, no al arrancar (0.16.2)
         pil = R.qimage_to_pil(small)
         r, g, b = pil.split()
         lum = pil.convert("L")
@@ -637,6 +638,7 @@ class StampTemplateDialog(QDialog):
         from PySide6.QtGui import QPixmap
         d = Path(tempfile.mkdtemp(prefix="vp_plantilla_"))
         try:
+            from PIL import Image
             Image.new("RGB", (640, 360), (70, 90, 110)).save(d / "a.png")
             rows = [("Fotograma", "1245"), ("Tiempo", "00:00:41.500"), ("Archivo", "CAM02.mp4")]
             self.ops.stamp_image(str(d / "a.png"), d / "b.png", rows, "inf_izq", "Vista previa",

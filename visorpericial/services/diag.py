@@ -60,7 +60,7 @@ def memory_mib() -> tuple[float | None, str]:
             c = PMC()
             c.cb = ctypes.sizeof(PMC)
             # con los tipos declarados: sin ellos el identificador del proceso llegaba cortado a 32 bits, la llamada
-            # fallaba y en Windows la memoria salía siempre 0 (0.16.1)
+            # fallaba y en Windows la memoria salía siempre 0 (0.16.2)
             k, ps = ctypes.WinDLL("kernel32"), ctypes.WinDLL("psapi")
             k.GetCurrentProcess.restype = wintypes.HANDLE
             ps.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(PMC), wintypes.DWORD]

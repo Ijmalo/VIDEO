@@ -132,6 +132,18 @@ def _without_hw(args: list[str]) -> list[str]:
     return out
 
 
+def steady_aac(args: list[str]) -> list[str]:
+    """Codificador AAC con el método de siempre («twoloop»). El que FFmpeg 9.1 usa por defecto («nmr») entra en un bucle
+    sin fin con algunos sonidos (un pitido tras un silencio, a 192 kb/s) y la exportación no terminaba nunca (0.16.2)."""
+    out: list[str] = []
+    for a in args:
+        codec = out[-1] if out else ""
+        out.append(a)
+        if a == "aac" and (codec == "-c:a" or codec.startswith("-c:a:")) and "-aac_coder" + codec[2:] not in args:
+            out += ["-aac_coder" + codec[2:], "twoloop"]
+    return out
+
+
 def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
                validate: Callable[[Path], None] | None = None, internal: bool = False) -> list[str]:
@@ -139,6 +151,7 @@ def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress =
     decodificación por hardware (driver raro, formato no admitido), se repite por software.
     `internal`: paso intermedio en una carpeta privada (no es una entrega): se escribe directamente, sin
     temporal, limpieza ni huella (auditoría 0.11.1, R-04: el corte inteligente hasheaba cada trozo)."""
+    args = steady_aac(args)
     try:
         return _run_ffmpeg(args, total, progress, cancelled, stderr_tail, validate, internal)
     except RuntimeError as e:
@@ -2628,6 +2641,7 @@ def stamp_qimage(img, rows: list[tuple[str, str]], position: str = "abajo", titl
     """Sella una QImage en memoria y devuelve la nueva. Con `size` y sin imagen solo devuelve el tamaño final."""
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+    from .ui.theme import families
     W, H = (img.width(), img.height()) if img is not None else size
     st = style if style is not None else stamp_style()
     fsc = float(st.get("font_scale", 1.0))
@@ -2638,11 +2652,11 @@ def stamp_qimage(img, rows: list[tuple[str, str]], position: str = "abajo", titl
     band_mode = position in ("abajo", "arriba")
     fs = max(11, min(round(34 * fsc), round(fsc * min(W, H * 1.6) / (64 if band_mode else 80))))
     val_f = QFont()
-    val_f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
+    val_f.setFamilies(families("Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"))
     val_f.setStyleHint(QFont.Monospace)
     val_f.setPixelSize(fs)
     lab_f = QFont()
-    lab_f.setFamilies(["Helvetica Neue", "Segoe UI", "DejaVu Sans", "Arial", "sans-serif"])
+    lab_f.setFamilies(families("Helvetica Neue", "Segoe UI", "DejaVu Sans", "Arial", "sans-serif"))
     lab_f.setPixelSize(max(9, round(fs * 0.72)))
     lab_f.setBold(True)
     lab_f.setLetterSpacing(QFont.PercentageSpacing, 108)
@@ -2753,6 +2767,7 @@ def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:
     """Copia de la imagen con una banda inferior con los datos del fotograma (el original no se toca)."""
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from .ui.theme import families
     img = QImage(src_png)
     if img.isNull():
         raise RuntimeError("No se pudo leer la imagen exportada")
@@ -2763,7 +2778,7 @@ def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:
     p = QPainter(res)
     p.drawImage(0, 0, img)
     f = QFont()
-    f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
+    f.setFamilies(families("Menlo", "Consolas", "DejaVu Sans Mono", "monospace"))
     f.setPixelSize(fs)
     p.setFont(f)
     p.setPen(QColor(255, 255, 255))

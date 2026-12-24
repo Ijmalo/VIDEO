@@ -369,7 +369,7 @@ def run(W):
         W.sliders["saturation"].setValue(-50); W.histeq.setChecked(True)
     S("ajustes de imagen", adj, timeout=10)
     def adj2():
-        if not W.view.software_gl and not getattr(W, "_shader_src", None): problem("ajustes sin sombreador en la gráfica")
+        if not W.view.software_gl and not getattr(W.view, "shader_src", None): problem("ajustes sin sombreador en la gráfica")
         if W.view.software_gl and not W.p.vf: problem("ajustes sin filtro (modo sin gráfica)")
         h = W.hw_status()
         for k in ("hwdec_on", "gl", "shaders"):
@@ -378,7 +378,7 @@ def run(W):
         W.reset_adjust()
     S("comprobar ajustes y aceleración", adj2, timeout=30)
     def adj3():
-        if getattr(W, "_shader_src", None) or (W.view.software_gl and W.p.vf): problem("los ajustes no se quitan al restablecer")
+        if getattr(W.view, "shader_src", None) or (W.view.software_gl and W.p.vf): problem("los ajustes no se quitan al restablecer")
     S("restablecer ajustes", adj3, wait=False)
     def tabbar():
         if not W.tab_row.isVisible() or not W.new_tab_btn.isVisible(): problem("barra de pestañas o + no visibles")
@@ -1148,4 +1148,5 @@ try:
 except SystemExit:
     pass
 print(f"Carpeta de la auditoría: {WORK}")
-sys.exit(1 if PROBLEMS else 0)
+sys.stdout.flush()
+os._exit(1 if PROBLEMS else 0)  # sin desmontar Qt con la sesión de Python a medio cerrar (en Windows fallaba al salir)

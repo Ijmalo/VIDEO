@@ -769,3 +769,21 @@ cualquier equipo con el programa ya empaquetado, sin tocar la configuración ni 
 - ✓ Ficha técnica: solo mide las primeras filas de la tabla de fotogramas.
 - ✓ Corregido: «Decodificación por software» salía siempre; se leía una opción de mpv que no existe.
 - **[código]** `tests/test_v0161_fluidez.py`.
+
+## 0.16.2: arranque y exportaciones que no terminaban
+
+Medido en el Windows de Lucas (ARM en máquina virtual, el programa x64 va traducido): de la 0.16.0 a la 0.16.1 casi todo mejoró
+menos el arranque (2,5 → 2,4 s desde fuera), y casi todo ese tiempo era crear la ventana. Con un perfil en ese equipo:
+
+- ✓ **Letras** (`theme.families`): se pedía «SF Mono» y «Menlo» también en Windows; al no existir, Qt repasa todas las letras
+  instaladas (0,38 s). Ahora solo se piden las que trae cada sistema.
+- ✓ **Registro de un caso nuevo** (`CaseFolder(later=True)`): «Caso abierto» se anota, con su hora, al acabar el primer trabajo de
+  fondo o antes de la primera anotación, lectura o cierre. Preguntar la versión de FFmpeg y del sistema retrasaba la ventana.
+- ✓ **Pillow** se carga con la ventana ya a la vista; los **iconos** se leen del disco una sola vez.
+- ✓ **Corregido, importante: el codificador AAC de FFmpeg 9.1 puede no terminar nunca.** Su método nuevo por defecto («nmr») entra
+  en un bucle sin fin con algunos sonidos (un pitido tras un silencio, mono, 192 kb/s). Se veía al recodificar un tramo de MPG o
+  VOB en Windows; en la nube no, porque allí FFmpeg era anterior. `operations.steady_aac` fija «twoloop», el de siempre, en todas
+  las exportaciones. Afectaba también a la 0.15.2.
+- ✓ **Corregido**: en Windows la memoria del diagnóstico salía siempre 0 (identificador del proceso cortado a 32 bits).
+- ✓ GitHub pasa ahora las pruebas también en Windows x64, con el FFmpeg y la libmpv que lleva el paquete.
+- **[código]** `tests/test_v0162_arranque.py`.

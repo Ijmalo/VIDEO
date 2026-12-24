@@ -30,7 +30,10 @@ def effective_engine(command: str) -> str:
     return f"tarjeta gráfica ({', '.join(hits)})" if hits else "procesador"
 
 class CaseFolder:
-    def __init__(self, root: str | Path):
+    def __init__(self, root: str | Path, later: bool = False):
+        """`later`: la anotación «Caso abierto» de un caso nuevo se escribe con la primera anotación, o al llamar a
+        `note_opened()`. Preguntar la versión de FFmpeg y del sistema retrasaba la ventana al arrancar (0.16.2)."""
+        self._opened: str | None = None  # fecha de apertura sin anotar todavía
         self.root = Path(root)
         self.log_path = self.root / LOG_NAME
         self.error: str | None = None  # por qué no se puede escribir en la carpeta (permisos, solo lectura…)
@@ -47,8 +50,16 @@ class CaseFolder:
             self._fail(e)
             exists = False
         if not exists:
-            self.log("Caso abierto", detalles={"carpeta": str(self.root)})
+            self._opened = datetime.now().astimezone().isoformat(timespec="seconds")
+            if not later:
+                self.note_opened()
         self._recover()
+
+    def note_opened(self):
+        """Escribe «Caso abierto» (con la hora en que se abrió) si estaba pendiente."""
+        when, self._opened = self._opened, None
+        if when:
+            self.log("Caso abierto", detalles={"carpeta": str(self.root)}, fecha=when)
 
     # ---- anotaciones que no se pudieron escribir: se guardan también en disco (fuera del caso)
     @property
@@ -138,10 +149,11 @@ class CaseFolder:
 
     def log(self, accion: str, entrada: str | None = None, entrada_sha256: str | None = None,
             salidas: list[dict] | None = None, comando: list[str] | str | None = None,
-            detalles: dict | None = None, modo: str | None = None) -> dict:
+            detalles: dict | None = None, modo: str | None = None, fecha: str | None = None) -> dict:
         from . import operations as _ops
+        self.note_opened()
         entry = {
-            "fecha": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "fecha": fecha or datetime.now().astimezone().isoformat(timespec="seconds"),
             "accion": accion,
             "usuario": _user(),
             "equipo": socket.gethostname(),
@@ -189,6 +201,7 @@ class CaseFolder:
     def entries(self) -> list[dict]:
         """Todas las anotaciones. Una línea dañada NO se omite: aparece como «LÍNEA DAÑADA» con su
         número y su contenido, y queda en `read_problems` para avisar de que el registro está incompleto."""
+        self.note_opened()
         out: list[dict] = []
         problems: list[str] = []
         try:

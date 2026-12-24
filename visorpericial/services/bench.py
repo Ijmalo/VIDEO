@@ -96,7 +96,7 @@ def _samples(work: Path) -> list[Path]:
     for name, size, fps, codec in (("hd.mp4", "1920x1080", 30, ["libx264", "-preset", "veryfast", "-g", "60"]),
                                    ("4k.mp4", "3840x2160", 30, ["libx264", "-preset", "ultrafast", "-g", "60"])):
         subprocess.run([ff, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s={size}:r={fps}:d=12", "-f", "lavfi", "-i",
-                        "sine=d=12", "-c:v", *codec, "-pix_fmt", "yuv420p", "-c:a", "aac", str(work / name)],
+                        "sine=d=12", "-c:v", *codec, "-pix_fmt", "yuv420p", "-c:a", "aac", "-aac_coder", "twoloop", str(work / name)],
                        creationflags=tools.NO_WINDOW)
         out.append(work / name)
     from PIL import Image

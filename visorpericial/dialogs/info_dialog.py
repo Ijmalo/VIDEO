@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableView, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -175,7 +175,7 @@ class InfoDialog(QDialog):
         # JSON
         self.raw = QPlainTextEdit()
         self.raw.setReadOnly(True)
-        self.raw.setFont(QFont("Menlo, Consolas, monospace"))
+        self.raw.setFont(theme.mono_font())
         self.tabs.addTab(self.raw, "Datos completos (ffprobe)")
 
         btns = QHBoxLayout()

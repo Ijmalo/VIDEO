@@ -93,7 +93,7 @@ def current_theme() -> str:
 
 @lru_cache(maxsize=256)
 def _svg(name: str) -> str:
-    """Cada dibujo se lee del disco una sola vez, aunque se pinte en varios colores y tamaños (0.16.1)."""
+    """Cada dibujo se lee del disco una sola vez, aunque se pinte en varios colores y tamaños (0.16.2)."""
     return (ICON_DIR / f"{name}.svg").read_text(encoding="utf-8")
 
 
@@ -170,10 +170,23 @@ def _draw_icon(name: str, color: str | None = None, size: int | None = None) -> 
     return ic
 
 
+# Letras que solo trae cada sistema. Pedir una que no está obliga a Qt a repasar todas las instaladas (0,4 s del
+# arranque en Windows por buscar «SF Mono» y «Menlo»; 0.16.2).
+_FONTS_OF = {"darwin": {"Menlo", "Helvetica Neue"}, "win32": {"Consolas", "Segoe UI"},
+             "linux": {"DejaVu Sans Mono", "DejaVu Sans", "Liberation Mono", "monospace", "sans-serif"}}
+
+
+def families(*names: str) -> list[str]:
+    """De esas letras, en su orden, las que puede haber en este sistema (las comunes, como Arial, siempre)."""
+    import sys
+    others = set().union(*(v for k, v in _FONTS_OF.items() if k != sys.platform))
+    return [n for n in names if n not in others] or list(names)
+
+
 def mono_font(size: int | None = None) -> QFont:
     size = FONT_M if size is None else size
     f = QFont()
-    f.setFamilies(["SF Mono", "Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
+    f.setFamilies(families("Menlo", "Consolas", "DejaVu Sans Mono", "monospace"))
     f.setStyleHint(QFont.Monospace)
     f.setPixelSize(size)  # en píxeles: igual en Windows y en Mac (los puntos son un 33 % mayores en Windows)
     return f
