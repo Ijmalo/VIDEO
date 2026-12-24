@@ -328,7 +328,7 @@ class Timeline(QWidget):
         step = next((s for s in steps if s >= target), steps[-1])
         t0 = math.floor(self.view0 / step) * step
         p.setPen(QPen(QColor(c["muted"]), 1))
-        t = t0
+        t, busy = t0, -1e9  # busy: hasta dónde llega el último texto escrito
         while t <= self.view1 + 1e-9:
             if t >= self.view0 - 1e-9:
                 x = self._x(t)
@@ -337,10 +337,13 @@ class Timeline(QWidget):
                 if step >= 1 and label.startswith("00:"):
                     label = label[3:]
                 # al final de la regla el texto va a la izquierda de su marca: a la derecha se cortaba (0.13.4)
-                if x + 3 + p.fontMetrics().horizontalAdvance(label) > self.width():
-                    p.drawText(QRectF(x - 93, 2, 90, 14), Qt.AlignRight | Qt.AlignVCenter, label)
+                wide = p.fontMetrics().horizontalAdvance(label)
+                if x + 3 + wide > self.width():
+                    if x - 3 - wide > busy + 4:  # si no cabe entre los dos, se deja solo la marca (0.15.2: se pisaban)
+                        p.drawText(QRectF(x - 93, 2, 90, 14), Qt.AlignRight | Qt.AlignVCenter, label)
                 else:
                     p.drawText(QRectF(x + 3, 2, 90, 14), Qt.AlignLeft | Qt.AlignVCenter, label)
+                    busy = x + 3 + wide
             t += step
         p.setClipRect(QRectF(M - 6, 0, self.width() - 2 * M + 12, self.height()))
         # tramo

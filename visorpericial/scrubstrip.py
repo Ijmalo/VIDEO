@@ -97,7 +97,7 @@ class Strip:
         if start > 0:
             cmd += ["-ss", f"{start:.3f}"]
         cmd += ["-i", self.path, "-map", _vsel(self.path), "-an", "-sn", "-dn",
-                "-vf", f"fps={self.rate:.6f},scale=-2:'min({HEIGHT},ih)'",
+                "-vf", f"fps={self.rate:.6f}{':start_time=0' if start > 0 else ''},scale=-2:'min({HEIGHT},ih)'",
                 "-c:v", "mjpeg", "-q:v", "6", "-threads", "2", "-f", "image2pipe", "pipe:1"]
         return cmd
 

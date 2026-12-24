@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.15.1 (prototipo)
+VISOR PERICIAL 0.15.2 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,23 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.15.2
+----------------------
+Revisión completa del programa. Lo más importante:
+- EL FOTOGRAMA QUE SE EXPORTA ES SIEMPRE EL QUE SE VE. En vídeos TS, MTS, M2TS, MPG y VOB (videocámaras, algunos
+  grabadores) al exportar un fotograma o un tramo podía salir otro, hasta unos segundos después. En muchos MKV la
+  imagen en pantalla iba un fotograma por delante del número indicado. SI EXPORTÓ FOTOGRAMAS O TRAMOS DE ESOS
+  FORMATOS, O MIDIÓ SOBRE UN MKV, CON UNA VERSIÓN ANTERIOR, REPÍTALO CON ESTA.
+- CORTES: el corte sin recodificar de MKV y WMV empezaba antes de lo indicado y el corte inteligente podía llevar
+  fotogramas de otro sitio. Ahora se comprueba el resultado antes de guardarlo; si no sale exacto, no se guarda y se
+  dice qué hacer.
+- CAMBIO DE FORMATO: ya se puede con vídeos de GoPro, con código de tiempo o con subtítulos, y de MPG, VOB y AVI a MKV.
+  Las pistas que el formato no admite se dejan fuera y se dice cuáles. Ya no se entregan copias que no se ven.
+- FOTOS: las verticales salían tumbadas al limpiar los metadatos o al pasar a BMP, y los RAW verticales, giradas. Las
+  de 16 bits en gris salían blancas y las transparentes, negras. En lote se convierten varias a la vez.
+- AUDIO: al sustituir el audio por otro más corto ya no se corta el vídeo.
+- Los errores más comunes se explican en español, también cuando un MP4 está incompleto.
 
 Novedades de la 0.15.1
 ----------------------

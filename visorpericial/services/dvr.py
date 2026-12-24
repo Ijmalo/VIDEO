@@ -200,6 +200,12 @@ def _closed(head: bytes) -> Found:
     for sig, brand, advice in _CLOSED:
         if head.startswith(sig):
             return Found("cerrado", brand, advice=advice + " Conserve siempre el archivo original: es la prueba.")
+    if head[4:8] == b"ftyp":  # MP4 o MOV sin su índice: no es un formato raro, se cortó al grabar o al copiar (0.15.2)
+        return Found("cerrado", "", details={"incompleto": True}, advice=(
+            "Suele pasar cuando la cámara se apaga durante la grabación (un golpe, la batería) o cuando la copia se corta "
+            "a medias. Compruebe si pesa lo mismo que en la tarjeta o en el equipo de origen y vuelva a copiarlo. Si ya "
+            "estaba así en la cámara, el vídeo puede seguir dentro y recuperarse con un programa de reparación, a partir "
+            "de otro vídeo de la misma cámara. Conserve siempre el archivo original: es la prueba."))
     return Found("cerrado", "", advice=_GENERIC)
 
 

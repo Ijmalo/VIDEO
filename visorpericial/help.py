@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.15.1"
+NOVEDADES_VERSION = "0.15.2"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -102,8 +102,9 @@ SECTIONS: list[tuple[str, str, str]] = [
      <li>Botón derecho sobre la línea de tiempo y elija una de las dos formas (al dejar el ratón encima se
      explica cada una):
        <ul><li><b>Corte inteligente (exacto)</b>: el vídeo empieza y termina justo en los fotogramas marcados.
-       Se recodifican solo los pocos fotogramas desde el inicio hasta el siguiente fotograma clave; el resto se
-       copia tal cual.</li>
+       Se recodifican solo los pocos fotogramas desde el inicio hasta el siguiente fotograma clave (y los del final, si
+       hace falta); el resto se copia tal cual. Antes de guardarlo se comprueba que están todos; en los pocos vídeos en
+       que no puede salir exacto no se guarda nada y se aconseja recodificar.</li>
        <li><b>Sin recodificar nada</b>: todo se copia tal cual, calidad idéntica y muy rápido; a cambio el
        corte empieza en el fotograma clave anterior, que puede estar hasta unos segundos antes.</li></ul></li>
      <li>Elija dónde guardarlo. La copia y sus datos quedan en el registro de custodia.</li></ol>
@@ -188,7 +189,9 @@ SECTIONS: list[tuple[str, str, str]] = [
 
     ("Convertir, recodificar y comprimir", "convertir formato recodificar comprimir peso calidad lote tamaño",
      """<ul><li><b>Cambiar formato sin recodificar</b>: cambia la «caja» del archivo (MP4, MKV, MOV…) sin tocar
-     la imagen. También repara marcas de tiempo de DVR.</li>
+     la imagen. También repara marcas de tiempo de DVR. No todos los formatos admiten todo: las pistas que no caben
+     (telemetría de GoPro, código de tiempo, subtítulos) se dejan fuera, se avisa y queda en el registro. MKV es el que
+     más admite.</li>
      <li><b>Recodificar y procesar</b>: perfil (H.264, H.265, sin pérdida…), tamaño, calidad, peso objetivo,
      recorte de encuadre, estabilizar, reducir ruido, velocidad y datos incrustados. Con un peso objetivo se
      muestra la tasa resultante y se avisa si es demasiado poco para el tamaño elegido.</li>
@@ -279,7 +282,20 @@ SECTIONS: list[tuple[str, str, str]] = [
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
      "live photo dicom proporción menús paneles registro autor",
-     """<ul><li><b>Versión y autor a la vista</b>: abajo a la izquierda de la ventana se lee siempre la versión del
+     """<p>Revisión completa del programa:</p>
+     <ul><li><b>El fotograma exportado es siempre el que se ve</b>: en vídeos TS, MTS, M2TS, MPG y VOB podía salir otro,
+     hasta unos segundos después, y en muchos MKV la imagen iba un fotograma por delante del número indicado. <b>Si
+     exportó fotogramas o tramos de esos formatos, o midió sobre un MKV, con una versión anterior, repítalo.</b></li>
+     <li><b>Cortes</b>: el corte sin recodificar de MKV y WMV empezaba antes de lo indicado y el corte inteligente podía
+     llevar fotogramas de otro sitio. Ahora se comprueba antes de guardarlo; si no sale exacto, no se guarda.</li>
+     <li><b>Cambio de formato</b>: ya funciona con vídeos de GoPro, con código de tiempo o con subtítulos, y de MPG, VOB y
+     AVI a MKV. Las pistas que el formato elegido no admite se dejan fuera y se dice cuáles.</li>
+     <li><b>Fotos</b>: las verticales ya no salen tumbadas al limpiar los metadatos, al pasar a BMP o desde RAW; las de 16
+     bits, transparentes y CMYK conservan sus tonos; en lote se convierten varias a la vez.</li>
+     <li><b>Audio</b>: al sustituirlo por otro más corto, el vídeo se conserva entero.</li>
+     <li><b>Errores más claros</b>: los más comunes se explican, también cuando un MP4 está incompleto.</li></ul>
+     <p><b>De la 0.15.1</b></p>
+     <ul><li><b>Versión y autor a la vista</b>: abajo a la izquierda de la ventana se lee siempre la versión del
      programa y su autor. Los mensajes de la barra de estado salen a su lado, sin taparlos.</li></ul>
      <p><b>De la 0.15.0</b></p>
      <ul><li><b>Proporción de la imagen</b>: los vídeos de cámara con píxeles no cuadrados salían estrechados al exportar

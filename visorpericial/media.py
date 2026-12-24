@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import json
 import math
+import os
 import re
 import statistics
 import subprocess
@@ -128,6 +129,45 @@ def probe(path: str) -> dict:
     res = tools.run([tools.ffprobe(), "-v", "error", "-hide_banner", "-print_format", "json",
                      "-show_format", "-show_streams", "-show_chapters", "-show_programs", path], timeout=120)
     return json.loads(res.stdout.decode("utf-8", "replace"))
+
+
+_PROBES: dict[tuple, dict] = {}
+
+
+def probe_cached(path: str) -> dict:
+    """Como `probe`, pero sin releer la cabecera de un archivo que no ha cambiado (solo para consultar)."""
+    try:
+        st = os.stat(path)
+        key = (os.path.abspath(path), st.st_size, st.st_mtime_ns)
+    except OSError:
+        return probe(path)
+    if key not in _PROBES:
+        while len(_PROBES) >= 32:
+            _PROBES.pop(next(iter(_PROBES)), None)
+        _PROBES[key] = probe(path)
+    return _PROBES[key]
+
+
+def _avi_reordered(info: dict, vs: dict) -> bool:
+    return (info.get("format") or {}).get("format_name") == "avi" and int(vs.get("has_b_frames") or 0) > 0
+
+
+def decode_shift(path: str, info: dict) -> float:
+    """Cuánto se retrasan los tiempos al decodificar respecto a los del índice. Solo ocurre en AVI con fotogramas B:
+    no guardan el tiempo de cada imagen, y al decodificar cuentan desde un par de fotogramas después."""
+    vs = main_video_stream(info) or {}
+    if not _avi_reordered(info, vs):
+        return 0.0
+    base = [tools.ffprobe(), "-v", "error", "-select_streams", str(vs["index"]), "-read_intervals", "%+#30", "-of",
+            "csv=p=0"]
+
+    def read(*extra: str) -> list[list[str]]:
+        r = tools.run(base + list(extra) + [path], timeout=120)
+        return [ln.strip().split(",") for ln in r.stdout.decode("utf-8", "replace").splitlines() if ln.strip(", ")]
+    first = [t for t in (fnum(p[0]) for p in read("-show_entries", "packet=dts_time")) if t is not None]
+    shown = [t for t in (fnum(p[0]) for p in read("-show_entries", "frame=best_effort_timestamp_time"))
+             if t is not None]
+    return min(shown) - min(first) if first and shown else 0.0
 
 
 def main_video_stream(info: dict) -> dict | None:
@@ -267,13 +307,20 @@ def packet_index(path: str, info: dict) -> FrameIndex:
     if not vs:
         return FrameIndex()
     st = start_time(info)
-    res = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", str(vs["index"]),
-                     "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", path], timeout=600)
+
+    def read(*extra: str) -> list[list[str]]:
+        res = tools.run([tools.ffprobe(), "-v", "error", *extra, "-select_streams", str(vs["index"]),
+                         "-show_entries", "packet=pts_time,dts_time,flags", "-of", "csv=p=0", path], timeout=600)
+        out = [ln.strip().split(",") for ln in res.stdout.decode("utf-8", "replace").splitlines()]
+        return [p for p in out if len(p) >= 3]
+    packets = read()
+    blank = sum(1 for p in packets if p[0] == "N/A")
+    if 0 < blank < len(packets):
+        # MPG y VOB no llevan el tiempo en todos los fotogramas: faltaban del índice rápido y los números no cuadraban
+        # hasta terminar el análisis (0.15.2)
+        packets = read("-fflags", "+genpts") or packets
     rows = []
-    for line in res.stdout.decode("utf-8", "replace").splitlines():
-        parts = line.strip().split(",")
-        if len(parts) < 3:
-            continue
+    for parts in packets:
         pts = fnum(parts[0])
         if pts is None:
             pts = fnum(parts[1])
@@ -286,6 +333,10 @@ def packet_index(path: str, info: dict) -> FrameIndex:
     if not rows:
         return FrameIndex()
     rows.sort(key=lambda r: r[0])
+    if _avi_reordered(info, vs):  # el primero es el del inicio, como en el visor (ver decode_shift)
+        dts = [t for t in (fnum(p[1]) for p in packets) if t is not None]
+        back = rows[0][0] - (min(dts) - st) if dts else 0.0
+        rows = [(t - back, k) for t, k in rows]
     # elimina duplicados exactos de marca de tiempo (paquetes partidos)
     times, keys = [], []
     for t, k in rows:
@@ -296,7 +347,55 @@ def packet_index(path: str, info: dict) -> FrameIndex:
         if k:
             keys.append(len(times))
         times.append(round(t, 6))
+    _remember_keys(path, vs.get("index"), [times[k] for k in keys])
     return FrameIndex(times=times, keyframes=keys, exact=False)
+
+
+_KEYS: dict[tuple, list[float]] = {}  # tiempos de los fotogramas clave de los últimos vídeos leídos
+
+
+def _keys_id(path: str, stream) -> tuple | None:
+    try:
+        st = os.stat(path)
+        return (os.path.abspath(path), st.st_size, st.st_mtime_ns, stream)
+    except OSError:
+        return None
+
+
+def _remember_keys(path: str, stream, keys: list[float]) -> None:
+    k = _keys_id(path, stream)
+    if k is not None:
+        _KEYS.pop(k, None)
+        _KEYS[k] = keys
+        while len(_KEYS) > 32:
+            _KEYS.pop(next(iter(_KEYS)), None)
+
+
+def key_before(path: str, info: dict, t: float, stream: int | None = None) -> float:
+    """Tiempo del último fotograma clave que se ve en `t` o antes (0 si no hay ninguno). Usa el índice si ya se leyó
+    y, si no, lee solo los paquetes anteriores a ese punto."""
+    if stream is None:
+        stream = (main_video_stream(info) or {}).get("index")
+    keys = _KEYS.get(_keys_id(path, stream) or ())
+    if keys is not None:
+        i = bisect.bisect_right(keys, t + 1e-6)
+        return keys[i - 1] if i else 0.0
+    st = start_time(info)
+    for back in (12.0, 60.0, 600.0):
+        if t - back <= 0:
+            break
+        res = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", str(stream), "-read_intervals",
+                         f"{t - back + st:.6f}%{t + st + 0.5:.6f}", "-show_entries", "packet=pts_time,flags",
+                         "-of", "csv=p=0", path], timeout=300)
+        best = None
+        for line in res.stdout.decode("utf-8", "replace").splitlines():
+            c = line.strip().split(",")
+            pts = fnum(c[0])
+            if len(c) > 1 and "K" in c[1] and pts is not None and pts - st <= t + 1e-6:
+                best = max(best or 0.0, pts - st)
+        if best is not None:
+            return best
+    return 0.0
 
 
 # --------------------------------------------------------------------------- análisis completo
@@ -522,6 +621,7 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
         raise RuntimeError("El archivo no contiene vídeo")
     duration = fnum(info.get("format", {}).get("duration"), 0.0) or fnum(vs.get("duration"), 0.0) or 0.0
     vi = vs["index"]
+    st = start_time(info) + decode_shift(path, info)
     # «setpts=N/TB» (un segundo por fotograma) DESPUÉS de showinfo, que ya anotó el tiempo real: la salida
     # nula recibe tiempos siempre crecientes. Con tiempos repetidos (o con fotogramas B) el FFmpeg moderno
     # (7+, multihilo) avisa «non monotonically increasing dts» desde otro hilo, y ese aviso podía colarse en
@@ -529,7 +629,7 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
     # con FFmpeg 8/9, hasta 3 de cada 20 análisis).
     graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all,setpts=N/TB[o1];"
              f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq,setpts=N/TB[o2]")
-    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0"] + list(hw or []) + ["-i", path,
+    cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0"] + list(hw or []) + ["-copyts", "-i", path,
            "-filter_complex", graph,
            "-map", "[o1]", "-fps_mode", "passthrough", "-f", "null", "-",
            "-map", "[o2]", "-fps_mode", "passthrough", "-f", "null", "-"]
@@ -556,6 +656,7 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
         t_frame = fnum(pts_time)
         if t_frame is None:  # «N/A» en flujos dañados: el fotograma no tiene tiempo, no se puede situar
             continue
+        t_frame -= st  # con «-copyts» son los tiempos grabados: se cuentan desde el inicio del archivo, como el visor
         if which == "all":
             if last_pts is not None and int(pts) < last_pts:
                 backwards += 1

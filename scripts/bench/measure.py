@@ -124,6 +124,8 @@ def main(argv=None) -> int:
     QMessageBox.question = staticmethod(lambda *x, **k: QMessageBox.No)
     import visorpericial.app as appmod
     from visorpericial import mainwindow, player
+    # la ventana que explica por qué un archivo dañado no se abre esperaba un clic y paraba la medición (0.15.2)
+    mainwindow.MainWindow.offer_dvr = lambda self, *x, **k: None
     paints = {"last": 0.0}
     real_paint = player.MpvWidget.paintGL
 

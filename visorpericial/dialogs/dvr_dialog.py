@@ -16,13 +16,16 @@ class DvrDialog(QDialog):
     def __init__(self, path: str, found, parent=None):
         super().__init__(parent)
         self.found = found
-        self.setWindowTitle("Grabación de videovigilancia" if found.readable or found.brand else "Archivo no reconocido")
+        self.setWindowTitle("Grabación de videovigilancia" if found.readable or found.brand else
+                            "Vídeo incompleto" if found.details.get("incompleto") else "Archivo no reconocido")
         self.setMinimumWidth(480)
         lay = QVBoxLayout(self)
         name = Path(path).name
         self.fps = None
         if not found.readable:
             what = (f"«{name}» es una grabación de {found.brand}." if found.brand
+                    else f"«{name}» es un vídeo MP4 o MOV incompleto: le falta el índice que se escribe al terminar de "
+                         "grabar, y sin él no se puede abrir." if found.details.get("incompleto")
                     else f"«{name}» no tiene un formato que el programa reconozca.")
             text = f"{what}\n\n{found.advice}"
         elif found.kind == "xm":

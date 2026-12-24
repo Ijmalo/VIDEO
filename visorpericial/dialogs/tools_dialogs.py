@@ -150,7 +150,8 @@ class JoinDialog(_Base):
         def done(res):
             _log_many(case, "Unión de vídeos" + (" sin pérdida" if lossless else " (recodificado)"), res, files)
             from ..ui.feedback import toast
-            toast(parent, "Vídeos unidos", Path(res.outputs[0]).name, folder=str(out.parent))
+            toast(parent, "Vídeos unidos", Path(res.outputs[0]).name + (f"\n{res.notes}" if res.notes else ""),
+                  level="warn" if res.notes else "ok", folder=str(out.parent), timeout_ms=0 if res.notes else 9000)
 
         run_with_progress(parent, "Uniendo vídeos", fn, files, out, on_done=done)
 
@@ -248,7 +249,7 @@ class BatchEncodeDialog(_Base):
                     r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001
-                    errors.append(f"{Path(f).name}: {str(e).splitlines()[-1] if str(e) else e}")
+                    errors.append(f"{Path(f).name}: {ops.short_error(e)}")
             return done, errors
 
         def on_done(res):
@@ -322,7 +323,7 @@ class BatchRemuxDialog(_Base):
                     r.src_hashes = {f: h0}
                     done.append((f, r))
                 except Exception as e:  # noqa: BLE001
-                    errors.append(f"{Path(f).name}: {str(e).splitlines()[-1] if str(e) else e}")
+                    errors.append(f"{Path(f).name}: {ops.short_error(e)}")
             return done, errors
 
         def on_done(res):
@@ -331,8 +332,10 @@ class BatchRemuxDialog(_Base):
                 _log_many(case, "Cambio de contenedor por lotes (derivado)", r, [f],
                           {"formato": ext, "reparar_marcas": fix})
             from ..ui.feedback import toast
-            toast(parent, f"{len(done)} de {len(files)} vídeos convertidos", "; ".join(errors[:3]),
-                  level="warn" if errors else "ok", folder=str(out_dir), timeout_ms=0 if errors else 9000)
+            lost = sorted({n for _f, r in done if r.dropped for n in r.notes.splitlines()[:1]})[:2]
+            text = "\n".join((["; ".join(errors[:3])] if errors else []) + lost)
+            toast(parent, f"{len(done)} de {len(files)} vídeos convertidos", text, folder=str(out_dir),
+                  level="warn" if text else "ok", timeout_ms=0 if text else 9000)
 
         run_with_progress(parent, f"Convirtiendo {len(files)} vídeos", work, on_done=on_done)
 

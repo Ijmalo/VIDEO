@@ -60,6 +60,9 @@ class MpvWidget(QOpenGLWidget):
             log_handler=(lambda lvl, comp, msg: print(f"[mpv {lvl}] {comp}: {msg.rstrip()}")) if debug else None,
             vo="libmpv", keep_open="always", idle="yes", hr_seek="yes", hr_seek_framedrop="yes",
             image_display_duration="inf", osc="no", input_default_bindings="no", input_vo_keyboard="no",
+            # en vídeos con grupos abiertos (H.265 de algunas cámaras, MPEG-2) el salto a los fotogramas justo
+            # anteriores a un clave se pasaba de largo y enseñaba el clave (0.15.2)
+            hr_seek_demuxer_offset=0.25,
             hwdec=hwdec, video_sync="audio", audio_display="no", loglevel="v" if debug else "warn",
             demuxer_max_back_bytes="200MiB", cache="yes", sub_auto="no", ytdl="no",
             screenshot_format="png", keepaspect="yes", video_unscaled="no",
