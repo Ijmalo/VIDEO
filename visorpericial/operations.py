@@ -500,8 +500,15 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
     th = threading.Thread(target=_read_err, daemon=True)
     th.start()
     assert proc.stdout is not None
+    # FFmpeg informa cada medio segundo aunque se haya quedado atascado: avanza si cambia alguno de estos datos
+    seen: dict[str, str] = {}
+    tools.beat()
     for raw in proc.stdout:
         line = raw.decode("utf-8", "replace").strip()
+        name, _, value = line.partition("=")
+        if name in ("frame", "out_time_us", "total_size") and seen.get(name) != value:
+            seen[name] = value
+            tools.beat()
         if line.startswith("out_time_us=") and total and progress:
             try:
                 progress(min(1.0, int(line.split("=")[1]) / 1e6 / total))
@@ -510,9 +517,11 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
         if cancelled and cancelled():
             proc.kill()
             proc.wait()
+            tools.beat(False)
             _discard()
             raise RuntimeError("Operación cancelada")
     proc.wait()
+    tools.beat(False)
     th.join(timeout=2)
     if stderr_tail is not None:
         stderr_tail[:] = err_lines

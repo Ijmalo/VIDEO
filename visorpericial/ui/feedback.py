@@ -185,8 +185,15 @@ def toast(parent, title, text="", level="ok", folder=None, timeout_ms=7000):
     return Toast(win, title, text, level, folder, timeout_ms)
 
 
+def _elapsed(s: float) -> str:
+    m = int(s // 60)
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60} min"
+
+
 class TaskBar(QWidget):
     """Indicador de tareas en la barra de estado (nombre, progreso y cancelar)."""
+
+    STALL = 120.0  # segundos sin que FFmpeg avance para avisar
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -206,6 +213,10 @@ class TaskBar(QWidget):
             lay.addWidget(w)
         self.tasks: list[tuple[str, jobs.Job, list]] = []
         self.history: list[dict] = []  # tareas terminadas en esta sesión (centro de tareas)
+        self._told: set[jobs.Job] = set()  # paradas de las que ya se ha avisado
+        self.watch = QTimer(self)
+        self.watch.setInterval(5000)
+        self.watch.timeout.connect(self._check)
         self.hide()
 
     def start(self, title: str, fn, *args, on_done=None, on_fail=None, **kwargs) -> jobs.Job:
@@ -219,6 +230,7 @@ class TaskBar(QWidget):
         def finished(*_):
             if entry in self.tasks:
                 self.tasks.remove(entry)
+            self._told.discard(job)
             self._refresh()
 
         def note(estado, detalle=""):
@@ -242,6 +254,7 @@ class TaskBar(QWidget):
                 toast(self, title, msg, level="alert", timeout_ms=0)
 
         job = jobs.start(fn, *args, on_done=done, on_fail=fail, on_progress=progress, **kwargs)
+        job.title = title
         entry = (title, job, prog)
         self.tasks.append(entry)
         self._refresh()
@@ -262,13 +275,39 @@ class TaskBar(QWidget):
         m.addAction("Cancelar todas", lambda: [j.cancel() for _t, j, _p in list(self.tasks)])
         m.exec(self.cancel.mapToGlobal(self.cancel.rect().bottomLeft()))
 
+    def stall_text(self, job) -> str:
+        """«sin avanzar desde hace 3 min» si FFmpeg se ha quedado parado en esa tarea; vacío si avanza."""
+        s = job.stalled()
+        return f"sin avanzar desde hace {_elapsed(s)}" if s >= self.STALL else ""
+
+    def _check(self):
+        """Avisa, una vez por parada, de la tarea que ha dejado de avanzar. No la detiene: hay pasos lentos que no dan
+        señales (el final de un archivo muy grande, una paleta de GIF…) y solo el usuario sabe si le compensa esperar."""
+        for title, job, _prog in list(self.tasks):
+            text = self.stall_text(job)
+            if not text:
+                self._told.discard(job)
+            elif job not in self._told:
+                self._told.add(job)
+                from ..services import errlog
+                errlog.note("Una tarea ha dejado de avanzar", text=title)
+                toast(self, f"«{title}» no avanza",
+                      "Lleva más de dos minutos sin avanzar. Puede que esté en un paso lento: si quiere, espere. Si sigue "
+                      "igual, cancélela con la × de la barra de abajo y repítala con otro formato. El original no se toca y "
+                      "no queda nada a medias.", level="warn", timeout_ms=20000)
+        self._refresh()
+
     def _refresh(self):
         if not self.tasks:
+            self.watch.stop()
             self.hide()
             return
-        title, _job, prog = self.tasks[-1]
+        if not self.watch.isActive():
+            self.watch.start()
+        title, job, prog = self.tasks[-1]
         extra = f" (+{len(self.tasks) - 1})" if len(self.tasks) > 1 else ""
-        self.label.setText(f"{title}{extra}")
+        stall = self.stall_text(job)
+        self.label.setText(f"{title}{extra}" + (f" · {stall}" if stall else ""))
         self.bar.setValue(int(prog[0] * 1000))
         self.show()
 

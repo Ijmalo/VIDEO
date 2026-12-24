@@ -43,14 +43,23 @@ class Cancelled(RuntimeError):
     pass
 
 
-def bind_job(cancelled, procs: list) -> None:
+def bind_job(cancelled, procs: list, beat=None) -> None:
     _LOCAL.cancelled = cancelled
     _LOCAL.procs = procs
+    _LOCAL.beat = beat
 
 
 def unbind_job() -> None:
     _LOCAL.cancelled = None
     _LOCAL.procs = None
+    _LOCAL.beat = None
+
+
+def beat(watched: bool = True) -> None:
+    """El trabajo de este hilo ha avanzado. Con `watched=False` deja de vigilarse (ver `Job.stalled`)."""
+    fn = getattr(_LOCAL, "beat", None)
+    if fn is not None:
+        fn(watched)
 
 
 def _track(proc: subprocess.Popen) -> None:

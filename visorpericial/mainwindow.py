@@ -34,7 +34,7 @@ from .media import human_size, human_time
 from .ui import video_keys
 from .ui.decimal_spin import DecimalSpinBox
 from .operations import CURVES, levels_filter
-from .services import aspect
+from .services import aspect, errlog
 from .paths import IS_MAC, config_dir, default_cases_dir
 from .player import MpvWidget
 from .scrubstrip import StripCache, Strip
@@ -415,6 +415,8 @@ def _section(text: str) -> QLabel:
 
 class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
     _recentChecked = Signal(object)  # recientes que ya no están (se comprueban en otro hilo)
+    unexpected = Signal()  # ha ocurrido un error que nadie esperaba (puede venir de otro hilo)
+    _told_unexpected = -1e9
 
     def __init__(self, initial: str | list[str] | None = None):
         super().__init__()
@@ -2460,6 +2462,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         da.toggled.connect(self.diag.set_enabled)
         h.addAction("Abrir la carpeta del diagnóstico", lambda: (self.diag.folder.mkdir(parents=True, exist_ok=True),
                                                                QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.diag.folder)))))
+        h.addAction("Registro de errores…", self.show_error_log)
+        self.unexpected.connect(self._tell_unexpected, Qt.QueuedConnection)
+        errlog.listen(self.unexpected.emit)
         h.addSeparator()
         h.addAction(f"Acerca de {APP_NAME}", self.about)
         self._toggle_hud(self.hud_act.isChecked())
@@ -2689,6 +2694,20 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         por aviso, que los cortaba)."""
         from .dialogs.notices_dialog import NoticesDialog
         NoticesDialog(self).exec()
+
+    def show_error_log(self):
+        """Lo que ha fallado, para leerlo, copiarlo o guardarlo (0.16.3)."""
+        from .dialogs.errlog_dialog import ErrorLogDialog
+        ErrorLogDialog(self).exec()
+
+    def _tell_unexpected(self):
+        now = time.monotonic()
+        if getattr(self, "_closing", False) or now - self._told_unexpected < 60:
+            return
+        self._told_unexpected = now
+        toast(self, "Ha fallado algo dentro de la aplicación",
+              "Puede seguir trabajando; si algo no responde, cierre y vuelva a abrir. El detalle está en Ayuda → Registro de "
+              "errores.", level="warn")
 
     # ================================================================== tema y capas
     def set_theme(self, name: str):
@@ -7822,6 +7841,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         self.save_session()
         from .services import guard
         guard.remove_provider(getattr(self, "_guard_provider", None))
+        errlog.listen(None)
         self.settings.setValue("geometry", self.saveGeometry())
         self.settings.setValue("windowState", self.saveState(self.LAYOUT_VERSION))
         jobs.cancel_all()

@@ -118,9 +118,10 @@ def main():
     if "--selftest" in sys.argv:
         i = sys.argv.index("--selftest")
         sys.exit(selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else None))
-    from .services import bench
+    from .services import bench, errlog
     measure = bench.prepare(sys.argv)  # «--medir resultado.json»: ver services/bench.py
     bench.mark("arranca Python")
+    errlog.install()
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QSurfaceFormat
     from PySide6.QtWidgets import QApplication
@@ -167,7 +168,9 @@ def main():
     if measure:
         w._bench = bench.Bench(app, w, measure[0], measure[1:])
     app.set_open_handler(w.open_from_system)
-    sys.exit(app.exec())
+    code = app.exec()
+    errlog.closed()
+    sys.exit(code)
 
 
 if __name__ == "__main__":
