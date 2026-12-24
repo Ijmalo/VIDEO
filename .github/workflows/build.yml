@@ -22,7 +22,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q tests
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: "offscreen:configfile=tests/pantalla.json"  # pantalla de 1920×1080 (la de serie, 800×800)
 
   # Las mismas pruebas en Windows x64 de verdad, con el FFmpeg y la libmpv que lleva el paquete (0.16.1)
   pruebas-windows:
@@ -54,7 +54,7 @@ jobs:
           echo "Archivos con fallos: ${mal:-ninguno}"
           [ -z "$mal" ]
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: "offscreen:configfile=tests/pantalla.json"  # pantalla de 1920×1080 (la de serie, 800×800)
           PYTHONUTF8: "1"
 
   windows:
