@@ -1,0 +1,30 @@
+{
+  "windows": {
+    "libmpv": {
+      "archivo": "mpv-dev-x86_64-20261210-git-afd386480c.7z",
+      "version": "0.42.0-269-gafd386480",
+      "sha256": "9f7cb0c52e4e1297aa5ab2e33fe59273b81646a8d93b9361042d8d4c875d3af5",
+      "url": "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-dev-x86_64-20261210-git-afd386480c.7z"
+    },
+    "ffmpeg": {
+      "archivo": "ffmpeg-n9.1-56-ge31618adba-win64-gpl-9.1.zip",
+      "version": "n9.1-56-ge31618adba",
+      "sha256": "add4d9fbd87a03df124c1f91527dca35ea04281ec198a60bae65638927c09a11",
+      "url": "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-23-12-40/ffmpeg-n9.1-56-ge31618adba-win64-gpl-9.1.zip"
+    },
+    "exiftool": {
+      "archivo": "exiftool-13.71_64.zip",
+      "version": "13.71",
+      "sha256": "5f3fbd6803f8e5850aa7c998e3d482b7c3cd6bd2729d642cfa3d7fd85953bd09",
+      "url": "https://sourceforge.net/projects/exiftool/files/exiftool-13.71_64.zip/download"
+    }
+  },
+  "macos": {
+    "todo": {
+      "archivo": "componentes-mac-arm64-1.tar.gz",
+      "version": "",
+      "sha256": "",
+      "url": ""
+    }
+  }
+}

@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.16.2 (prototipo)
+VISOR PERICIAL 0.16.3 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,19 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.16.3
+----------------------
+Versión de fiabilidad:
+- CORREGIDO, IMPORTANTE: las copias y los recortes sin recodificar de algunos AVI (H.264 con fotogramas
+  B) podían llevar otro fotograma en lugar del último pedido, sin avisar, y en MP4 o MKV otros programas
+  podían mostrar los fotogramas en otro orden. Ahora están todos y cada uno en su momento.
+  SI HIZO COPIAS O RECORTES SIN RECODIFICAR DE UN AVI CON UNA VERSIÓN ANTERIOR, REPÍTALOS.
+- REGISTRO DE ERRORES (menú Ayuda): si algo falla o el programa se cierra de golpe, queda anotado con el
+  detalle, sin rutas ni nombres de archivos, para poder enviarlo.
+- AVISO SI UNA EXPORTACIÓN NO AVANZA: abajo se lee desde cuándo está parada, y usted decide si espera o la
+  cancela.
+- COMPONENTES FIJOS: todas las compilaciones llevan el mismo FFmpeg y el mismo visor de vídeo.
 
 Novedades de la 0.16.2
 ----------------------

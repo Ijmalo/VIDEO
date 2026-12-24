@@ -10,7 +10,7 @@ PY="${PYTHON:-$(command -v python3.12 || command -v python3.13 || command -v pyt
 "$PY" -m venv .venv
 . .venv/bin/activate
 pip install -q --upgrade pip
-pip install -q -r requirements-dev.txt
+pip install -q -r requirements-dev.txt -c packaging/versiones.txt
 brew install ffmpeg-full >/dev/null
 export PATH="$(brew --prefix ffmpeg-full)/bin:$PATH"
 python -m pytest -q tests

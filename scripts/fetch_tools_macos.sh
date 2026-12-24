@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 # Reúne libmpv, FFmpeg y exiftool (de Homebrew) con todas sus bibliotecas en una carpeta
 # autocontenida, con rutas relativas (@loader_path) para meterla dentro del .app.
+# Homebrew solo ofrece la última versión de cada cosa. Para que todas las compilaciones lleven la misma, el
+# conjunto ya preparado se guarda una vez y después se reutiliza tal cual, con su huella comprobada
+# (packaging/componentes.json y scripts/componentes.py, 0.16.3).
 # Uso: scripts/fetch_tools_macos.sh <destino>
 set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 DEST="$1"
 mkdir -p "$DEST"
+WORK="$(mktemp -d)"
+SAVED="$(python3 "$HERE/componentes.py" bajar macos todo "$WORK")"
+if [ -n "$SAVED" ]; then
+  tar -xzf "$SAVED" -C "$DEST"
+  ls -la "$DEST"
+  exit 0
+fi
 # ffmpeg-full: el ffmpeg normal de Homebrew no trae drawtext (datos incrustados) ni vid.stab (estabilizar)
 brew install mpv ffmpeg-full exiftool dylibbundler >/dev/null
 FF="$(brew --prefix ffmpeg-full)"
@@ -31,4 +42,7 @@ rm -rf "$DEST/exiftool/man"
 chmod -R u+w "$DEST/exiftool"
 # firma ad hoc (obligatoria en Apple Silicon tras modificar binarios)
 find "$DEST" -type f \( -name "*.dylib" -o -name "ffmpeg" -o -name "ffprobe" \) -exec codesign --force -s - {} \;
-ls -la "$DEST" | head -50
+ls -la "$DEST"
+# se guarda para las siguientes compilaciones: hay que copiar la huella que sale aquí en componentes.json
+tar -czf "$WORK/todo.tar.gz" -C "$DEST" .
+python3 "$HERE/componentes.py" guardar macos todo "$WORK/todo.tar.gz"
