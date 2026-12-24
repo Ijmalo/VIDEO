@@ -2137,7 +2137,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
         m.addAction("Ficha técnica", self.toggle_info, "Ctrl+I")
         m.addAction("Verificar integridad del original", self.verify_hash)
-        m.addAction("Crear copia legible de una grabación de cámara…", self.ask_dvr)
+        m.addAction("Reparar vídeo o crear copia legible de una grabación…", self.ask_dvr)
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
         ed = mb.addMenu("&Edición")
@@ -2405,7 +2405,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                       "Lista de eventos detectados…", "Congelación siguiente", "Congelación anterior",
                       "Discontinuidad (salto de tiempo) siguiente", "Discontinuidad anterior",
                       "Comparar con otro vídeo…", "Terminar comparación", "Comparar cámaras sincronizadas…",
-                      "Crear copia legible de una grabación de cámara…"}
+                      "Reparar vídeo o crear copia legible de una grabación…"}
         self._file_acts, self._video_acts = [], []
         for menu in (m, v, pb, an, cp):
             for act in menu.actions():
@@ -3625,13 +3625,16 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         if path in asked and not again:
             toast(self, "Este archivo no se puede ver directamente", found.advice or
-                  "Para crear la copia legible: Archivo ▸ Crear copia legible de una grabación de cámara.", level="warn")
+                  "Para crear la copia: Archivo ▸ Reparar vídeo o crear copia legible de una grabación.", level="warn")
             return
         asked.add(path)  # antes de preguntar: el mismo archivo puede examinarse dos veces a la vez
         d = DvrDialog(path, found, self)
         ok = d.exec() == QDialog.Accepted
         if ok and found.readable:
-            self.make_dvr_copy(path, found, d.fps.value() if d.fps else None)
+            if found.kind == "mp4":
+                self.make_repair(path, found, d.reference, d.fps.value() if d.fps and not d.reference else None)
+            else:
+                self.make_dvr_copy(path, found, d.fps.value() if d.fps else None)
 
     def ask_dvr(self):
         """Archivo ▸ Crear copia legible: vuelve a ofrecerla para el archivo abierto."""
@@ -3678,6 +3681,43 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
         self.tasks.start("Creando la copia legible", job, on_done=done,
                          on_fail=lambda m: QMessageBox.warning(self, "Copia legible", m))
+
+    def make_repair(self, path: str, found, reference: str | None = None, fps: float | None = None):
+        """Copia reparada de un MP4 o MOV sin índice (services/repair.py)."""
+        from .services import repair
+        from .state import SourceRef
+        case = self.case
+        sig = file_sig(path)
+        sha0 = self.sha_of(path)
+        ext = ".mov" if Path(path).suffix.lower() in (".mov", ".qt") else ".mp4"
+        out = ops.unique_path(case.sub("conversiones") / f"{Path(path).stem}_reparado{ext}")
+
+        def job(progress=None, cancelled=None):
+            from .hashing import sha256
+            ops.check_source(path, sig)
+            # sin «Limpiar metadatos»: la copia lleva anotado que está reparada y que sus tiempos son reconstruidos
+            with ops.custody(False) as pub:
+                res, plan = repair.repair(path, out, found.details["dano"], reference, fps, progress, cancelled)
+            res.hashes = {o: r.sha256 for o, r in pub.records.items()}
+            res.src_sha = sha0 or sha256(path)
+            res.plan = plan
+            res.ref_sha = sha256(reference) if reference else None
+            ops.check_source(path, sig)
+            return res
+
+        def done(res):
+            details = {"sin_recodificar": True, "tiempos": "originales" if res.plan.exact_times else "reconstruidos",
+                       "fotogramas_recuperados": res.plan.frames or None, "con_sonido": res.plan.audio or None,
+                       "bytes_sin_interpretar": res.plan.lost or None, "notas": res.notes}
+            if reference:
+                details["video_de_referencia"] = {"archivo": reference, "sha256": res.ref_sha}
+            finish(self, case, SourceRef(path, res.src_sha), "Reparación de vídeo incompleto", res,
+                   {k: v for k, v in details.items() if v is not None})
+            if self.state.path == path:
+                self.open_file(res.outputs[0])
+
+        self.tasks.start("Reparando el vídeo", job, on_done=done,
+                         on_fail=lambda m: QMessageBox.warning(self, "Reparar vídeo", m))
 
     def _after_probe(self, restoring: bool = False):
         """Trabajos secundarios del documento, cada uno tras su espera (ver _dwell_ms)."""

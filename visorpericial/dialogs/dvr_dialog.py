@@ -3,7 +3,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QLabel, QVBoxLayout)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QMessageBox,
+                               QPushButton, QVBoxLayout)
 
 from ..ui.decimal_spin import DecimalSpinBox
 
@@ -16,18 +17,20 @@ class DvrDialog(QDialog):
     def __init__(self, path: str, found, parent=None):
         super().__init__(parent)
         self.found = found
-        self.setWindowTitle("Grabación de videovigilancia" if found.readable or found.brand else
-                            "Vídeo incompleto" if found.details.get("incompleto") else "Archivo no reconocido")
+        self.path = path
+        self.reference: str | None = None
+        self.setWindowTitle("Vídeo incompleto" if found.kind == "mp4" else
+                            "Grabación de videovigilancia" if found.readable or found.brand else "Archivo no reconocido")
         self.setMinimumWidth(480)
         lay = QVBoxLayout(self)
         name = Path(path).name
         self.fps = None
         if not found.readable:
             what = (f"«{name}» es una grabación de {found.brand}." if found.brand
-                    else f"«{name}» es un vídeo MP4 o MOV incompleto: le falta el índice que se escribe al terminar de "
-                         "grabar, y sin él no se puede abrir." if found.details.get("incompleto")
                     else f"«{name}» no tiene un formato que el programa reconozca.")
             text = f"{what}\n\n{found.advice}"
+        elif found.kind == "mp4":
+            text = self._repair_text(name, found.details["dano"])
         elif found.kind == "xm":
             text = (f"«{name}» es una grabación de un grabador {found.brand}, con vídeo {CODECS[found.codec]} dentro de un "
                     f"envoltorio propio.\n\nEmpieza el {found.start:%d/%m/%Y a las %H:%M:%S} según el reloj del grabador.\n\n"
@@ -41,6 +44,8 @@ class DvrDialog(QDialog):
         self.label = QLabel(text)
         self.label.setWordWrap(True)
         lay.addWidget(self.label)
+        if found.kind == "mp4" and found.details["dano"].kind == "sin_indice":
+            lay.addLayout(self._repair_form(found))
         if found.kind == "flujo":
             form = QFormLayout()
             self.fps = DecimalSpinBox()
@@ -52,13 +57,72 @@ class DvrDialog(QDialog):
             lay.addLayout(form)
         bb = QDialogButtonBox()
         if found.readable:
-            bb.addButton("Crear copia legible", QDialogButtonBox.AcceptRole)
+            self.ok_btn = bb.addButton("Crear copia reparada" if found.kind == "mp4" else "Crear copia legible",
+                                       QDialogButtonBox.AcceptRole)
             bb.addButton("Ahora no", QDialogButtonBox.RejectRole)
         else:
             bb.addButton("Cerrar", QDialogButtonBox.RejectRole)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+        if found.kind == "mp4" and found.details["dano"].kind == "sin_indice":
+            self._set_reference(found.details.get("referencia"))
+
+    # ---- vídeos MP4 y MOV sin índice (services/repair.py)
+    @staticmethod
+    def _repair_text(name: str, damage) -> str:
+        head = (f"«{name}» es un vídeo MP4 o MOV incompleto: le falta el índice, que se escribe al terminar de grabar. Suele "
+                "pasar cuando la cámara se apaga de golpe (un impacto, la batería) o cuando la copia se corta a medias.\n\n"
+                "Compruebe primero si el archivo pesa lo mismo que en la tarjeta o en el equipo de origen; si no, vuelva a "
+                "copiarlo.\n\n")
+        if damage.kind == "indice":
+            return head + ("El índice que escribió la cámara está en el archivo, pero fuera de su sitio. Se puede crear una "
+                           "copia que se ve, con los tiempos originales. El original no se modifica.")
+        return head + ("El vídeo puede seguir dentro. Se puede crear una copia reparada, sin recodificar, a partir de otro "
+                       "vídeo que sí se abra, grabado con la misma cámara y los mismos ajustes. El original no se modifica."
+                       "\n\nLos tiempos se reconstruyen con la frecuencia de ese otro vídeo.")
+
+    def _repair_form(self, found):
+        form = QFormLayout()
+        self.ref_lbl = QLabel()
+        self.ref_lbl.setWordWrap(True)
+        self.ref_btn = QPushButton("Elegir…")
+        self.ref_btn.clicked.connect(self._choose_reference)
+        row = QHBoxLayout()
+        row.addWidget(self.ref_lbl, 1)
+        row.addWidget(self.ref_btn)
+        form.addRow("Vídeo de referencia:", row)
+        damage = found.details["dano"]
+        if damage.own_params:
+            self.fps = DecimalSpinBox()
+            self.fps.setRange(0.5, 480)
+            self.fps.setDecimals(3)
+            self.fps.setValue(damage.fps or 30.0)
+            self.fps.setToolTip("Solo se usa si no hay vídeo de referencia. De este valor dependen todos los tiempos y las "
+                                "velocidades que se midan en la copia.")
+            form.addRow("Fotogramas por segundo (supuesto):", self.fps)
+        return form
+
+    def _set_reference(self, ref: str | None):
+        self.reference = ref
+        own = self.found.details["dano"].own_params
+        self.ref_lbl.setText(Path(ref).name if ref else "Ninguno: la copia no llevará sonido" if own else "Ninguno")
+        self.ref_lbl.setToolTip(ref or "")
+        if self.fps is not None:
+            self.fps.setEnabled(not ref)
+        self.ok_btn.setEnabled(bool(ref) or own)
+
+    def _choose_reference(self):
+        from ..services import repair
+        f, _ = QFileDialog.getOpenFileName(self, "Otro vídeo de la misma cámara que sí se abra", str(Path(self.path).parent),
+                                           "Vídeos MP4 y MOV (*.mp4 *.mov *.m4v *.3gp *.MP4 *.MOV *.M4V *.3GP)")
+        if not f:
+            return
+        if not repair.is_reference(f):
+            QMessageBox.warning(self, "Vídeo de referencia", f"«{Path(f).name}» no sirve de referencia: tiene que ser un "
+                                "vídeo MP4 o MOV entero, en H.264 o H.265, de la misma cámara.")
+            return
+        self._set_reference(f)
 
     def showEvent(self, e):
         # Qt calcula mal el alto de un texto largo con saltos de línea y lo cortaba

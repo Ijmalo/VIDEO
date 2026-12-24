@@ -210,16 +210,6 @@ def test_errors_are_explained():
     assert ops.short_error("FFmpeg devolvió un error:\nuno\ndos") == "dos"
 
 
-def test_truncated_mp4_is_explained(src, tmp_path):
-    """Un MP4 cortado a medias se presentaba como «formato no reconocido»."""
-    from visorpericial.services import dvr
-    f = tmp_path / "cortado.mp4"
-    f.write_bytes((src / "a.mp4").read_bytes()[:20000])
-    found = dvr._closed(f.read_bytes()[:64])
-    assert not found.readable and found.details["incompleto"] and "tarjeta" in found.advice
-    assert "incompleto" not in dvr._closed(b"cualquier otra cosa").details
-
-
 # ------------------------------------------------------------------ audio
 def test_replacing_audio_keeps_the_whole_video(src, tmp_path):
     """Un audio más corto recortaba el vídeo."""

@@ -45,7 +45,7 @@ _GENERIC = ("Pida la grabación exportada en MP4 o AVI, o el reproductor del fab
 
 @dataclass
 class Found:
-    kind: str            # «xm», «flujo» o «cerrado»
+    kind: str            # «xm», «flujo», «mp4» (sin índice: ver repair.py) o «cerrado»
     brand: str
     codec: str = ""      # h264 / hevc / m4v
     offset: int = 0
@@ -200,12 +200,6 @@ def _closed(head: bytes) -> Found:
     for sig, brand, advice in _CLOSED:
         if head.startswith(sig):
             return Found("cerrado", brand, advice=advice + " Conserve siempre el archivo original: es la prueba.")
-    if head[4:8] == b"ftyp":  # MP4 o MOV sin su índice: no es un formato raro, se cortó al grabar o al copiar (0.15.2)
-        return Found("cerrado", "", details={"incompleto": True}, advice=(
-            "Suele pasar cuando la cámara se apaga durante la grabación (un golpe, la batería) o cuando la copia se corta "
-            "a medias. Compruebe si pesa lo mismo que en la tarjeta o en el equipo de origen y vuelva a copiarlo. Si ya "
-            "estaba así en la cámara, el vídeo puede seguir dentro y recuperarse con un programa de reparación, a partir "
-            "de otro vídeo de la misma cámara. Conserve siempre el archivo original: es la prueba."))
     return Found("cerrado", "", advice=_GENERIC)
 
 
@@ -248,6 +242,12 @@ def inspect(path: str, info: dict | None) -> Found | None:
                         return xm
                 if ok and not _mislabelled(head, info):
                     return None
+                if not ok:
+                    from . import repair
+                    damage = repair.diagnose(path)
+                    if damage:
+                        near = repair.suggest_reference(path) if damage.kind == "sin_indice" else None
+                        return Found("mp4", "", details={"dano": damage, "referencia": near})
                 return _find_stream(path, d) or _closed(head)
     except (OSError, ValueError):
         return None
