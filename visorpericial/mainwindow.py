@@ -2369,6 +2369,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
             self.wave_btn.setChecked(self.wave_act.isChecked())
             self.wave_act.toggled.connect(self.wave_btn.setChecked)
         a.addAction(self.wave_act)
+        a.addAction("Mejorar la escucha: ruido, voz y ecualizador…", self.show_listen)
         a.addAction("Desfase de audio…", self.set_audio_delay)
         a.addAction("Desfase de subtítulos…", self.set_sub_delay)
         a.addAction("Guardar copia con el desfase de audio aplicado…", self.save_av_offset)
@@ -4929,7 +4930,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
 
     def reset_adjust(self):
         cur = self._get_adjust()
-        self._set_adjust({k: cur[k] for k in ("speed", "audio_delay", "sub_delay", "dist") if k in cur})
+        self._set_adjust({k: cur[k] for k in ("speed", "audio_delay", "sub_delay", "dist", "listen") if k in cur})
         self.rot.setCurrentIndex(0)
         self.set_aspect("")
         self.view.reset_view()
@@ -5002,7 +5003,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         d.update(speed=self.speed.currentIndex(), dist=self.dist.value())
         d.update(sharpen=self.sharpen.value(), black=self.lv_black.value(), white=self.lv_white.value(),
                  curve=self.curve.currentIndex(), histeq=self.histeq.isChecked(), gray=self.gray.isChecked(),
-                 deint=self.deint.isChecked())
+                 deint=self.deint.isChecked(), listen=dict(self.listen_settings()))
         return d
 
     def _set_adjust(self, d: dict | None):
@@ -5048,6 +5049,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         self.dist.blockSignals(True)
         self.dist.setValue(float(d.get("dist", 0.0)))
         self.dist.blockSignals(False)
+        self.set_listen(d.get("listen") or {}, measure=False)
         self._apply_filters()
 
     def view_eq(self) -> tuple[int, int, int, int]:
@@ -6895,8 +6897,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
             self.idx_chip.setToolTip(tip)
             self.idx_chip.setVisible(True)
         adj = bool(st.path) and self._view_adjusted()
-        self.adj_chip.setText("Ajustada" if adj else ("Sin ajustes" if st.path else ""))
-        self.adj_chip.setToolTip("La vista tiene ajustes de imagen (solo en pantalla)." if adj else "")
+        heard = self.listening()
+        self.adj_chip.setText(("Imagen y audio ajustados" if heard else "Ajustada") if adj else "Audio mejorado" if heard else
+                              "Sin ajustes" if st.path else "")
+        self.adj_chip.setToolTip("\n".join(x for x in (
+            "La vista tiene ajustes de imagen (solo en pantalla)." if adj else "",
+            f"Se oye con la mejora de la escucha: {self.listen_text()}." if heard else "") if x))
         self.adj_chip.setVisible(bool(st.path))
 
     def _view_adjusted(self) -> bool:

@@ -245,3 +245,144 @@ class F16Mixin:
                 level="warn" if bad or data.warnings else "ok", folder=str(Path(dest).parent), timeout_ms=0 if bad else 9000)
 
         run_with_progress(self, "Preparando el informe del caso", work, on_done=done, on_fail=lambda _m: tmp.cleanup())
+
+    # ================================================================== mejora de la escucha
+    def listen_settings(self) -> dict:
+        """Ajustes de audio del vídeo que se está viendo (services/listen.py). Vacío: ninguno."""
+        return getattr(self, "_listen", None) or {}
+
+    def listening(self) -> bool:
+        from .services import listen
+        s = self.listen_settings()
+        return bool(s.get("on") and listen.changes(s) and self.can_listen())
+
+    def listen_text(self) -> str:
+        from .services import listen
+        return listen.describe(self.listen_settings())
+
+    def _audio_stream(self) -> dict:
+        """La pista de audio que suena (la elegida en Audio ▸ Pista de audio)."""
+        tracks = [x for x in (self.state.info or {}).get("streams", []) if x.get("codec_type") == "audio"]
+        try:
+            now = next((t.get("ff-index") for t in (self.p.track_list or []) if t.get("type") == "audio" and t.get("selected")), None)
+        except Exception:  # noqa: BLE001 — mpv sin archivo cargado
+            now = None
+        return next((x for x in tracks if x.get("index") == now), tracks[0] if tracks else {})
+
+    def can_listen(self) -> bool:
+        return bool(self.state.path and not self.state.is_image and self._audio_stream())
+
+    def audio_channels(self) -> int:
+        return int(self._audio_stream().get("channels") or 0)
+
+    def set_listen(self, settings: dict, measure: bool = True):
+        """Cambia los ajustes de audio y los pone en el reproductor. Con `measure`, si hace falta conocer el ruido se mide."""
+        from .services import listen
+        old = self.listen_settings()
+        if settings.get("profile") and settings.get("channel", "") != old.get("channel", "") and old.get("profile"):
+            settings = dict(settings, profile=None, profile_from="")  # otro canal tiene otro ruido
+        self._listen = dict(settings)
+        af = listen.chain(settings, live=True) if settings.get("on") else ""
+        if getattr(self.view, "listen_af", "") != af:
+            try:
+                self.p.af = f"lavfi=[{af}]" if af else ""
+                self.view.listen_af = af
+            except Exception as e:  # noqa: BLE001 — un filtro que falte no puede dejar el vídeo sin sonido
+                self.p.af = ""
+                self.view.listen_af = ""
+                toast(self, "Mejorar la escucha", f"El reproductor no admite este ajuste: {e}", level="warn")
+        if measure and settings.get("on") and settings.get("denoise") and not settings.get("profile") and self.can_listen():
+            self.measure_noise(False)
+        dlg = getattr(self, "_listen_dlg", None)
+        if dlg is not None:
+            dlg.load()
+        self._update_status_chips()
+
+    def measure_noise(self, from_range: bool):
+        """Mide el ruido en el tramo marcado, o en los momentos más callados cerca de donde se está."""
+        from .services import listen
+        if not self.can_listen():
+            return
+        span = None
+        if from_range:
+            r = self._range()
+            if not r:
+                self._need_range("Medir el ruido")
+                return
+            idx = self.state.index
+            span = (idx.times[r[0]], idx.times[r[1]] + idx.duration_of(r[1]))
+        path, channel = self.state.path, self.listen_settings().get("channel", "")
+        key = (path, channel, span)
+        if getattr(self, "_measuring", None) == key:
+            return
+        self._measuring = key
+
+        def done(profile):
+            self._measuring = None
+            now = self.listen_settings()
+            if self.state.path != path or now.get("channel", "") != channel:
+                return
+            text = f"en el tramo de {media.human_time(span[0])} a {media.human_time(span[1])}" if span else \
+                "en los momentos más callados"
+            self.set_listen(dict(now, profile=profile, profile_from=text, on=True, denoise=now.get("denoise") or 20))
+
+        def fail(m):
+            self._measuring = None
+            QMessageBox.warning(self, "Medir el ruido", m)
+        self.tasks.start("Midiendo el ruido", listen.noise_profile, path, self._audio_stream().get("index"), channel, span,
+                         self.current_time(), self.duration_seconds(), on_done=done, on_fail=fail)
+
+    def show_listen(self):
+        """Audio ▸ Mejorar la escucha."""
+        from .dialogs.listen_dialog import ListenDialog
+        if not self._need_video():
+            return
+        if not self.can_listen():
+            QMessageBox.information(self, "Mejorar la escucha", "Este archivo no tiene audio.")
+            return
+        old = getattr(self, "_listen_dlg", None)
+        if old is not None:
+            old.raise_()
+            old.activateWindow()
+            return
+        dlg = self._listen_dlg = ListenDialog(self)
+        dlg.destroyed.connect(lambda *_: setattr(self, "_listen_dlg", None))
+        dlg.show()
+
+    def export_listen(self):
+        from PySide6.QtWidgets import QFileDialog
+
+        from .dialogs.ops_dialogs import finish, run_with_progress
+        from .operations import unique_path
+        from .services import guard, listen
+        if not self.can_listen():
+            return
+        s = listen.normal(self.listen_settings())
+        if s["denoise"] and not s["profile"]:
+            toast(self, "Mejorar la escucha", "Todavía se está midiendo el ruido. Inténtelo en un momento.", level="warn")
+            return
+        src = self.state.source()
+        video = {".mp4": ".mp4", ".m4v": ".mp4", ".mov": ".mov"}.get(Path(src.path).suffix.lower(), ".mkv")
+        kinds = {"Sonido sin pérdida, WAV (*.wav)": ".wav", "Sonido comprimido, M4A (*.m4a)": ".m4a", "Sonido, MP3 (*.mp3)": ".mp3",
+                 f"Vídeo con este sonido (*{video})": video}
+        start = unique_path(self.case.sub("conversiones") / f"{Path(src.path).stem}_audio_mejorado.wav")
+        name, chosen = QFileDialog.getSaveFileName(self, "Guardar copia con el audio mejorado", str(start), ";;".join(kinds))
+        if not name:
+            return
+        out = Path(name)
+        want = kinds.get(chosen, ".wav")
+        if out.suffix.lower() not in kinds.values():
+            out = out.with_name(out.name + want)
+        elif out.suffix.lower() != want and out == start:  # cambió el tipo y dejó el nombre propuesto
+            out = unique_path(out.with_suffix(want))
+        try:
+            guard.check_dest(out, [src.path])
+        except Exception as e:  # noqa: BLE001 — es un original
+            QMessageBox.warning(self, "Mejorar la escucha", str(e))
+            return
+        stream = self._audio_stream().get("index")
+        run_with_progress(self, "Guardando el audio mejorado", listen.export, src.path, out, s, stream,
+                          duration=self.duration_seconds(),
+                          on_done=lambda r: finish(self, self.case, src, "Copia con el audio mejorado", r, {
+                              "mejora": listen.describe(s), "pista": stream, "filtros_de_audio": listen.chain(s),
+                              "nivel_del_ruido_por_bandas_db": s["profile"]}))
