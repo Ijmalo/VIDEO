@@ -22,6 +22,7 @@ from . import APP_AUTHOR, APP_NAME, APP_SIGNATURE, APP_VERSION, geo, jobs, media
 from .custody import CaseFolder
 from .f6_mixin import F6Mixin
 from .f7_mixin import DENSITIES, F7Mixin
+from .f16_mixin import F16Mixin
 from .dialogs.save import ask_dir, ask_file
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
@@ -395,7 +396,7 @@ def _section(text: str) -> QLabel:
     return lab
 
 
-class MainWindow(QMainWindow, F6Mixin, F7Mixin):
+class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
     _recentChecked = Signal(object)  # recientes que ya no están (se comprueban en otro hilo)
 
     def __init__(self, initial: str | list[str] | None = None):
@@ -2309,6 +2310,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         an.addAction(self.analyze_act)
         an.addAction("Medir velocidad o tiempo entre dos fotogramas", self.show_measure)
         an.addSeparator()
+        an.addAction("Datos de la cámara: velocidad, GPS y hora…", self.show_telemetry)
+        an.addSeparator()
         an.addAction("Detectar cambios de escena", self.detect_scenes)
         an.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "Alt+PgDown")
         an.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "Alt+PgUp")
@@ -2399,7 +2402,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                       "Reproducir / pausa (Espacio)", "Reproducir hacia atrás", "Velocidad de reproducción",
                       "Ir a fotograma…", "Ir a un tiempo…", "Fotograma clave anterior", "Fotograma clave siguiente",
                       "Capítulo siguiente", "Capítulo anterior", "Repetir los últimos segundos (R)",
-                      "Medir velocidad o tiempo entre dos fotogramas",
+                      "Medir velocidad o tiempo entre dos fotogramas", "Datos de la cámara: velocidad, GPS y hora…",
                       "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
                       "Detectar imagen negra", "Detectar imagen congelada", "Detectar silencios",
                       "Lista de eventos detectados…", "Congelación siguiente", "Congelación anterior",
@@ -2713,7 +2716,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _toggle_hud(self, on: bool):
         self.settings.setValue("hud", on)
-        self.hud.setVisible(on and bool(self.state.path))
+        self.hud.setVisible(bool(self.state.path) and (on or self._tel_shown()))
 
     def toast_anchor(self):
         """Esquina inferior derecha de la zona de vídeo, en coordenadas de la ventana."""
@@ -3260,7 +3263,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self._markers_changed()
         self._apply_timeline_scale()
         self.welcome.hide()
-        self.hud.setVisible(self.hud_act.isChecked())
+        self.hud.setVisible(self.hud_act.isChecked() or self._tel_shown())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
         self.file_name.setText(Path(path).name)
         self.file_dir.setText("(carpeta oculta: modo privacidad)" if self.privacy_mode() else str(Path(path).parent))
@@ -4101,9 +4104,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             # Solo en pausa y si el usuario lo activa: durante la reproducción parpadearía sin parar.
             show = bool(dup) and self.dup_act.isChecked() and bool(self.p.pause)
             self.dup_chip.setVisible(show)
-            self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if show else ""))
+            self.hud.setText(self._hud_text(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if show else ""), t))
         else:
-            self.hud.setText(human_time(t))
+            self.hud.setText(self._hud_text(human_time(t), t))
         self.hud.adjustSize()
 
     def toggle_play(self):
@@ -5394,6 +5397,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 zone = d.strftime("%z") if d.tzinfo else "zona horaria desconocida"
                 rows.append(("Fecha metad.", d.strftime("%d/%m/%Y %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
                              + f" {zone} ({ctx.get('rec_field') or 'metadatos'}, sin verificar)"))
+            elif k == "camara":
+                from .services import telemetry
+                try:
+                    v = telemetry.load(ctx["src"]).text_at(t) or "sin datos de la cámara en este instante"
+                except Exception as e:  # noqa: BLE001  (un dato opcional no impide exportar el fotograma)
+                    v = f"no se han podido leer ({e})"
+                rows.append(("Cámara", v))
             elif k == "archivo":
                 rows.append(("Archivo", Path(ctx["src"]).name))
             elif k == "sha":

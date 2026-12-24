@@ -2500,6 +2500,7 @@ STAMP_FIELDS = [
     ("repetido", "Repetido / idéntico al anterior", True),
     ("delta", "Duración del fotograma (Δ)", False),
     ("fecha", "Fecha y hora según los metadatos (sin verificar)", False),
+    ("camara", "Velocidad, posición y hora GPS grabadas por la cámara", False),
     ("archivo", "Archivo de origen", True),
     ("sha", "SHA-256 del archivo de origen", True),
     ("resolucion", "Resolución", False),
