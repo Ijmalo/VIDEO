@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QTableView, QTableWidget,
                                QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget)
@@ -156,6 +156,7 @@ class InfoDialog(QDialog):
         self.t_frames.setAlternatingRowColors(True)
         self.t_frames.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.t_frames.horizontalHeader().setStretchLastSection(True)
+        self.t_frames.horizontalHeader().setResizeContentsPrecision(60)  # con 1000 filas, la ventana se paraba 0,2 s
         self.t_frames.verticalHeader().setDefaultSectionSize(22)
         self.t_frames.setEditTriggers(QTableView.NoEditTriggers)
         self.t_frames.doubleClicked.connect(lambda ix: self._goto_frame(ix.row()))
@@ -174,7 +175,7 @@ class InfoDialog(QDialog):
         # JSON
         self.raw = QPlainTextEdit()
         self.raw.setReadOnly(True)
-        self.raw.setFont(QFont("Menlo, Consolas, monospace"))
+        self.raw.setFont(theme.mono_font())
         self.tabs.addTab(self.raw, "Datos completos (ffprobe)")
 
         btns = QHBoxLayout()
@@ -547,6 +548,12 @@ class InfoDialog(QDialog):
             self._frames_key = key
             self.frames_model.set_rows(self.frame_rows())
             self.t_frames.resizeColumnsToContents()
+            if self.frames_model.rows:  # solo se miden las primeras filas (0.16.1): los números más largos están al final
+                fm, last = self.t_frames.fontMetrics(), self.frames_model.rows[-1]
+                for c in range(3):
+                    need = fm.horizontalAdvance(str(last[c])) + 16
+                    if self.t_frames.columnWidth(c) < need:
+                        self.t_frames.setColumnWidth(c, need)
             a = s.analysis
             self.plot.set_data(a.times if a else [], a.near_dup if a else None)
         self._meta = self.meta_rows()

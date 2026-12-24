@@ -80,7 +80,7 @@ class FilesPanel(QWidget):
             return b
         self.open_dir_btn = tb("Carpeta", "Abrir una carpeta y mostrar sus fotos y vídeos", lambda: self.choose_folder())
         self.add_btn = tb("Añadir…", "Añadir archivos o una carpeta a la lista", self._add_menu)
-        self.more_btn = tb("⋯", "Guardar o abrir la lista, refrescar, vaciar", self._more_menu)
+        self.more_btn = tb("…", "Guardar o abrir la lista, refrescar, vaciar", self._more_menu)
         # en un panel estrecho los botones con texto pasan a icono (con su nombre en la ayuda) en lugar de
         # cortarse en «Abr…eta» (revisión 0.11.0, R07)
         from ..ui import theme

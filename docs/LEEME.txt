@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.15.2 (prototipo)
+VISOR PERICIAL 0.16.2 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,42 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.16.2
+----------------------
+- ARRANQUE: la ventana aparece antes, sobre todo en Windows.
+- CORREGIDO: al recortar o convertir algunos vídeos con sonido AAC (por ejemplo, MPG y VOB en
+  Windows), la exportación podía quedarse parada sin terminar nunca.
+- CORREGIDO: en Windows, el diagnóstico de rendimiento anotaba siempre 0 de memoria.
+
+Novedades de la 0.16.1
+----------------------
+Versión de velocidad. Hace lo mismo que antes, con menos esperas:
+- ABRIR ARCHIVOS: la imagen aparece antes y la ventana sigue respondiendo mientras se abre.
+- ARRASTRAR LA LÍNEA DE TIEMPO: sin parones y con más imágenes por segundo.
+- EDITAR Y PERICIAL: se pasa de un modo a otro al momento, y el histograma ya no frena la reproducción.
+- ABRIR CON DOBLE CLIC: sin la espera fija del arranque.
+- FICHA TÉCNICA: se abre antes en vídeos largos.
+- CORREGIDO: abajo se leía siempre «Decodificación por software», aunque trabajara la tarjeta gráfica.
+
+Novedades de la 0.16.0
+----------------------
+Seis funciones nuevas (la ayuda, F1, explica cada una):
+- REPARAR VÍDEOS INCOMPLETOS: MP4 y MOV que no se abren porque la cámara se apagó de golpe o la copia se cortó. Al
+  abrirlos se ofrece crear una copia reparada, sin recodificar, con ayuda de otro vídeo de la misma cámara. Los tiempos
+  se reconstruyen y así se avisa.
+- DATOS DE LA CÁMARA (Analizar): velocidad, posición, hora del GPS y aceleración de cámaras de coche y GoPro, junto al
+  vídeo y sobre él. Se guardan en CSV o en GPX para mapas.
+- INFORME DEL CASO (Caso): un solo PDF con archivos y huellas, imágenes con su pie, mediciones, cronología, datos de la
+  cámara y operaciones.
+- BUSCAR MOMENTOS CON MOVIMIENTO (Analizar): en grabaciones largas de cámara fija, señala dónde mirar. Se puede limitar
+  a una zona de la imagen.
+- MEJORAR LA ESCUCHA (Audio): quita ruido y zumbidos, aclara la voz e iguala el volumen mientras se oye. El original no
+  se toca y se puede guardar una copia.
+- MÁS FORMATOS: fotos RAW de GoPro (.GPR) y grabaciones de Genetec (.g64). Los .g64x comprimidos o cifrados no se
+  pueden leer. El lector de Genetec no se ha podido probar con grabaciones reales: compruebe la copia con Genetec Video
+  Player.
+- CORREGIDO: el programa podía cerrarse de golpe si se cerraba la ventana justo después de saltar a otro punto.
 
 Novedades de la 0.15.2
 ----------------------

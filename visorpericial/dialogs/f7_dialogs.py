@@ -564,7 +564,7 @@ class CommandPalette(QDialog):
                 if not a.text() or id(a) in seen:
                     continue
                 seen.add(id(a))
-                out.append((" ▸ ".join(path + [a.text().replace("&", "")]), a))
+                out.append((" › ".join(path + [a.text().replace("&", "")]), a))
 
         for top in win.menuBar().actions():
             if top.menu() is not None and top.isVisible():
@@ -578,7 +578,7 @@ class CommandPalette(QDialog):
                     continue
                 w = tb.widgetForAction(a)
                 if isinstance(w, QToolButton) and w.menu() is not None:
-                    name = w.text().replace("▾", "").replace("&", "").strip() or w.toolTip()
+                    name = w.text().replace("&", "").strip() or w.toolTip()
                     walk(w.menu(), [name])
                 elif not isinstance(a, QWidgetAction) and a.text() and id(a) not in seen:
                     seen.add(id(a))
@@ -601,7 +601,7 @@ class CommandPalette(QDialog):
         for text, a in self.actions:
             if words and not all(w in _norm(text) for w in words):
                 continue
-            leaf = _norm(text.split(" ▸ ")[-1])
+            leaf = _norm(text.split(" › ")[-1])
             found.append((0 if q and leaf.startswith(q) else 1 if all(w in leaf for w in words) else 2, text, a))
         found.sort(key=lambda x: x[0])
         for _score, text, a in found:

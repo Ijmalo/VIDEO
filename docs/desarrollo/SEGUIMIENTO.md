@@ -722,3 +722,87 @@ operaciones de audio, giro y exportación) y con FFmpeg 6.1 y 8.1 (el que lleva 
 - ⚠ En AVI con fotogramas B el corte sin recodificar puede perder el penúltimo fotograma (AVI no guarda sus tiempos).
 - ⚠ Flujos sin contenedor con fotogramas B: solo se pueden pasar a MP4 o MOV, y se avisa.
 - **[código]** `tests/test_v0152_auditoria.py`. **[simulada]** `scripts/audit_gui.py`, puesto al día con los modos actuales.
+
+## 0.16.0: seis funciones nuevas
+
+Petición de Lucas (24-12-2026), tras la lista de propuestas de la auditoría: «hazlo todo», sin romper nada de lo anterior.
+
+- ✓ **Reparar MP4 y MOV sin índice** (`services/repair.py`, `aac.py`, `aac_tables.py`). Recorre los datos fotograma a fotograma y
+  rehace el índice con los parámetros de otro vídeo de la misma cámara; si el índice está fuera de sitio, usa el original. El
+  tamaño de cada trozo de sonido AAC se conoce leyendo sus códigos. Tiempos marcados como reconstruidos.
+- ✓ **Datos de la cámara** (`services/telemetry.py`, `dialogs/telemetry_dialog.py`, `ui/time_plot.py`): ExifTool «-ee3». La unidad de la
+  velocidad se comprueba con la que sale de las posiciones. Nada se interpola. CSV, GPX, sobre el vídeo y en los datos impresos.
+- ✓ **Momentos con movimiento** (`services/motion.py`): 5 imágenes por segundo, o solo fotogramas clave; descuenta luz y ruido.
+- ✓ **Informe del caso** (`services/case_report.py`): PDF con páginas numeradas; lo escrito se guarda en `informe.json`.
+- ✓ **Mejorar la escucha** (`services/listen.py`): la misma cadena para mpv y para la copia. `afftdn` retrasa 25 ms a 48 kHz: se
+  compensa. Sin medir el ruido de la grabación casi no hace nada, por eso se mide siempre.
+- ✓ **RAW de GoPro** (`services/vc5.py`): seis muestras de GoPro (Hero5, 6, 7 y 9, Fusion) iguales píxel a píxel a `gpr_tools`.
+- ✓ **Genetec .g64** (`services/genetec.py`): estructura según el lector de VLC; tiempos de los paquetes RTP de la cámara.
+- ✓ Corregido un cierre de golpe al cerrar la ventana con un salto pendiente: la orden llegaba a mpv ya cerrado. Venía de antes.
+- ⚠ Genetec: sin muestras reales públicas; probado solo con archivos creados con esa estructura. `.g64x` comprimido o cifrado, no.
+- ⚠ Reparar sin referencia: sin sonido y solo si la cámara repite sus parámetros dentro del vídeo.
+- **[código]** `tests/test_v0160_*.py`. **[simulada]** `scripts/audit_gui.py`, con las funciones nuevas.
+
+## 0.16.1: rendimiento
+
+Petición de Lucas (24-12-2026): que la aplicación se abra muy rápido y sea muy fluida, sin perder funciones ni capacidad.
+Primero se midió, con un medidor dentro del programa (`services/bench.py`, `--medir resultado.json`) que se puede pasar en
+cualquier equipo con el programa ya empaquetado, sin tocar la configuración ni los casos del usuario.
+
+| Medida (nube, Linux, 4 CPU, sin tarjeta gráfica; mediana) | 0.16.0 | 0.16.1 |
+|---|---|---|
+| Abrir un vídeo 1080p hasta ver la imagen | 460–590 ms | 130–220 ms |
+| Abrir un vídeo 4K | 670–780 ms | 230 ms |
+| Abrir una foto de 12 MP | 450–670 ms | 105–165 ms |
+| Mayor parón de la ventana al abrir | 210–370 ms | 25–65 ms |
+| Mayor parón al arrastrar la línea de tiempo | 230 ms | 20–30 ms |
+| Imágenes al arrastrar 2 s (1080p) | 48 | 73 |
+| Pasar a Editar | 325 ms | 50 ms |
+| Abrir la ficha técnica | 220 ms | 115 ms |
+
+- ✓ **La ventana esperaba a mpv** (`player.Player`): el refresco le preguntaba el tiempo y la pausa, y le mandaba ajustes, justo
+  cuando mpv abría un archivo o saltaba y no contestaba. Ahora mpv avisa y se usa lo último avisado; en pausa se sigue preguntando,
+  para que el fotograma que se exporta o se mide sea exactamente el que tiene mpv.
+- ✓ **Histograma** (`MpvWidget.grab_small`): copiaba el fotograma entero parando la ventana, una vez por segundo al reproducir.
+- ✓ Archivos con los que se arranca (doble clic): se abren en cuanto se puede dibujar, sin 200 ms fijos.
+- ✓ La versión de FFmpeg, que pide el registro de custodia, se lee en segundo plano tras arrancar.
+- ✓ Ficha técnica: solo mide las primeras filas de la tabla de fotogramas.
+- ✓ Corregido: «Decodificación por software» salía siempre; se leía una opción de mpv que no existe.
+- **[código]** `tests/test_v0161_fluidez.py`.
+
+## 0.16.2: arranque y exportaciones que no terminaban
+
+Medido en el Windows de Lucas (ARM en máquina virtual, el programa x64 va traducido): de la 0.16.0 a la 0.16.1 casi todo mejoró
+menos el arranque (2,5 → 2,4 s desde fuera), y casi todo ese tiempo era crear la ventana. Con un perfil en ese equipo:
+
+- ✓ **Letras** (`theme.families`): se pedía «SF Mono» y «Menlo» también en Windows; al no existir, Qt repasa todas las letras
+  instaladas. Ahora solo se piden las que trae cada sistema.
+- ✓ **Símbolos «▾» y «⋯»**: Segoe UI no los tiene y Qt cargaba las 140 letras instaladas para encontrarlos (0,4–0,6 s). La flecha
+  de los botones con menú se dibuja (`ui/menu_button.py`), «⋯» pasa a «…» y las rutas de menú usan «›». Los símbolos de aviso
+  (⚠, ✓) se preparan en segundo plano con la ventana ya a la vista. Una prueba impide que vuelva a colarse otro.
+- ✓ **Registro de un caso nuevo** (`CaseFolder(later=True)`): «Caso abierto» se anota, con su hora, al acabar el primer trabajo de
+  fondo o antes de la primera anotación, lectura o cierre. Preguntar la versión de FFmpeg y del sistema retrasaba la ventana.
+- ✓ **Pillow** se carga con la ventana ya a la vista; los **iconos** se leen del disco una sola vez.
+- ✓ **Corregido, importante: el codificador AAC de FFmpeg 9.1 puede no terminar nunca.** Su método nuevo por defecto («nmr») entra
+  en un bucle sin fin con algunos sonidos (un pitido tras un silencio, mono, 192 kb/s). Se veía al recodificar un tramo de MPG o
+  VOB en Windows; en la nube no, porque allí FFmpeg era anterior. `operations.steady_aac` fija «twoloop», el de siempre, en todas
+  las exportaciones. Afectaba también a la 0.15.2.
+- ✓ **Corregido**: en Windows la memoria del diagnóstico salía siempre 0 (identificador del proceso cortado a 32 bits).
+- ✓ GitHub pasa ahora las pruebas también en Windows x64, con el FFmpeg y la libmpv que lleva el paquete.
+- **[código]** `tests/test_v0162_arranque.py`.
+
+Medido en el Windows de Lucas con el programa empaquetado (medianas de 3 a 5 pasadas alternadas):
+
+| Medida | 0.16.0 | 0.16.2 |
+|---|---|---|
+| Ventana a la vista | 2255 ms | 1820 ms |
+| Abrir un vídeo 1080p / 4K | 678 / 1453 ms | 570 / 1107 ms |
+| Ver una foto de 12 MP (mirando los píxeles) | 510 ms | 293 ms |
+| Mayor parón al arrastrar, 1080p / 4K | 251 / 203 ms | 42 / 38 ms |
+| Pasar a Editar | 817 ms | 196 ms |
+| Abrir la ficha técnica | 1167 ms | 735 ms |
+
+Sin mejora clara: saltos exactos y fotogramas descartados al reproducir 4K. Recorrido por todos los botones: 163 pasos, 1225
+archivos, 0 problemas.
+
+Pendiente: `--medir` deja su carpeta temporal con `settings.ini`, y con la 0.16.0 daba una foto por vista antes de tiempo.

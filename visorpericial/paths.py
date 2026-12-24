@@ -92,6 +92,8 @@ def config_dir() -> Path:
     """Configuración portable: en Windows empaquetado se guarda junto al ejecutable
     (no hace falta instalar ni tener permisos de administrador)."""
     global _PORTABLE
+    if os.environ.get("VISOR_CONFIG"):  # medición del rendimiento: nunca la configuración del usuario
+        return Path(os.environ["VISOR_CONFIG"])
     if FROZEN and IS_WIN:
         d = app_dir() / "config"
         # se comprueba UNA vez si se puede escribir junto al ejecutable (antes, en cada llamada, y dos hilos a la

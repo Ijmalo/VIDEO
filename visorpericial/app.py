@@ -118,6 +118,9 @@ def main():
     if "--selftest" in sys.argv:
         i = sys.argv.index("--selftest")
         sys.exit(selftest(sys.argv[i + 1] if len(sys.argv) > i + 1 else None))
+    from .services import bench
+    measure = bench.prepare(sys.argv)  # «--medir resultado.json»: ver services/bench.py
+    bench.mark("arranca Python")
     from PySide6.QtCore import Qt
     from PySide6.QtGui import QSurfaceFormat
     from PySide6.QtWidgets import QApplication
@@ -134,6 +137,7 @@ def main():
     QSurfaceFormat.setDefaultFormat(fmt)
     QApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
     app = VisorApplication(sys.argv)
+    bench.mark("Qt")
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(APP_ID)
     app.setStyle("Fusion")
@@ -154,9 +158,14 @@ def main():
         os.environ["LC_NUMERIC"] = "C"
 
     from .mainwindow import MainWindow
+    bench.mark("cargar el programa")
     # todos los archivos indicados, no solo el primero (0.13.4)
     w = MainWindow([a for a in sys.argv[1:] if not a.startswith("-")] or None)
+    bench.mark("crear la ventana")
     w.show()
+    bench.mark("mostrarla")
+    if measure:
+        w._bench = bench.Bench(app, w, measure[0], measure[1:])
     app.set_open_handler(w.open_from_system)
     sys.exit(app.exec())
 

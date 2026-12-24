@@ -101,13 +101,15 @@ orig_toast = feedback.toast
 def toast(parent, title, msg="", level="ok", **k):
     LOG.append(("toast", title, msg)); print(f"  · {title} — {str(msg)[:120]}", flush=True)
     expected = ("cadencia", "fotograma(s) adicional", "Solo para escuchar", "copia exacta del original",
-                "no había ningún trozo que copiar", "El audio nuevo termina antes")
+                "no había ningún trozo que copiar", "El audio nuevo termina antes",
+                "el sonido está tratado", "Frecuencia tomada del vídeo de referencia", "según el sistema Genetec")
     if level in ("warn", "alert") and not any(e in f"{title} {msg}" for e in expected):
         problem(f"toast {level}: {title} {msg}")
 feedback.toast = toast
 mainwindow.toast = toast
 import visorpericial.f6_mixin as _f6m, visorpericial.f7_mixin as _f7m
-_f6m.toast = toast; _f7m.toast = toast
+import visorpericial.f16_mixin as _f16m
+_f6m.toast = toast; _f7m.toast = toast; _f16m.toast = toast
 MSG_CHOICE = []  # texto del botón que «pulsa» la auditoría en el próximo aviso con botones propios
 
 
@@ -367,7 +369,7 @@ def run(W):
         W.sliders["saturation"].setValue(-50); W.histeq.setChecked(True)
     S("ajustes de imagen", adj, timeout=10)
     def adj2():
-        if not W.view.software_gl and not getattr(W, "_shader_src", None): problem("ajustes sin sombreador en la gráfica")
+        if not W.view.software_gl and not getattr(W.view, "shader_src", None): problem("ajustes sin sombreador en la gráfica")
         if W.view.software_gl and not W.p.vf: problem("ajustes sin filtro (modo sin gráfica)")
         h = W.hw_status()
         for k in ("hwdec_on", "gl", "shaders"):
@@ -376,7 +378,7 @@ def run(W):
         W.reset_adjust()
     S("comprobar ajustes y aceleración", adj2, timeout=30)
     def adj3():
-        if getattr(W, "_shader_src", None) or (W.view.software_gl and W.p.vf): problem("los ajustes no se quitan al restablecer")
+        if getattr(W.view, "shader_src", None) or (W.view.software_gl and W.p.vf): problem("los ajustes no se quitan al restablecer")
     S("restablecer ajustes", adj3, wait=False)
     def tabbar():
         if not W.tab_row.isVisible() or not W.new_tab_btn.isVisible(): problem("barra de pestañas o + no visibles")
@@ -979,6 +981,89 @@ def run(W):
             W.set_theme(name)
         W.set_theme("oscuro")
     S("comprobar exportación con datos y temas", only_chk, wait=False)
+    # ---------------- 0.16.0: datos de la cámara, movimiento, escucha, informe, reparar, .g64 y .GPR
+    sys.path.insert(0, str(ROOT / "tests"))
+    N16 = {}
+    def last_entry(action):
+        e = next((x for x in reversed(W.case.entries()) if x.get("accion") == action), None)
+        if e is None: problem(f"no quedó en el registro: {action}")
+        return e or {}
+    def tel_open():
+        import dashcam
+        N16["car"] = dashcam.add_gps(A / "v3.mp4", A / "coche.mp4",
+                                     [(36000 + i, 40.0 + i * 0.0001, -3.7, 40.0) for i in range(6)])
+        W.set_ui_mode("pericial") if hasattr(W, "set_ui_mode") else None
+        W.open_file(str(N16["car"]), new_tab=False)
+    S("cámara de coche: abrir", tel_open)
+    S("cámara de coche: leer velocidad y GPS", lambda: W.show_telemetry())
+    def tel_chk():
+        d = getattr(W, "_tel_dlg", None)
+        if d is None: problem("no se abrió la ventana de datos de la cámara"); return
+        d.refresh()
+        if "km/h" not in d.speed_lbl.text(): problem(f"sin velocidad: {d.speed_lbl.text()}")
+        d.over.setChecked(True); d.over.setChecked(False)
+        for k in ("csv", "gpx", "map"): d.buttons[k].click()
+        for p in ("*.csv", "*.gpx"):
+            if not any("coche" in f.name for f in OUT.glob(p)): problem(f"no se guardaron los datos {p}")
+        d.close()
+    S("cámara de coche: CSV, GPX y mapa", tel_chk)
+    S("movimiento: buscar", lambda: W.find_motion())
+    def mot_chk():
+        d = getattr(W, "_motion_dlg", None)
+        if d is None: problem("no se abrió la ventana de movimiento"); return
+        last_entry("Búsqueda de movimiento")
+        for i in range(d.level.count()): d.level.setCurrentIndex(i)
+        d._markers(); d._segments(); d.close()
+        W.segments.clear(); W._update_segments() if hasattr(W, "_update_segments") else None
+    S("movimiento: sensibilidad, marcadores y segmentos", mot_chk)
+    def lis_open():
+        W.show_listen()
+        d = getattr(W, "_listen_dlg", None)
+        if d is None: problem("no se abrió «Mejorar la escucha»"); return
+        d.denoise.setValue(20); d.hum.setCurrentIndex(1); d.voice.setCurrentIndex(1); d.level.setCurrentIndex(1)
+        d.gain.setValue(6); d._apply()
+    S("escucha: ruido, zumbido, voz y nivel", lis_open)
+    def lis_chk():
+        s = W.listen_settings()
+        if not s.get("profile"): problem("no se midió el ruido")
+        if not W.view.listen_af: problem("el reproductor no recibió los filtros de audio")
+        W.export_listen()
+    S("escucha: guardar copia", lis_chk)
+    def lis_end():
+        last_entry("Copia con el audio mejorado")
+        W._listen_dlg.reset.click()
+        if W.view.listen_af: problem("«Quitar todo» no quitó los filtros de audio")
+        W._listen_dlg.close()
+    S("escucha: quitar todo", lis_end)
+    S("informe del caso", lambda: W.case_report())
+    def rep_chk():
+        e = last_entry("Informe del caso")
+        for o in e.get("salidas") or []:
+            if Path(o["archivo"]).stat().st_size < 20000: problem("el informe del caso está casi vacío")
+    S("informe del caso: comprobar", rep_chk, wait=False)
+    def fix_open():
+        d = (A / "v1.mp4").read_bytes()
+        cut = d.rindex(b"moov") - 4
+        rota = WORK / "reparar"; rota.mkdir(exist_ok=True)
+        _sh.copy(A / "v1.mp4", rota / "entero.mp4"); (rota / "roto.mp4").write_bytes(d[:cut])
+        W.open_file(str(rota / "roto.mp4"), new_tab=False)
+    S("reparar un MP4 sin índice", fix_open)
+    def fix_chk():
+        last_entry("Reparación de vídeo incompleto")
+        if "_reparado" not in Path(W.state.path).name: problem("no se abrió la copia reparada")
+        if len(W.state.index) != 360: problem(f"copia reparada con {len(W.state.index)} fotogramas (esperados 360)")
+        import genetec_falso as gf
+        import test_v0160_genetec as tg
+        g = WORK / "genetec"; g.mkdir(exist_ok=True)
+        W.open_file(str(gf.write(g / "camara.g64", tg._pictures(g)[1])), new_tab=False)
+    S("grabación de Genetec", fix_chk)
+    def gpr_open():
+        if "_legible" not in Path(W.state.path).name or not len(W.state.index): problem("no se abrió la copia del .g64")
+        W.open_file(str(ROOT / "tests" / "datos" / "hero7_recorte.GPR"), new_tab=False)
+    S("RAW de GoPro", gpr_open)
+    def gpr_chk():
+        if not W.state.is_image or not W.p.width: problem("no se ve el .GPR")
+    S("RAW de GoPro: comprobar", gpr_chk, wait=False)
     def end():
         print("pestañas abiertas", W.doc_tabs.count(), flush=True)
     S("fin", end, wait=False)
@@ -1063,4 +1148,5 @@ try:
 except SystemExit:
     pass
 print(f"Carpeta de la auditoría: {WORK}")
-sys.exit(1 if PROBLEMS else 0)
+sys.stdout.flush()
+os._exit(1 if PROBLEMS else 0)  # sin desmontar Qt con la sesión de Python a medio cerrar (en Windows fallaba al salir)

@@ -22,6 +22,7 @@ from . import APP_AUTHOR, APP_NAME, APP_SIGNATURE, APP_VERSION, geo, jobs, media
 from .custody import CaseFolder
 from .f6_mixin import F6Mixin
 from .f7_mixin import DENSITIES, F7Mixin
+from .f16_mixin import F16Mixin
 from .dialogs.save import ask_dir, ask_file
 from .dialogs.info_dialog import InfoDialog
 from .dialogs.ops_dialogs import (CutDialog, LogDialog, PhotoDialog, RemuxDialog, finish,
@@ -41,6 +42,7 @@ from .state import MediaState
 from .timeline import Timeline
 from .ui import theme
 from .ui.feedback import TaskBar, toast
+from .ui.menu_button import MenuButton
 
 def _patterns(exts) -> str:
     return " ".join("*" + e for e in sorted(exts))
@@ -107,6 +109,18 @@ SHORTCUTS = [
 ]
 
 
+def _warm_up(progress=None, cancelled=None):
+    """Con la ventana ya a la vista: lo que después se pide a menudo queda listo sin esperar entonces."""
+    import platform
+
+    import PIL.Image  # noqa: F401 — la primera foto, el histograma…
+    # la letra de Windows no tiene estos símbolos (avisos, «hecho»…): la primera vez se cargan todas las instaladas
+    QFontMetrics(QApplication.font()).horizontalAdvance("⚠✓")
+    platform.release()      # lo pide el registro de custodia, igual que la versión de FFmpeg
+    tools.ffmpeg_version()
+    return ops.register_hw_presets()
+
+
 class SpaceKeyFilter(QObject):
     """La barra espaciadora reproduce o pausa siempre que la ventana principal esté delante: también con el foco
     en la lista de archivos, en un botón o en una pestaña, que antes se quedaban la tecla (0.13.0). No actúa
@@ -143,8 +157,8 @@ class SpaceKeyFilter(QObject):
 
 
 def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name: str | None = None,
-        checkable: bool = False) -> QToolButton:
-    b = QToolButton()
+        checkable: bool = False, kind=QToolButton) -> QToolButton:
+    b = kind()
     if text:
         b.setText(" " + text)
         b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
@@ -169,6 +183,10 @@ def _tb(text: str = "", icon: str | None = None, tip: str = "", slot=None, name:
     # sigan moviendo el vídeo (auditoría 0.10.1, V07: con NoFocus no se llegaba a ningún botón con Tab)
     b.setFocusPolicy(Qt.TabFocus)
     return b
+
+
+def _menu_tb(text: str, icon: str, tip: str) -> MenuButton:
+    return _tb(text, icon, tip, kind=MenuButton)
 
 
 class _Transport(QWidget):
@@ -395,7 +413,7 @@ def _section(text: str) -> QLabel:
     return lab
 
 
-class MainWindow(QMainWindow, F6Mixin, F7Mixin):
+class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
     _recentChecked = Signal(object)  # recientes que ya no están (se comprueban en otro hilo)
 
     def __init__(self, initial: str | list[str] | None = None):
@@ -509,9 +527,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._set_enabled(False)
         self._refresh_welcome()
         if initial:
-            QTimer.singleShot(200, lambda: self._open_many([initial] if isinstance(initial, str)
-                                                               else list(initial)))
+            self._open_initial([initial] if isinstance(initial, str) else list(initial), time.monotonic() + 1.0)
         self._install_filters()
+
+    def _open_initial(self, files: list[str], until: float):
+        """Archivos con los que se arranca: en cuanto el visor puede dibujar, sin una espera fija (0.16.1)."""
+        if self.view._ctx is None and time.monotonic() < until and not getattr(self, "_closing", False):
+            QTimer.singleShot(10, self, lambda: self._open_initial(files, until))
+        elif not getattr(self, "_closing", False):
+            self._open_many(files)
 
     def _install_filters(self):
         """Filtros de eventos de toda la aplicación. Van al final, con la ventana ya construida: montarla genera
@@ -723,7 +747,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         # Esperan a que la ventana ya se vea (0.13.5): son varios FFmpeg que competían con el arranque. Si antes se
         # abre un diálogo que los necesita, él mismo los busca.
         QTimer.singleShot(1500, self, lambda: jobs.start(
-            lambda progress=None, cancelled=None: ops.register_hw_presets()))
+            _warm_up, on_done=lambda _r: self.case.note_opened()))
         from .services import perf as _perf
         self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)
@@ -1148,7 +1172,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_ed.addAction(theme.icon("rotate-cw"), "Girar sin recodificar…", self.rotate)
         m_ed.addSeparator()
         m_ed.addAction(self.sanitize_act)
-        self.edit_btn = _tb("Editar vídeo  ▾", "film", "Recortar, cambiar de contenedor o recodificar")
+        self.edit_btn = _menu_tb("Editar vídeo", "film", "Recortar, cambiar de contenedor o recodificar")
         self.edit_btn.setMenu(m_ed)
         self.edit_btn.setPopupMode(QToolButton.InstantPopup)
         edit_act = tb.addWidget(self.edit_btn)
@@ -1175,7 +1199,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.a_info_exp = m_exp.addAction(theme.icon("clipboard-list"), "Ficha técnica (PDF / CSV)…", self.show_info)
         m_exp.addSeparator()
         m_exp.addAction(self.sanitize_act)
-        self.exp_btn = _tb("Exportar  ▾", "download", "Exportar fotogramas, audio, pistas o la ficha técnica")
+        self.exp_btn = _menu_tb("Exportar", "download", "Exportar fotogramas, audio, pistas o la ficha técnica")
         self.exp_btn.setMenu(m_exp)
         self.exp_btn.setPopupMode(QToolButton.InstantPopup)
         self._exp_act = tb.addWidget(self.exp_btn)
@@ -1215,7 +1239,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_ph.addAction(theme.icon("film"), "Vídeo e imágenes que lleva dentro la foto…", self.photo_contents)
         m_ph.addSeparator()
         m_ph.addAction(self.sanitize_act)
-        self.photo_btn = _tb("Exportar  ▾", "download", "Exportar la foto: tal como se ve, recortada, en otro "
+        self.photo_btn = _menu_tb("Exportar", "download", "Exportar la foto: tal como se ve, recortada, en otro "
                              "formato o sin metadatos; ficha técnica y mapa")
         self.photo_btn.setMenu(m_ph)
         self.photo_btn.setPopupMode(QToolButton.InstantPopup)
@@ -1231,7 +1255,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         m_batch.addAction(theme.icon("images"), "Crear vídeo a partir de imágenes…", self.images_to_video)
         m_batch.addSeparator()
         m_batch.addAction(self.sanitize_act)
-        self.batch_btn = _tb("En lote  ▾", "layers", "Convertir o recodificar muchas fotos o vídeos a la vez")
+        self.batch_btn = _menu_tb("En lote", "layers", "Convertir o recodificar muchas fotos o vídeos a la vez")
         self.batch_btn.setMenu(m_batch)
         self.batch_btn.setPopupMode(QToolButton.InstantPopup)
         self._pericial_tb.append(tb.addWidget(self.batch_btn))
@@ -1246,7 +1270,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                          lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         m_case.addAction("Nuevo caso…", self.new_case)
         m_case.addAction("Abrir carpeta de caso…", self.choose_case)
-        self.case_btn = _tb("Caso  ▾", "folder-cog", "Carpeta del caso y registro de cadena de custodia")
+        self.case_btn = _menu_tb("Caso", "folder-cog", "Carpeta del caso y registro de cadena de custodia")
         self.case_btn.setMenu(m_case)
         self.case_btn.setPopupMode(QToolButton.InstantPopup)
         self._case_tb = tb.addWidget(self.case_btn)  # solo en Pericial (en Editar no hay caso a la vista)
@@ -1766,7 +1790,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._hist_src = HistogramPanel(self)
         self._hist_src.hide()
         self.levels_hist = LevelsHistogram(self._hist_src._grab, self.lv_black, self.lv_white,
-                                           self.sliders["gamma"], w)
+                                           self.sliders["gamma"], w, self._hist_src._request)
         lay.insertWidget(hist_pos, self.levels_hist)
         # Negro y Blanco no pueden cruzarse: siempre queda al menos un 5 % entre ellos
         self.lv_black.valueChanged.connect(lambda v: self.lv_white.value() < v + 5 and self.lv_white.setValue(v + 5))
@@ -2137,7 +2161,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
         m.addAction("Ficha técnica", self.toggle_info, "Ctrl+I")
         m.addAction("Verificar integridad del original", self.verify_hash)
-        m.addAction("Crear copia legible de una grabación de cámara…", self.ask_dvr)
+        m.addAction("Reparar vídeo o crear copia legible de una grabación…", self.ask_dvr)
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
         ed = mb.addMenu("&Edición")
@@ -2309,10 +2333,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         an.addAction(self.analyze_act)
         an.addAction("Medir velocidad o tiempo entre dos fotogramas", self.show_measure)
         an.addSeparator()
+        an.addAction("Datos de la cámara: velocidad, GPS y hora…", self.show_telemetry)
+        an.addSeparator()
         an.addAction("Detectar cambios de escena", self.detect_scenes)
         an.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "Alt+PgDown")
         an.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "Alt+PgUp")
         an.addSeparator()
+        an.addAction("Buscar momentos con movimiento…", self.find_motion)
         an.addAction("Detectar imagen negra", lambda: self.detect_events("black"))
         an.addAction("Detectar imagen congelada", lambda: self.detect_events("freeze"))
         an.addAction("Detectar silencios", lambda: self.detect_events("silence"))
@@ -2365,6 +2392,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.wave_btn.setChecked(self.wave_act.isChecked())
             self.wave_act.toggled.connect(self.wave_btn.setChecked)
         a.addAction(self.wave_act)
+        a.addAction("Mejorar la escucha: ruido, voz y ecualizador…", self.show_listen)
         a.addAction("Desfase de audio…", self.set_audio_delay)
         a.addAction("Desfase de subtítulos…", self.set_sub_delay)
         a.addAction("Guardar copia con el desfase de audio aplicado…", self.save_av_offset)
@@ -2377,6 +2405,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         c.addAction("Abrir carpeta de caso…", self.choose_case)
         c.addAction("Mostrar carpeta del caso", lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.case.root))))
         c.addAction("Registro de custodia…", self.show_log)
+        c.addAction("Informe del caso…", self.case_report)
         c.addAction("Cronología del archivo actual…", self.show_chronology)
         self.privacy_act = c.addAction("Modo privacidad (sin historial ni recientes)")
         self.privacy_act.setCheckable(True)
@@ -2399,13 +2428,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                       "Reproducir / pausa (Espacio)", "Reproducir hacia atrás", "Velocidad de reproducción",
                       "Ir a fotograma…", "Ir a un tiempo…", "Fotograma clave anterior", "Fotograma clave siguiente",
                       "Capítulo siguiente", "Capítulo anterior", "Repetir los últimos segundos (R)",
-                      "Medir velocidad o tiempo entre dos fotogramas",
+                      "Medir velocidad o tiempo entre dos fotogramas", "Datos de la cámara: velocidad, GPS y hora…",
                       "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
                       "Detectar imagen negra", "Detectar imagen congelada", "Detectar silencios",
+                      "Buscar momentos con movimiento…",
                       "Lista de eventos detectados…", "Congelación siguiente", "Congelación anterior",
                       "Discontinuidad (salto de tiempo) siguiente", "Discontinuidad anterior",
                       "Comparar con otro vídeo…", "Terminar comparación", "Comparar cámaras sincronizadas…",
-                      "Crear copia legible de una grabación de cámara…"}
+                      "Reparar vídeo o crear copia legible de una grabación…"}
         self._file_acts, self._video_acts = [], []
         for menu in (m, v, pb, an, cp):
             for act in menu.actions():
@@ -2713,7 +2743,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _toggle_hud(self, on: bool):
         self.settings.setValue("hud", on)
-        self.hud.setVisible(on and bool(self.state.path))
+        self.hud.setVisible(bool(self.state.path) and (on or self._tel_shown()))
 
     def toast_anchor(self):
         """Esquina inferior derecha de la zona de vídeo, en coordenadas de la ventana."""
@@ -2745,12 +2775,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not d:
             d = str(default_cases_dir() / datetime.now().strftime("Caso_%Y-%m-%d"))
             self.settings.setValue("case_dir", d)
-        return CaseFolder(d)
+        return CaseFolder(d, later=True)  # se anota al terminar el primer trabajo de fondo (o antes, si hace falta)
 
     def _update_case_lbl(self):
         self.case_lbl.setText(self._case_lbl_text())
         where = Path(str(self.case.root)).name if self.privacy_mode() else str(self.case.root)
-        self.case_lbl.setToolTip(f"Caso activo: {where}\nCaso ▸ Gestor de casos… para cambiar o continuar otro.")
+        self.case_lbl.setToolTip(f"Caso activo: {where}\nCaso › Gestor de casos… para cambiar o continuar otro.")
 
     def new_case(self):
         name, ok = QInputDialog.getText(self, "Nuevo caso", "Nombre o número del caso:")
@@ -3260,7 +3290,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self._markers_changed()
         self._apply_timeline_scale()
         self.welcome.hide()
-        self.hud.setVisible(self.hud_act.isChecked())
+        self.hud.setVisible(self.hud_act.isChecked() or self._tel_shown())
         self.setWindowTitle(f"{Path(path).name} — {APP_NAME}")
         self.file_name.setText(Path(path).name)
         self.file_dir.setText("(carpeta oculta: modo privacidad)" if self.privacy_mode() else str(Path(path).parent))
@@ -3625,16 +3655,19 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         if path in asked and not again:
             toast(self, "Este archivo no se puede ver directamente", found.advice or
-                  "Para crear la copia legible: Archivo ▸ Crear copia legible de una grabación de cámara.", level="warn")
+                  "Para crear la copia: Archivo › Reparar vídeo o crear copia legible de una grabación.", level="warn")
             return
         asked.add(path)  # antes de preguntar: el mismo archivo puede examinarse dos veces a la vez
         d = DvrDialog(path, found, self)
         ok = d.exec() == QDialog.Accepted
         if ok and found.readable:
-            self.make_dvr_copy(path, found, d.fps.value() if d.fps else None)
+            if found.kind == "mp4":
+                self.make_repair(path, found, d.reference, d.fps.value() if d.fps and not d.reference else None)
+            else:
+                self.make_dvr_copy(path, found, d.fps.value() if d.fps else None)
 
     def ask_dvr(self):
-        """Archivo ▸ Crear copia legible: vuelve a ofrecerla para el archivo abierto."""
+        """Archivo › Crear copia legible: vuelve a ofrecerla para el archivo abierto."""
         path = self.state.path
         if not path or self.state.is_image:
             QMessageBox.information(self, "Copia legible", "Abra primero la grabación.")
@@ -3678,6 +3711,43 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
         self.tasks.start("Creando la copia legible", job, on_done=done,
                          on_fail=lambda m: QMessageBox.warning(self, "Copia legible", m))
+
+    def make_repair(self, path: str, found, reference: str | None = None, fps: float | None = None):
+        """Copia reparada de un MP4 o MOV sin índice (services/repair.py)."""
+        from .services import repair
+        from .state import SourceRef
+        case = self.case
+        sig = file_sig(path)
+        sha0 = self.sha_of(path)
+        ext = ".mov" if Path(path).suffix.lower() in (".mov", ".qt") else ".mp4"
+        out = ops.unique_path(case.sub("conversiones") / f"{Path(path).stem}_reparado{ext}")
+
+        def job(progress=None, cancelled=None):
+            from .hashing import sha256
+            ops.check_source(path, sig)
+            # sin «Limpiar metadatos»: la copia lleva anotado que está reparada y que sus tiempos son reconstruidos
+            with ops.custody(False) as pub:
+                res, plan = repair.repair(path, out, found.details["dano"], reference, fps, progress, cancelled)
+            res.hashes = {o: r.sha256 for o, r in pub.records.items()}
+            res.src_sha = sha0 or sha256(path)
+            res.plan = plan
+            res.ref_sha = sha256(reference) if reference else None
+            ops.check_source(path, sig)
+            return res
+
+        def done(res):
+            details = {"sin_recodificar": True, "tiempos": "originales" if res.plan.exact_times else "reconstruidos",
+                       "fotogramas_recuperados": res.plan.frames or None, "con_sonido": res.plan.audio or None,
+                       "bytes_sin_interpretar": res.plan.lost or None, "notas": res.notes}
+            if reference:
+                details["video_de_referencia"] = {"archivo": reference, "sha256": res.ref_sha}
+            finish(self, case, SourceRef(path, res.src_sha), "Reparación de vídeo incompleto", res,
+                   {k: v for k, v in details.items() if v is not None})
+            if self.state.path == path:
+                self.open_file(res.outputs[0])
+
+        self.tasks.start("Reparando el vídeo", job, on_done=done,
+                         on_fail=lambda m: QMessageBox.warning(self, "Reparar vídeo", m))
 
     def _after_probe(self, restoring: bool = False):
         """Trabajos secundarios del documento, cada uno tras su espera (ver _dwell_ms)."""
@@ -4061,9 +4131,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             # Solo en pausa y si el usuario lo activa: durante la reproducción parpadearía sin parar.
             show = bool(dup) and self.dup_act.isChecked() and bool(self.p.pause)
             self.dup_chip.setVisible(show)
-            self.hud.setText(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if show else ""))
+            self.hud.setText(self._hud_text(f"F {i}/{len(idx) - 1}  {human_time(t)}  {ftype}" + ("  ⚠" if show else ""), t))
         else:
-            self.hud.setText(human_time(t))
+            self.hud.setText(self._hud_text(human_time(t), t))
         self.hud.adjustSize()
 
     def toggle_play(self):
@@ -4305,11 +4375,11 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         for b, word, key in ((getattr(self, "big_back_btn", None), "atrás", "←"),
                              (getattr(self, "big_fwd_btn", None), "adelante", "→")):
             if b is not None:
-                b.setToolTip(f"{text} {word} (Mayús+{key}) · se cambia en Reproducir ▸ Salto con Mayús + flecha")
+                b.setToolTip(f"{text} {word} (Mayús+{key}) · se cambia en Reproducir › Salto con Mayús + flecha")
 
     def big_jump(self, d: int):
         """Mayús + flecha y los botones ⏪ ⏩: salto configurable en fotogramas o en milisegundos
-        (Reproducir ▸ Salto con Mayús + flecha)."""
+        (Reproducir › Salto con Mayús + flecha)."""
         self._jump_tips()
         j = str(self.settings.value("nav/jump", "f10"))
         if j.startswith("ms"):
@@ -4405,7 +4475,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not self.state.path or self.state.is_image:
             return
         if a is None:
-            QMessageBox.information(self, "Analizar", "Hace falta el análisis de fotogramas (Analizar ▸ Analizar archivo).")
+            QMessageBox.information(self, "Analizar", "Hace falta el análisis de fotogramas (Analizar › Analizar archivo).")
             return
         i = self.current_frame()
         if kind == "freeze":
@@ -4883,14 +4953,14 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def reset_adjust(self):
         cur = self._get_adjust()
-        self._set_adjust({k: cur[k] for k in ("speed", "audio_delay", "sub_delay", "dist") if k in cur})
+        self._set_adjust({k: cur[k] for k in ("speed", "audio_delay", "sub_delay", "dist", "listen") if k in cur})
         self.rot.setCurrentIndex(0)
         self.set_aspect("")
         self.view.reset_view()
 
     # ------------------------------------------------------------------ proporción de la imagen (0.15.0)
     def choose_aspect(self, choice: str | None):
-        """Elegida en el panel o en Ver ▸ Proporción de la imagen. None = «Otra…»: se pregunta."""
+        """Elegida en el panel o en Ver › Proporción de la imagen. None = «Otra…»: se pregunta."""
         if not self.state.path or self.state.is_image or self.state.unreadable:
             self._aspect_shown()
             return
@@ -4956,7 +5026,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         d.update(speed=self.speed.currentIndex(), dist=self.dist.value())
         d.update(sharpen=self.sharpen.value(), black=self.lv_black.value(), white=self.lv_white.value(),
                  curve=self.curve.currentIndex(), histeq=self.histeq.isChecked(), gray=self.gray.isChecked(),
-                 deint=self.deint.isChecked())
+                 deint=self.deint.isChecked(), listen=dict(self.listen_settings()))
         return d
 
     def _set_adjust(self, d: dict | None):
@@ -5002,6 +5072,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.dist.blockSignals(True)
         self.dist.setValue(float(d.get("dist", 0.0)))
         self.dist.blockSignals(False)
+        self.set_listen(d.get("listen") or {}, measure=False)
         self._apply_filters()
 
     def view_eq(self) -> tuple[int, int, int, int]:
@@ -5354,6 +5425,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                 zone = d.strftime("%z") if d.tzinfo else "zona horaria desconocida"
                 rows.append(("Fecha metad.", d.strftime("%d/%m/%Y %H:%M:%S.") + f"{d.microsecond // 1000:03d}"
                              + f" {zone} ({ctx.get('rec_field') or 'metadatos'}, sin verificar)"))
+            elif k == "camara":
+                from .services import telemetry
+                try:
+                    v = telemetry.load(ctx["src"]).text_at(t) or "sin datos de la cámara en este instante"
+                except Exception as e:  # noqa: BLE001  (un dato opcional no impide exportar el fotograma)
+                    v = f"no se han podido leer ({e})"
+                rows.append(("Cámara", v))
             elif k == "archivo":
                 rows.append(("Archivo", Path(ctx["src"]).name))
             elif k == "sha":
@@ -6842,8 +6920,12 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.idx_chip.setToolTip(tip)
             self.idx_chip.setVisible(True)
         adj = bool(st.path) and self._view_adjusted()
-        self.adj_chip.setText("Ajustada" if adj else ("Sin ajustes" if st.path else ""))
-        self.adj_chip.setToolTip("La vista tiene ajustes de imagen (solo en pantalla)." if adj else "")
+        heard = self.listening()
+        self.adj_chip.setText(("Imagen y audio ajustados" if heard else "Ajustada") if adj else "Audio mejorado" if heard else
+                              "Sin ajustes" if st.path else "")
+        self.adj_chip.setToolTip("\n".join(x for x in (
+            "La vista tiene ajustes de imagen (solo en pantalla)." if adj else "",
+            f"Se oye con la mejora de la escucha: {self.listen_text()}." if heard else "") if x))
         self.adj_chip.setVisible(bool(st.path))
 
     def _view_adjusted(self) -> bool:
@@ -7027,7 +7109,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         tip = "Escala actual: píxeles de pantalla por cada 100 píxeles del original."
         if ratio < 0.999:
             tip += (f"\nLa vista es una copia reducida ({ratio * 100:.0f} % del original): no muestra más detalle "
-                    "que esa copia. Ver ▸ «Ver la foto a resolución completa» carga el original.")
+                    "que esa copia. Ver › «Ver la foto a resolución completa» carga el original.")
         self.photo_zoom.setToolTip(tip)
         return ("Ajustada · " if self.view.zoom_factor() == 1 else "") + f"{pct:.0f} %" + \
             (" ·R" if ratio < 0.999 else "")
@@ -7132,7 +7214,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     # ================================================================== versión 0.6
     EVENT_KINDS = {"silence": ("Silencio", "#f59e0b"), "black": ("Imagen negra", "#64748b"),
-                   "freeze": ("Imagen congelada", "#ef4444")}
+                   "freeze": ("Imagen congelada", "#ef4444"), "motion": ("Movimiento", "#22a559")}
 
     def _dur(self) -> float | None:
         return media.fnum((self.state.info or {}).get("format", {}).get("duration"))
@@ -7305,7 +7387,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                           detalles={"tramos": [[round(a, 3), round(b, 3)] for a, b in evs[:1000]]})
             total = sum(b - a for a, b in evs)
             toast(self, f"{label}: {len(evs)} tramo(s)",
-                  f"{total:.1f} s en total. Marcados en la línea de tiempo · Analizar ▸ Lista de eventos detectados."
+                  f"{total:.1f} s en total. Marcados en la línea de tiempo · Analizar › Lista de eventos detectados."
                   if evs else "No se ha encontrado ninguno.")
 
         run_with_progress(self, f"Detectando {label.lower()}", ops.detect_events, path, kind,
@@ -7313,8 +7395,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def show_events(self):
         if not self.events:
-            QMessageBox.information(self, "Eventos", "Todavía no hay eventos detectados. Use Analizar ▸ "
-                                                     "Detectar imagen negra, imagen congelada o silencios.")
+            QMessageBox.information(self, "Eventos", "Todavía no hay eventos detectados. Use Analizar › "
+                                                     "Buscar momentos con movimiento, o Detectar imagen negra, imagen "
+                                                     "congelada o silencios.")
             return
         from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout
         dlg = QDialog(self)
@@ -7390,7 +7473,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def goto_scene(self, d: int):
         if not self.scenes:
             if self.state.path and not self.state.is_image:
-                self.statusBar().showMessage("No hay cambios de escena: búsquelos con Analizar ▸ Detectar cambios de "
+                self.statusBar().showMessage("No hay cambios de escena: búsquelos con Analizar › Detectar cambios de "
                                              "escena", 4000)
             return
         t = self._time() or 0.0
@@ -7440,7 +7523,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self.case.log("Comparación visual", entrada=self.state.path, entrada_sha256=self.state.sha256,
                       detalles={"comparado_con": f, "modo": mode})
-        toast(self, "Comparando", f"{Path(self.state.path).name}  ↔  {Path(f).name}\nComparar ▸ Terminar comparación "
+        toast(self, "Comparando", f"{Path(self.state.path).name}  ↔  {Path(f).name}\nComparar › Terminar comparación "
                                   "para volver.", timeout_ms=9000)
 
     def end_compare(self):
@@ -7565,7 +7648,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
     def hw_status(self) -> dict:
         """Qué está acelerado ahora mismo."""
         try:
-            cur = str(self.p["hwdec-current"] or "")
+            cur = str(self.p.hwdec_current or "")  # p["…"] lee la opción, que no existe: siempre decía «por software»
         except Exception:
             cur = ""
         base = cur.replace("-copy", "")
@@ -7599,7 +7682,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         hw_txt = (f"{ok} Sí: {h['hwdec_name']}" if h["hwdec"] else
                   (f"{no} No para este archivo (el códec o la gráfica no lo admiten, o «Ecualizar histograma» "
                    f"está activo)" if self.state.path and not self.state.is_image else
-                   f"{no} Sin vídeo abierto") if h["hwdec_on"] else f"{no} Desactivada en Ver ▸ Rendimiento ▸ Decodificación por hardware")
+                   f"{no} Sin vídeo abierto") if h["hwdec_on"] else f"{no} Desactivada en Ver › Rendimiento › Decodificación por hardware")
         rows = [
             ("Reproducción (decodificar el vídeo)", hw_txt),
             ("Dibujo en pantalla, zoom y giro", (f"{ok} Tarjeta gráfica (OpenGL: {h['gl']})" if not h["software_gl"]
@@ -7723,6 +7806,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                                 "eliminan. ¿Cerrar de todos modos?") != QMessageBox.Yes:
             e.ignore()
             return
+        self.case.note_opened()
         if self.case.pending:
             lost = self.case.queue_failed
             QMessageBox.warning(self, APP_NAME, f"{len(self.case.pending)} anotación(es) del registro de custodia no se "
@@ -7748,9 +7832,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         from .ui import undo_keys
         undo_keys.remove_key_filter(getattr(self, "_space_filter", None))
         undo_keys.remove_key_filter(getattr(self, "_undo_keys", None))
-        for t in (getattr(self, "_adj_timer", None),):
-            if t is not None:
-                t.stop()
+        for t in self.findChildren(QTimer):  # todos: el salto que esperaba respuesta de mpv hacía lo mismo (0.16.0)
+            t.stop()
         for v in list(self._views):
             v.shutdown()
         shutil.rmtree(self.tmp, ignore_errors=True)

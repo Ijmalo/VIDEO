@@ -15,6 +15,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QImage, QPainte
 
 from . import geometry as G
 from .model import CURVED, PRIVACY, Mark
+from ..ui.theme import families
 
 IMAGE_KEYS = ("brightness", "contrast", "gamma", "saturation", "sharpness")
 
@@ -334,7 +335,7 @@ def _draw_heads(p: QPainter, pts, m: Mark, w: float):
 
 def text_font(m: Mark, mp: G.Mapping) -> QFont:
     f = QFont()
-    f.setFamilies(["Helvetica Neue", "Arial", "DejaVu Sans", "sans-serif"])
+    f.setFamilies(families("Helvetica Neue", "Arial", "DejaVu Sans", "sans-serif"))
     f.setPixelSize(max(6, int(round(mp.px(m.style.get("font_rel", 0.035))))))
     f.setBold(bool(m.style.get("bold", True)))
     return f

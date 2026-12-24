@@ -29,6 +29,7 @@ from ..annotations.commands import StateCommand, snapshot
 from ..annotations.model import (BOXED, CURVED, KINDS, LINEAR, PRIVACY, SENSITIVE_TEXT, Mark, MarkDoc,
                                  save_json_atomic)
 from ..ui import theme
+from ..ui.menu_button import MenuButton
 
 PREVIEW_MAX = 2200            # lado máximo de la base reducida con la que se edita
 HANDLE = 6.0                  # radio de los tiradores en pantalla (px); nunca se imprimen
@@ -1218,8 +1219,8 @@ class MarksEditor(QDialog):
             self.tool_group.addButton(b)
             bar.addWidget(b)
             self.tool_btns[key] = b
-        self.more_btn = QToolButton()
-        self.more_btn.setText("Más ▾")
+        self.more_btn = MenuButton()
+        self.more_btn.setText("Más")
         self.more_btn.setToolTip("Más herramientas: líneas, formas, dibujo libre, llamadas, sellos, desenfoque, zona")
         self.more_btn.setCheckable(True)
         self.more_btn.setPopupMode(QToolButton.InstantPopup)
@@ -1297,7 +1298,7 @@ class MarksEditor(QDialog):
         self.area_combo = QComboBox()
         self.area_combo.addItem("Imagen completa", "completa")
         self.area_combo.addItem("Solo zona elegida", "zona")
-        self.area_combo.setToolTip("Qué se exporta. La zona se elige con «Más ▸ Elegir la zona que se exporta»; "
+        self.area_combo.setToolTip("Qué se exporta. La zona se elige con «Más › Elegir la zona que se exporta»; "
                                    "al entrar es la que se veía ampliada en el visor.")
         self.area_combo.currentIndexChanged.connect(lambda _i: self.set_area(self.area_combo.currentData()))
         foot.addWidget(self.area_combo)
@@ -1402,7 +1403,7 @@ class MarksEditor(QDialog):
         self.tool = tool
         b = self.tool_btns.get(tool, self.more_btn)
         b.setChecked(True)
-        self.more_btn.setText("Más ▾" if tool in self.tool_btns else f"{KINDS.get(tool, 'Zona')} ▾")
+        self.more_btn.setText("Más" if tool in self.tool_btns else KINDS.get(tool, "Zona"))
         if tool not in ("select",) and tool not in SENSITIVE_TOOLS:
             self.settings.setValue("marks/last_tool", tool)
         if tool != "select":
@@ -1689,7 +1690,7 @@ class MarksEditor(QDialog):
 
     def set_area(self, area: str):
         if area == "zona" and not self.crop_frac:
-            self.status.setText("Elija la zona con «Más ▸ Elegir la zona que se exporta».")
+            self.status.setText("Elija la zona con «Más › Elegir la zona que se exporta».")
             area = "completa"
         self.area = area
         self._sync_area()

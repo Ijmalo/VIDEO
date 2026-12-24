@@ -5,8 +5,8 @@ import csv
 import html
 from datetime import datetime
 
-from PySide6.QtCore import QMarginsF, QSizeF
-from PySide6.QtGui import QPageLayout, QPageSize, QPdfWriter, QTextDocument, QTextOption
+from PySide6.QtCore import QMarginsF, QSizeF, QUrl
+from PySide6.QtGui import QImage, QPageLayout, QPageSize, QPdfWriter, QTextDocument, QTextOption
 
 from . import APP_NAME, APP_VERSION, tools
 
@@ -38,9 +38,11 @@ CSS = ("body{font-family:'Helvetica Neue',Helvetica,Arial,sans-serif;font-size:1
        "td{font-size:9.5pt;padding:4px;vertical-align:top}")
 
 
-def write_pdf(html_body: str, dest: str, title: str) -> None:
+def write_pdf(html_body: str, dest: str, title: str, images: dict[str, str] | None = None, header: str = "") -> None:
     """A4 vertical con letra legible (10 pt). El documento se maqueta con la resolución del PDF
-    para que los tamaños en puntos salgan a su tamaño real en cualquier sistema."""
+    para que los tamaños en puntos salgan a su tamaño real en cualquier sistema.
+    `images`: nombre en el documento y archivo de cada imagen.
+    `header`: si se da, cada página lleva ese texto arriba y su número abajo."""
     from PySide6.QtGui import QFont
     w = QPdfWriter(dest)
     w.setResolution(300)
@@ -61,10 +63,51 @@ def write_pdf(html_body: str, dest: str, title: str) -> None:
     doc.setDefaultTextOption(opt)
     footer = (f"<p style='color:#666;font-size:8pt'>Generado con {APP_NAME} {APP_VERSION} · FFmpeg "
               f"{_esc(tools.ffmpeg_version())} · {datetime.now().astimezone().isoformat(timespec='seconds')}</p>")
+    for name, path in (images or {}).items():
+        doc.addResource(QTextDocument.ImageResource, QUrl(name), QImage(path))
     doc.setHtml(f"<html><body><h1>{_esc(title)}</h1>{html_body}{footer}</body></html>")
     page = w.pageLayout().paintRectPixels(w.resolution())
-    doc.setPageSize(QSizeF(page.width(), page.height()))
-    doc.print_(w)
+    if not header:
+        doc.setPageSize(QSizeF(page.width(), page.height()))
+        doc.print_(w)
+        return
+    _print_numbered(doc, w, page, header)
+
+
+def _print_numbered(doc, w, page, header: str) -> None:
+    """Como `QTextDocument.print_`, con cabecera y «Página 3 de 12»."""
+    from PySide6.QtCore import QRectF, Qt
+    from PySide6.QtGui import QAbstractTextDocumentLayout, QColor, QFont, QFontMetricsF, QPainter
+    small = QFont("Helvetica")
+    small.setStyleHint(QFont.SansSerif)
+    small.setPointSizeF(8)
+    fm = QFontMetricsF(small, w)
+    band = fm.height() * 2
+    height = page.height() - 2 * band
+    doc.setPageSize(QSizeF(page.width(), height))
+    total = doc.pageCount()
+    p = QPainter(w)
+    try:
+        for n in range(total):
+            if n:
+                w.newPage()
+            p.setFont(small)
+            p.setPen(QColor("#555555"))
+            p.drawText(QRectF(0, 0, page.width(), band), int(Qt.AlignLeft | Qt.AlignTop),
+                       fm.elidedText(header, Qt.ElideMiddle, page.width()))
+            p.drawText(QRectF(0, page.height() - fm.height(), page.width(), fm.height()), int(Qt.AlignRight | Qt.AlignBottom),
+                       f"Página {n + 1} de {total}")
+            p.save()
+            p.translate(0, band - n * height)
+            view = QRectF(0, n * height, page.width(), height)
+            p.setClipRect(view)
+            ctx = QAbstractTextDocumentLayout.PaintContext()
+            ctx.clip = view
+            ctx.palette.setColor(ctx.palette.ColorRole.Text, QColor("#111111"))
+            doc.documentLayout().draw(p, ctx)
+            p.restore()
+    finally:
+        p.end()
 
 
 def write_csv(rows: list[tuple], headers: list[str], dest: str) -> None:

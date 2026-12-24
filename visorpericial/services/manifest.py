@@ -71,7 +71,7 @@ def build(case, out: Path) -> dict:
             "derivados": items, "versiones_sustituidas": history,
             "sin_huella": no_hash, "registro_danado": damaged,
             "nota": "Huellas tomadas del registro de custodia (última versión registrada de cada archivo). Rutas "
-                    "relativas a la carpeta del caso. Verificar con «Caso ▸ Verificar manifiesto…»."}
+                    "relativas a la carpeta del caso. Verificar con «Caso › Verificar manifiesto…»."}
     # temporal exclusivo (no pisa otro temporal ni sigue enlaces) y destino comprobado de nuevo justo antes
     # de publicar: pudo pasar a estar protegido mientras se preparaba
     import tempfile

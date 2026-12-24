@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PIL import Image
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
@@ -12,7 +11,6 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QDialog,
                                QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..ui.decimal_spin import DecimalSpinBox
-from ..annotations import render as R
 from ..media import human_time
 
 
@@ -148,6 +146,8 @@ class CompareDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle(f"Comparar original y ajustada — {title}")
         self.setAttribute(Qt.WA_DeleteOnClose, True)
+        from PIL import Image
+        from ..annotations import render as R
         a = Image.open(raw_path).convert("RGB")
         b = Image.open(corr_path).convert("RGB")
         if rot:
@@ -181,9 +181,11 @@ class Histogram(QWidget):
     """Histograma de luminancia y RGB del fotograma visible, con recortes en negros y blancos.
     Solo se calcula con el panel visible y como mucho unas pocas veces por segundo."""
 
-    def __init__(self, grab, parent=None):
+    def __init__(self, grab, parent=None, request=None):
         super().__init__(parent)
-        self.grab = grab
+        self.grab = grab            # grab(True) -> (None, clave); grab() -> (imagen, clave)
+        self.request = request      # request(done): lo mismo sin esperar a mpv; `done(imagen)` llega después
+        self._asked = 0.0           # cuándo se pidió la que está en camino
         self.hist = None
         self.channels = {"L": True, "R": False, "G": False, "B": False}
         self.clip = (0.0, 0.0)
@@ -220,8 +222,24 @@ class Histogram(QWidget):
                          and tuple(key[1:]) == tuple(self._key[1:]))
             if only_time and time.monotonic() - getattr(self, "_last_grab", 0.0) < 1.0:
                 return
-        self._last_grab = time.monotonic()
-        img, key = self.grab()
+        now = time.monotonic()
+        if self.request is not None:
+            if now - self._asked < 3.0:
+                return  # ya hay una en camino; si se perdió, se pide otra a los 3 s
+            self._asked = self._last_grab = now
+
+            def done(img, key=key):
+                self._asked = 0.0
+                self._set_image(img, key, force)
+            try:
+                self.request(done)
+            except Exception:  # noqa: BLE001 — sin reproductor
+                done(None)
+            return
+        self._last_grab = now
+        self._set_image(*self.grab(), force)
+
+    def _set_image(self, img, key, force: bool = False):
         if img is None:
             self.hist = None
             self._key = None
@@ -231,6 +249,7 @@ class Histogram(QWidget):
             return
         self._key = key
         small = img.scaled(320, 320, Qt.KeepAspectRatio, Qt.FastTransformation).convertToFormat(QImage.Format_RGB888)
+        from ..annotations import render as R  # con Pillow: se carga al usarlo, no al arrancar (0.16.2)
         pil = R.qimage_to_pil(small)
         r, g, b = pil.split()
         lum = pil.convert("L")
@@ -276,8 +295,8 @@ class LevelsHistogram(Histogram):
     Doble clic: restablece los niveles."""
     HANDLE = 9
 
-    def __init__(self, grab, black, white, gamma, parent=None):
-        super().__init__(grab, parent)
+    def __init__(self, grab, black, white, gamma, parent=None, request=None):
+        super().__init__(grab, parent, request)
         self.black, self.white, self.gamma = black, white, gamma  # QSlider (0–60, 40–100, −100–100)
         self.setMinimumHeight(96)
         self.setMaximumHeight(130)
@@ -362,7 +381,7 @@ class HistogramPanel(QWidget):
         self.win = win
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 6, 6, 6)
-        self.hist = Histogram(self._grab, self)
+        self.hist = Histogram(self._grab, self, self._request)
         lay.addWidget(self.hist, 1)
         row = QHBoxLayout()
         for k, t in (("L", "Luminancia"), ("R", "R"), ("G", "G"), ("B", "B")):
@@ -377,6 +396,17 @@ class HistogramPanel(QWidget):
         self.src_lbl.setObjectName("muted")
         lay.addWidget(self.src_lbl)
 
+    def _request(self, done):
+        self._explain()
+        self.win.view.grab_small(done)
+
+    def _explain(self):
+        w = self.win
+        shaders = bool(getattr(w.view, "shader_src", None))
+        self.src_lbl.setText("Muestra: imagen decodificada a resolución original"
+                             + (" ANTES de los ajustes (los aplica la tarjeta gráfica al mostrarla)." if shaders else
+                                (" con los ajustes del visor." if w.view_filter_chain() else " (sin ajustes).")))
+
     def _grab(self, key_only: bool = False):
         w = self.win
         if not w.state.path:
@@ -388,12 +418,8 @@ class HistogramPanel(QWidget):
             key = None
         if key_only:
             return None, key
-        img = w.view.grab_current_frame()
-        shaders = bool(getattr(w, "_shader_src", None))
-        self.src_lbl.setText("Muestra: imagen decodificada a resolución original"
-                             + (" ANTES de los ajustes (los aplica la tarjeta gráfica al mostrarla)." if shaders else
-                                (" con los ajustes del visor." if w.view_filter_chain() else " (sin ajustes).")))
-        return img, key
+        self._explain()
+        return w.view.grab_current_frame(), key
 
 
 # ====================================================================== sensibilidad
@@ -612,6 +638,7 @@ class StampTemplateDialog(QDialog):
         from PySide6.QtGui import QPixmap
         d = Path(tempfile.mkdtemp(prefix="vp_plantilla_"))
         try:
+            from PIL import Image
             Image.new("RGB", (640, 360), (70, 90, 110)).save(d / "a.png")
             rows = [("Fotograma", "1245"), ("Tiempo", "00:00:41.500"), ("Archivo", "CAM02.mp4")]
             self.ops.stamp_image(str(d / "a.png"), d / "b.png", rows, "inf_izq", "Vista previa",

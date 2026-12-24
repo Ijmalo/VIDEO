@@ -3,6 +3,7 @@ todas las salidas van a archivos nuevos en la carpeta del caso."""
 from __future__ import annotations
 
 import contextvars
+import io
 import os
 import subprocess
 import threading
@@ -131,6 +132,18 @@ def _without_hw(args: list[str]) -> list[str]:
     return out
 
 
+def steady_aac(args: list[str]) -> list[str]:
+    """Codificador AAC con el método de siempre («twoloop»). El que FFmpeg 9.1 usa por defecto («nmr») entra en un bucle
+    sin fin con algunos sonidos (un pitido tras un silencio, a 192 kb/s) y la exportación no terminaba nunca (0.16.2)."""
+    out: list[str] = []
+    for a in args:
+        codec = out[-1] if out else ""
+        out.append(a)
+        if a == "aac" and (codec == "-c:a" or codec.startswith("-c:a:")) and "-aac_coder" + codec[2:] not in args:
+            out += ["-aac_coder" + codec[2:], "twoloop"]
+    return out
+
+
 def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
                validate: Callable[[Path], None] | None = None, internal: bool = False) -> list[str]:
@@ -138,6 +151,7 @@ def run_ffmpeg(args: list[str], total: float | None = None, progress: Progress =
     decodificación por hardware (driver raro, formato no admitido), se repite por software.
     `internal`: paso intermedio en una carpeta privada (no es una entrega): se escribe directamente, sin
     temporal, limpieza ni huella (auditoría 0.11.1, R-04: el corte inteligente hasheaba cada trozo)."""
+    args = steady_aac(args)
     try:
         return _run_ffmpeg(args, total, progress, cancelled, stderr_tail, validate, internal)
     except RuntimeError as e:
@@ -1691,8 +1705,14 @@ def open_image(path: str, half_size_over: int = 0):
             import rawpy
         except Exception as e:
             raise RuntimeError("Falta el módulo rawpy para abrir fotos RAW") from e
+        from .services import vc5
         try:
-            with rawpy.imread(path) as raw:
+            # los .GPR de GoPro llevan una compresión que LibRaw no conoce: se le da ya descomprimido (0.16.0)
+            data = io.BytesIO(vc5.to_dng(path)) if vc5.is_vc5(path) else path
+        except vc5.NotVC5 as e:
+            return _raw_preview(path, e)
+        try:
+            with rawpy.imread(data) as raw:
                 half = bool(half_size_over) and raw.sizes.width * raw.sizes.height > half_size_over
                 rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8, half_size=half)
         except rawpy.LibRawError as e:
@@ -2500,6 +2520,7 @@ STAMP_FIELDS = [
     ("repetido", "Repetido / idéntico al anterior", True),
     ("delta", "Duración del fotograma (Δ)", False),
     ("fecha", "Fecha y hora según los metadatos (sin verificar)", False),
+    ("camara", "Velocidad, posición y hora GPS grabadas por la cámara", False),
     ("archivo", "Archivo de origen", True),
     ("sha", "SHA-256 del archivo de origen", True),
     ("resolucion", "Resolución", False),
@@ -2620,6 +2641,7 @@ def stamp_qimage(img, rows: list[tuple[str, str]], position: str = "abajo", titl
     """Sella una QImage en memoria y devuelve la nueva. Con `size` y sin imagen solo devuelve el tamaño final."""
     from PySide6.QtCore import QRectF, Qt
     from PySide6.QtGui import QColor, QFont, QFontMetricsF, QImage, QPainter, QPen
+    from .ui.theme import families
     W, H = (img.width(), img.height()) if img is not None else size
     st = style if style is not None else stamp_style()
     fsc = float(st.get("font_scale", 1.0))
@@ -2630,11 +2652,11 @@ def stamp_qimage(img, rows: list[tuple[str, str]], position: str = "abajo", titl
     band_mode = position in ("abajo", "arriba")
     fs = max(11, min(round(34 * fsc), round(fsc * min(W, H * 1.6) / (64 if band_mode else 80))))
     val_f = QFont()
-    val_f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"])
+    val_f.setFamilies(families("Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "monospace"))
     val_f.setStyleHint(QFont.Monospace)
     val_f.setPixelSize(fs)
     lab_f = QFont()
-    lab_f.setFamilies(["Helvetica Neue", "Segoe UI", "DejaVu Sans", "Arial", "sans-serif"])
+    lab_f.setFamilies(families("Helvetica Neue", "Segoe UI", "DejaVu Sans", "Arial", "sans-serif"))
     lab_f.setPixelSize(max(9, round(fs * 0.72)))
     lab_f.setBold(True)
     lab_f.setLetterSpacing(QFont.PercentageSpacing, 108)
@@ -2745,6 +2767,7 @@ def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:
     """Copia de la imagen con una banda inferior con los datos del fotograma (el original no se toca)."""
     from PySide6.QtCore import QRect, Qt
     from PySide6.QtGui import QColor, QFont, QImage, QPainter
+    from .ui.theme import families
     img = QImage(src_png)
     if img.isNull():
         raise RuntimeError("No se pudo leer la imagen exportada")
@@ -2755,7 +2778,7 @@ def annotate_image(src_png: str, out: Path, lines: list[str]) -> Path:
     p = QPainter(res)
     p.drawImage(0, 0, img)
     f = QFont()
-    f.setFamilies(["Menlo", "Consolas", "DejaVu Sans Mono", "monospace"])
+    f.setFamilies(families("Menlo", "Consolas", "DejaVu Sans Mono", "monospace"))
     f.setPixelSize(fs)
     p.setFont(f)
     p.setPen(QColor(255, 255, 255))

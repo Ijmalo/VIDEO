@@ -30,7 +30,7 @@ def test_toasts_are_one_line_max_three_and_all_kept(win):
     vis = [t for t in w._toasts if t.isVisible()]
     assert len(vis) == feedback.MAX_VISIBLE
     assert all(t.height() <= 40 for t in vis)  # una línea, no media pantalla
-    assert all(t.width() <= 460 for t in vis)
+    assert all(t.width() <= 500 for t in vis)  # 420 de texto como mucho, más el punto y el botón de cerrar
     assert len(feedback.history()) == n0 + 5  # todos quedan en «Avisos»
     assert w.avisos_btn.text() == str(len(feedback.history()))
     w.statusBar().showMessage("Cambio de prueba", 1000)

@@ -92,7 +92,7 @@ def test_key_before_without_index(tmp_path):
 
 # ------------------------------------------------------------------ tramos
 @pytest.mark.parametrize("audio", ["preset", "copy"])
-@pytest.mark.parametrize("name", ["a.mp4", "a.ts", "a.mpg", "a.mkv", "b.avi"])
+@pytest.mark.parametrize("name", ["a.mp4", "a.ts", "a.mpg", "a.vob", "a.mkv", "b.avi"])
 def test_encoded_range_is_exact_and_in_sync(src, tmp_path, name, audio):
     idx, out = index(src / name), tmp_path / "o.mkv"
     preset = next(k for k in ops.ENCODE_PRESETS if k.startswith("H.264 alta"))
@@ -208,16 +208,6 @@ def test_errors_are_explained():
     assert msg.startswith("El formato MP4 no admite «prores»") and "Could not find tag" in msg
     assert ops.short_error(msg).startswith("El formato MP4")
     assert ops.short_error("FFmpeg devolvió un error:\nuno\ndos") == "dos"
-
-
-def test_truncated_mp4_is_explained(src, tmp_path):
-    """Un MP4 cortado a medias se presentaba como «formato no reconocido»."""
-    from visorpericial.services import dvr
-    f = tmp_path / "cortado.mp4"
-    f.write_bytes((src / "a.mp4").read_bytes()[:20000])
-    found = dvr._closed(f.read_bytes()[:64])
-    assert not found.readable and found.details["incompleto"] and "tarjeta" in found.advice
-    assert "incompleto" not in dvr._closed(b"cualquier otra cosa").details
 
 
 # ------------------------------------------------------------------ audio

@@ -22,7 +22,40 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q tests
         env:
-          QT_QPA_PLATFORM: offscreen
+          QT_QPA_PLATFORM: "offscreen:configfile=tests/pantalla.json"  # pantalla de 1920×1080 (la de serie, 800×800)
+
+  # Las mismas pruebas en Windows x64 de verdad, con el FFmpeg y la libmpv que lleva el paquete (0.16.1)
+  pruebas-windows:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Descargar libmpv, FFmpeg y exiftool
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./scripts/fetch_tools_windows.ps1 -Dest vendor/tools
+          $ff = Get-ChildItem vendor/tools -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $ff.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Pruebas (archivo a archivo, para que un atasco no tape las demás)
+        shell: bash
+        run: |
+          mal=""
+          for f in tests/test_*.py; do
+            echo "::group::$f"
+            python -m pytest -q "$f" --timeout 180 --timeout-method thread || { r=$?; [ $r = 5 ] || mal="$mal $f"; }
+            echo "::endgroup::"
+          done
+          echo "Archivos con fallos: ${mal:-ninguno}"
+          [ -z "$mal" ]
+        env:
+          QT_QPA_PLATFORM: "offscreen:configfile=tests/pantalla.json"  # pantalla de 1920×1080 (la de serie, 800×800)
+          PYTHONUTF8: "1"
 
   windows:
     needs: tests
