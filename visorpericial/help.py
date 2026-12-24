@@ -355,7 +355,7 @@ SECTIONS: list[tuple[str, str, str]] = [
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
      "registro errores fiabilidad avi live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
      """<p>Versión de <b>fiabilidad</b>:</p>
-     <ul><li><b>Corregido, importante</b>: las copias y los recortes sin recodificar de algunos AVI (H.264 con fotogramas B)
+     <ul><li><b>Corregido, importante</b>: las copias y los recortes sin recodificar de algunos AVI (los que usan fotogramas B)
      podían llevar otro fotograma en lugar del último pedido, sin avisar, y en MP4 o MKV otros programas podían mostrar los
      fotogramas en otro orden. Ahora están todos y cada uno en su momento. <b>Si hizo copias o recortes sin recodificar de un
      AVI con una versión anterior, repítalos.</b></li>

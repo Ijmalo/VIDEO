@@ -24,7 +24,7 @@ macOS
 Novedades de la 0.16.3
 ----------------------
 Versión de fiabilidad:
-- CORREGIDO, IMPORTANTE: las copias y los recortes sin recodificar de algunos AVI (H.264 con fotogramas
+- CORREGIDO, IMPORTANTE: las copias y los recortes sin recodificar de algunos AVI (los que usan fotogramas
   B) podían llevar otro fotograma en lugar del último pedido, sin avisar, y en MP4 o MKV otros programas
   podían mostrar los fotogramas en otro orden. Ahora están todos y cada uno en su momento.
   SI HIZO COPIAS O RECORTES SIN RECODIFICAR DE UN AVI CON UNA VERSIÓN ANTERIOR, REPÍTALOS.
