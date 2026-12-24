@@ -7808,9 +7808,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         from .ui import undo_keys
         undo_keys.remove_key_filter(getattr(self, "_space_filter", None))
         undo_keys.remove_key_filter(getattr(self, "_undo_keys", None))
-        for t in (getattr(self, "_adj_timer", None),):
-            if t is not None:
-                t.stop()
+        for t in self.findChildren(QTimer):  # todos: el salto que esperaba respuesta de mpv hacía lo mismo (0.16.0)
+            t.stop()
         for v in list(self._views):
             v.shutdown()
         shutil.rmtree(self.tmp, ignore_errors=True)

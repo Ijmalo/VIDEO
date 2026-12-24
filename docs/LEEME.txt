@@ -38,6 +38,7 @@ Seis funciones nuevas (la ayuda, F1, explica cada una):
 - MÁS FORMATOS: fotos RAW de GoPro (.GPR) y grabaciones de Genetec (.g64). Los .g64x comprimidos o cifrados no se
   pueden leer. El lector de Genetec no se ha podido probar con grabaciones reales: compruebe la copia con Genetec Video
   Player.
+- CORREGIDO: el programa podía cerrarse de golpe si se cerraba la ventana justo después de saltar a otro punto.
 
 Novedades de la 0.15.2
 ----------------------

@@ -738,6 +738,7 @@ Petición de Lucas (24-12-2026), tras la lista de propuestas de la auditoría: �
   compensa. Sin medir el ruido de la grabación casi no hace nada, por eso se mide siempre.
 - ✓ **RAW de GoPro** (`services/vc5.py`): seis muestras de GoPro (Hero5, 6, 7 y 9, Fusion) iguales píxel a píxel a `gpr_tools`.
 - ✓ **Genetec .g64** (`services/genetec.py`): estructura según el lector de VLC; tiempos de los paquetes RTP de la cámara.
+- ✓ Corregido un cierre de golpe al cerrar la ventana con un salto pendiente: la orden llegaba a mpv ya cerrado. Venía de antes.
 - ⚠ Genetec: sin muestras reales públicas; probado solo con archivos creados con esa estructura. `.g64x` comprimido o cifrado, no.
 - ⚠ Reparar sin referencia: sin sonido y solo si la cámara repite sus parámetros dentro del vídeo.
 - **[código]** `tests/test_v0160_*.py`. **[simulada]** `scripts/audit_gui.py`, con las funciones nuevas.

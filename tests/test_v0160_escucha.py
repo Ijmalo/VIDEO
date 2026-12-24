@@ -113,9 +113,17 @@ def test_video_copy_keeps_the_picture(tmp_path, signal):
     assert abs(a - b) < .05
 
 
+def _mpv():
+    try:
+        import mpv
+    except OSError:
+        pytest.skip("sin libmpv")
+    return mpv
+
+
 def test_what_is_heard_is_what_is_saved(tmp_path, signal):
     """mpv, que es quien suena, da lo mismo que la copia que se guarda, y con la misma sincronía."""
-    import mpv
+    mpv = _mpv()
     src = _write(tmp_path / "a.wav", signal[0] + signal[1])
     s = {"denoise": 20, "profile": listen.noise_profile(src, duration=12), "low": 200, "high": 4000, "gain": 6}
     saved = _read(listen.export(src, tmp_path / "b.wav", s).outputs[0])
@@ -174,3 +182,18 @@ def test_window(win, tmp_path, signal, monkeypatch):  # noqa: F811
     d.reset.click()
     assert not win.p.af and not win.listen_settings()
     d.close()
+
+
+def test_closing_the_window_leaves_nothing_pending(win, tmp_path, signal):  # noqa: F811
+    """Un salto que esperaba respuesta llegaba a mpv ya cerrado, y el programa se cerraba de golpe."""
+    from PySide6.QtCore import QTimer
+    f = _write(tmp_path / "v.mp4", signal[0][:SR * 3], video=True, extra=("-c:v", "libx264", "-c:a", "aac"))
+    win.open_file(f, new_tab=False)
+    assert wait(lambda: len(win.state.index) == 75)
+    win.seek_abs(1.0, urgent=True)
+    win.seek_abs(2.0)
+    assert win._seek_pending and win._seek_guard.isActive()
+    win.close()
+    assert not [t for t in win.findChildren(QTimer) if t.isActive()]
+    win._seek_timeout()  # aunque quedara algo en cola, ya no le llega a mpv
+    assert win.p.command_async("seek", 0, "absolute") is None

@@ -377,6 +377,8 @@ class MpvWidget(QOpenGLWidget):
             self.doneCurrent()
         except Exception:
             pass
+        # Una orden a un reproductor ya cerrado no da un error: cierra el programa de golpe. Desde aquí no hace nada.
+        object.__setattr__(self.player, "command_async", lambda *a, **k: None)
         try:
             self.player.terminate()
         except Exception:
