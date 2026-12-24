@@ -39,7 +39,17 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: ./scripts/fetch_tools_windows.ps1 -Dest vendor/tools
-      - run: python -X faulthandler -m pytest -v tests -o faulthandler_timeout=240
+      - name: Pruebas (archivo a archivo, para que un atasco no tape las demás)
+        shell: bash
+        run: |
+          mal=""
+          for f in tests/test_*.py; do
+            echo "::group::$f"
+            python -m pytest -q "$f" --timeout 180 --timeout-method thread || { r=$?; [ $r = 5 ] || mal="$mal $f"; }
+            echo "::endgroup::"
+          done
+          echo "Archivos con fallos: ${mal:-ninguno}"
+          [ -z "$mal" ]
         env:
           QT_QPA_PLATFORM: offscreen
           PYTHONUTF8: "1"
