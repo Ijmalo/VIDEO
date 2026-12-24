@@ -213,7 +213,7 @@ class WatchDialog(QDialog):
             self._next()
 
         def fail(msg):
-            self.log.addItem(f"✖ {Path(src).name}: {msg.splitlines()[-1] if msg else 'error'}")
+            self.log.addItem(f"✖ {Path(src).name}: {ops.short_error(msg) or 'error'}")
             self.processed.pop(src, None)  # podrá volver a intentarse si se vuelve a copiar
             self.seen.pop(src, None)
             self.busy = False

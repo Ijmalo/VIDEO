@@ -51,7 +51,8 @@ def test_tracks_and_audio(av, tmp_path):
     rep = tmp_path / "rep.mkv"
     ops.replace_audio(str(av), str(wav), rep, "replace", offset=0.5)
     st = media.probe(str(rep))["streams"]
-    assert [s["codec_type"] for s in st] == ["video", "audio"]
+    # 0.15.2: los subtítulos del original se conservan (antes se perdían sin avisar); el audio es solo el nuevo
+    assert sorted(s["codec_type"] for s in st) == ["audio", "subtitle", "video"]
     add = tmp_path / "add.mkv"
     ops.replace_audio(str(av), str(wav), add, "add")
     assert sum(s["codec_type"] == "audio" for s in media.probe(str(add))["streams"]) == 2

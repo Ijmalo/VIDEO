@@ -454,6 +454,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         from PySide6.QtWidgets import QStackedWidget
         self.view_stack = QStackedWidget()
         self._views: list[MpvWidget] = []
+        self._bases: dict[str, float] = {}   # ver _time_base
+        self._start_fix: tuple[str, float] | None = None
         self.view = self._new_view()
         self.p = self.view.player
         self.view_stack.addWidget(self.view)
@@ -633,6 +635,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self.view.set_blank(False)
         if getattr(self, "diag", None) is not None:
             self.diag.on_load(path, self.view)
+        try:  # «start» va en los tiempos del índice (ver _time_base)
+            if self._bases.get(path):
+                kw["start"] = f"{max(0.0, float(kw['start']) + self._bases[path]):.6f}"
+        except (KeyError, ValueError):  # sin inicio, o en porcentaje
+            pass
+        try:  # la primera vez aún no se sabe: se corrige en cuanto se sepa (ver _tick)
+            self._start_fix = (path, float(kw["start"])) if path not in self._bases else None
+        except (KeyError, ValueError):
+            self._start_fix = None
         self.p.loadfile(path, **kw)
 
     # ================================================================== construcción
@@ -3578,6 +3589,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             self.state.changed.emit()
             self.offer_dvr(path, found)
             return
+        self._bases.pop(path, None)  # se vuelve a leer: el archivo puede haber cambiado
         self.state.info = info if info and "error" not in info else None
         self._apply_aspect()  # ya se sabe el tamaño y la forma del píxel
         self.state.exif_basic = basic
@@ -3912,9 +3924,33 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
 
     def _time(self) -> float | None:
         try:
-            return self.p.time_pos
+            t = self.p.time_pos
         except Exception:
             return None
+        return None if t is None else t - self._time_base()
+
+    def _time_base(self) -> float:
+        """Lo que hay que sumar a los tiempos del índice (contados desde el inicio del archivo, como FFmpeg) para
+        tener los de mpv. Casi siempre es 0; en muchos MKV el sonido empieza un poco antes que la imagen, mpv y FFmpeg
+        no cuentan desde el mismo punto y se veía el fotograma SIGUIENTE al indicado (0.15.2)."""
+        path = self.view.loaded_path
+        if self.state.is_image or not path:
+            return 0.0
+        if path not in self._bases:
+            info = self.state.info
+            if not info or not media.main_video_stream(info):
+                return 0.0
+            try:
+                if self.p.path != path:
+                    return 0.0
+                start = self.p.demuxer_start_time
+            except Exception:
+                return 0.0
+            if not isinstance(start, (int, float)):
+                return 0.0
+            base = media.start_time(info) - start
+            self._bases[path] = base if 1e-4 < abs(base) < 3600 else 0.0
+        return self._bases[path]
 
     def current_frame(self) -> int:
         t = self._target_time()
@@ -3946,6 +3982,13 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         self._tick_rate(bool(paused))
         self._reverse_tick(paused)
+        if self._start_fix is not None:
+            path, t0 = self._start_fix
+            base = self._time_base()
+            if path != self.view.loaded_path or path in self._bases:
+                self._start_fix = None
+                if base and paused and self._want_t is None and abs((self._time() or 0.0) - t0) < 0.3:
+                    self.seek_abs(t0)
         if getattr(self, "_replay_until", None) is not None:
             self._check_replay(self._time())
         want = "play" if paused else "pause"
@@ -4071,7 +4114,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         self._seek_inflight = (t, mode)
         self._seek_guard.start(600)  # por si mpv no avisa (p. ej. salto al mismo punto)
         try:
-            self.p.command_async("seek", t, mode)
+            self.p.command_async("seek", max(0.0, t + self._time_base()), mode)
         except Exception:
             self._seek_busy = False
 
@@ -4604,8 +4647,9 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         try:
             if on and r:
                 idx = self.state.index
-                self.p["ab-loop-a"] = idx.times[r[0]]
-                self.p["ab-loop-b"] = idx.times[r[1]] + idx.duration_of(r[1]) * 0.5
+                base = self._time_base()
+                self.p["ab-loop-a"] = max(0.0, idx.times[r[0]] + base)
+                self.p["ab-loop-b"] = idx.times[r[1]] + idx.duration_of(r[1]) * 0.5 + base
             else:
                 self.p["ab-loop-a"] = "no"
                 self.p["ab-loop-b"] = "no"
@@ -6035,7 +6079,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
                      salidas=[{"archivo": p, "sha256": (res.hashes or {}).get(p)} for p in res.outputs],
                      comando=res.command, detalles=sanitize_details(res, {"imagenes": res.inputs_sha, "fps": fps,
                                                                            "perfil": preset}))
-            toast(self, "Vídeo creado", Path(out).name, folder=str(out.parent))
+            toast(self, "Vídeo creado", Path(out).name + (f"\n{res.notes}" if res.notes else ""),
+                  level="warn" if res.notes else "ok", folder=str(out.parent), timeout_ms=0 if res.notes else 9000)
 
         run_with_progress(self, "Imágenes a vídeo", job, on_done=done)
 
@@ -7205,7 +7250,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
             return
         mode, off = v["mode"], v["off"]
         m = "replace" if mode.startswith("Sustituir") else "add"
-        ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
+        ext = {".mp4": ".mp4", ".m4v": ".mp4", ".mov": ".mov"}.get(Path(self.state.path).suffix.lower(), ".mkv")
         out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_audio_{m}{ext}",
                        "Guardar vídeo con el audio nuevo", [self.state.path, f])
         if out is None:
@@ -7230,7 +7275,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin):
         if not any(s.get("codec_type") == "audio" for s in (self.state.info or {}).get("streams", [])):
             QMessageBox.information(self, "Normalizar", "Este archivo no tiene audio.")
             return
-        ext = ".mp4" if Path(self.state.path).suffix.lower() in (".mp4", ".mov", ".m4v") else ".mkv"
+        ext = {".mp4": ".mp4", ".m4v": ".mp4", ".mov": ".mov"}.get(Path(self.state.path).suffix.lower(), ".mkv")
         out = ask_file(self, self.case.sub("conversiones") / f"{Path(self.state.path).stem}_normalizado{ext}",
                        "Guardar copia normalizada", [self.state.path])
         if out is None:

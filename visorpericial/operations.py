@@ -25,6 +25,7 @@ class Result:
     mode: str = ""  # modo de trabajo con que se hizo (si se eligió uno solo para esta función)
     sanitized: bool = False  # se quitaron los metadatos de las copias (opción «Limpiar metadatos»)
     unverified: list[str] = field(default_factory=list)  # salidas que cambiaron tras publicarlas: sin huella
+    dropped: list[str] = field(default_factory=list)  # pistas que el formato de salida no admite: no se copiaron
 
 
 
@@ -393,6 +394,43 @@ def _finalize(stage: Path, dest: Path, authorized: tuple | None, *, clean: bool,
                 pass
 
 
+def explain_error(lines: list[str], out: Path | None = None) -> str:
+    """El error de FFmpeg con una primera línea que se entienda, si es de los conocidos, y debajo el texto original
+    (0.15.2: «Could not find tag for codec…» no le decía a nadie que bastaba con elegir MKV)."""
+    import re
+    text = "\n".join(lines)
+    ext = (out.suffix.lstrip(".").upper() if out else "") or "de salida"
+    use = " Elija MKV, que admite casi todo, o «Recodificar»."
+    why = ""
+    m = re.search(r"Could not find tag for codec (\S+) in stream", text)
+    if m:
+        why = f"El formato {ext} no admite «{m.group(1)}» sin recodificar." + use
+    elif "Only VP8 or VP9 or AV1 video" in text:
+        why = "WebM solo admite vídeo VP8, VP9 o AV1 y audio Vorbis u Opus: este archivo lleva otros." + use
+    elif "only supported in MP4" in text or "Could not write header" in text:
+        why = f"El formato {ext} no admite alguna de las pistas de este archivo." + use
+    elif "unknown timestamp" in text or "first pts and dts value must be set" in text or \
+            "first pts value must be set" in text:
+        why = (f"Este vídeo no lleva el tiempo de cada fotograma y el formato {ext} lo exige. Cambie el contenedor a "
+               "MP4 o use «Recodificar» (hay perfiles sin pérdida).")
+    elif "No space left on device" in text:
+        why = "No queda espacio libre en el disco."
+    elif "input dimensions too small" in text or "is not valid for DNxHD" in text or "DNXHD" in text.upper() and \
+            "256x120" in text:
+        why = "DNxHR necesita una imagen de al menos 256 × 120 px. Elija otro perfil."
+    tail = "FFmpeg devolvió un error:\n" + "\n".join(lines[-12:])
+    return f"{why}\n\n{tail}" if why else tail
+
+
+def short_error(msg) -> str:
+    """Una línea con lo que ha fallado, para listas y avisos de lotes: la explicación o, si no la hay, la última
+    línea de FFmpeg."""
+    lines = [x.strip() for x in str(msg).splitlines() if x.strip()]
+    if not lines:
+        return str(msg)
+    return lines[-1] if lines[0].startswith("FFmpeg devolvió un error") else lines[0]
+
+
 def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress = None,
                 cancelled: Cancelled = None, stderr_tail: list[str] | None = None,
                 validate: Callable[[Path], None] | None = None, internal: bool = False) -> list[str]:
@@ -466,7 +504,7 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
         stderr_tail[:] = err_lines
     if proc.returncode != 0:
         _discard()
-        raise RuntimeError("FFmpeg devolvió un error:\n" + "\n".join(err_lines[-12:]))
+        raise RuntimeError(explain_error(err_lines, out_file))
     if stage is not None:
         try:
             if validate is not None:
@@ -485,37 +523,235 @@ CONTAINERS = {
 }
 
 
-def _maps(all_streams: bool, streams: list[int] | None) -> list[str]:
-    if streams:
-        out: list[str] = []
-        for i in streams:
-            out += ["-map", f"0:{i}"]
-        return out
-    return ["-map", "0"] if all_streams else ["-map", "0:v?", "-map", "0:a?"]
+_MOV_FAMILY = (".mp4", ".m4v", ".mov")
+_TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "microdvd", "subviewer"}
 
 
-def _sub_codec_for(src: str, out: Path) -> list[str]:
-    """MP4/MOV solo admiten subtítulos mov_text: los subtítulos de texto se convierten (sin tocar
-    vídeo ni audio)."""
-    if out.suffix.lower() not in (".mp4", ".m4v", ".mov"):
-        return []
+@dataclass
+class CopyPlan:
+    """Qué pistas se copian al formato elegido, cómo, y cuáles no caben en él."""
+    maps: list[str]
+    codecs: list[str]
+    notes: str = ""
+    dropped: list[str] = field(default_factory=list)
+    video: str = ""      # códec del vídeo que se copia, para comprobar la copia
+    audio: int = 0       # pistas de audio que se copian
+
+
+def _subtitle_codec(codec: str, ext: str) -> str | None:
+    """Cómo pasa un subtítulo a ese formato: «copy», un códec de texto o None si no cabe."""
+    text = codec in _TEXT_SUBS
+    if ext in _MOV_FAMILY:
+        return "copy" if codec == "mov_text" else "mov_text" if text else None
+    if ext == ".mkv":
+        return "srt" if codec in ("mov_text", "text") else None if codec in ("eia_608", "dvb_teletext") else "copy"
+    if ext == ".webm":
+        return "copy" if codec == "webvtt" else "webvtt" if text else None
+    if ext in (".ts", ".m2ts", ".mts"):
+        return "copy" if codec in ("dvb_subtitle", "dvb_teletext", "hdmv_pgs_subtitle") else None
+    return "copy" if codec == "xsub" and ext == ".avi" else None
+
+
+def _stream_fits(st: dict, ext: str) -> bool:
+    kind, codec = st.get("codec_type"), st.get("codec_name") or "unknown"
+    if kind == "attachment":
+        return ext == ".mkv"
+    if (st.get("disposition") or {}).get("attached_pic"):
+        return ext in _MOV_FAMILY + (".mkv",)
+    if kind == "subtitle":
+        return _subtitle_codec(codec, ext) is not None
+    if kind in ("video", "audio"):
+        return True
+    if ext == ".mov":
+        return True
+    if ext == ".mp4":  # la telemetría de GoPro (gpmd) cabe; el código de tiempo y otras pistas propias, no
+        return codec not in ("unknown", "none")
+    return ext in (".ts", ".m2ts", ".mts") and codec not in ("unknown", "none")
+
+
+def copy_plan(src: str, out: Path, streams: list[int] | None = None, inp: int = 0,
+              kinds: tuple[str, ...] | None = None, first_sub: int = 0) -> CopyPlan:
+    """Pistas de `src` que se copian en `out`. FFmpeg no omite por sí solo las que el formato no admite: con una sola
+    (el código de tiempo de una GoPro, los subtítulos de un MP4 al pasar a MKV) se negaba a hacer la copia entera
+    (0.15.2). Aquí se dejan fuera, o se convierten si son subtítulos de texto, y se dice cuáles."""
+    ext = Path(out).suffix.lower()
     try:
-        subs = [st for st in media.probe(src).get("streams", []) if st.get("codec_type") == "subtitle"]
-    except Exception:
+        every = media.probe(src).get("streams", [])
+    except Exception:  # noqa: BLE001  (que lo intente FFmpeg)
+        every = []
+    if not every:
+        return CopyPlan([x for i in streams for x in ("-map", f"{inp}:{i}")] if streams else ["-map", str(inp)], [])
+    want = [s for s in every if (streams is None or s.get("index") in streams)
+            and (kinds is None or s.get("codec_type") in kinds)]
+    keep = [s for s in want if _stream_fits(s, ext)]
+    if want and not keep and kinds is None:
+        raise RuntimeError(f"El formato {ext.lstrip('.').upper()} no admite ninguna de las pistas elegidas.")
+    if len(keep) == len(every):
+        maps = ["-map", str(inp)]
+    else:
+        maps = [x for s in keep for x in ("-map", f"{inp}:{s['index']}")]
+    codecs: list[str] = []
+    subs = [s for s in keep if s.get("codec_type") == "subtitle"]
+    for n, s in enumerate(subs):
+        c = _subtitle_codec(s.get("codec_name") or "", ext)
+        if c and c != "copy":
+            codecs += [f"-c:s:{first_sub + n}", c]
+    dropped = [stream_label(s) for s in want if s not in keep]
+    notes = (f"El formato {ext.lstrip('.').upper()} no admite estas pistas y no se han copiado: "
+             + "; ".join(dropped) + ". El vídeo y el audio van completos.") if dropped else ""
+    main = next((s for s in keep if s.get("codec_type") == "video"
+                 and not (s.get("disposition") or {}).get("attached_pic")), None)
+    if ext == ".avi" and (main or {}).get("codec_name") == "h264":
+        # AVI guarda el H.264 de otra forma; al venir de MKV, FFmpeg no lo convierte solo y fallaba
+        codecs += ["-bsf:v", "h264_mp4toannexb"]
+    return CopyPlan(maps, codecs, notes, dropped, (main or {}).get("codec_name") or "",
+                    sum(1 for s in keep if s.get("codec_type") == "audio"))
+
+
+def _copy_in(src: str) -> list[str]:
+    """Opciones de entrada para copiar sin recodificar. AVI, MPG y VOB no llevan el tiempo en todos los fotogramas: si
+    no se completan, MKV y TS rechazan la copia y en MP4 quedaban fotogramas con el tiempo repetido (0.15.2)."""
+    try:
+        name = (media.probe_cached(src).get("format") or {}).get("format_name") or ""
+    except Exception:  # noqa: BLE001
         return []
-    return ["-c:s", "mov_text"] if subs else []
+    return ["-fflags", "+genpts"] if name in ("avi", "mpeg") else []
+
+
+def _copy_check(plan: CopyPlan, out: Path) -> Callable[[Path], None]:
+    """Comprueba la copia antes de publicarla: MPEG-TS acepta sin quejarse vídeos que después nadie puede leer
+    (MJPEG, ProRes, WMV, FLV…) y se entregaba un archivo inservible como si estuviera bien (0.15.2)."""
+    def check(tmp: Path):
+        if not plan.video and not plan.audio:
+            return
+        got = media.probe(str(tmp)).get("streams", [])
+        known = [s for s in got if (s.get("codec_name") or "unknown") not in ("unknown", "none", "bin_data")]
+        # H.265 en AVI se escribe sin queja y después se lee como vídeo sin comprimir: no se ve nada
+        bad = plan.video and not any(s.get("codec_type") == "video" and (s.get("codec_name") != "rawvideo" or
+                                                                         plan.video == "rawvideo") for s in known)
+        if bad or sum(1 for s in known if s.get("codec_type") == "audio") < plan.audio:
+            what = f"el vídeo «{plan.video}»" if bad else "el audio de este archivo"
+            raise RuntimeError(f"El formato {Path(out).suffix.lstrip('.').upper()} no admite {what}: la copia no se "
+                               "podría ver o le faltaría el sonido. Elija MKV, que admite casi todo, o «Recodificar». "
+                               "No se ha guardado nada.")
+    return check
+
+
+def _seeks_exactly(src: str) -> bool:
+    """MP4/MOV: FFmpeg salta por tiempo de presentación. En los demás formatos (MKV, TS, AVI, WMV…) retrocede un
+    poco más si hay fotogramas B y acaba en el fotograma clave ANTERIOR al pedido."""
+    return Path(src).suffix.lower() in _MOV_FAMILY + (".3gp", ".3g2", ".qt") or \
+        "mov" in ((media.probe_cached(src).get("format") or {}).get("format_name") or "")
+
+
+_INDEXED = ("matroska", "webm", "avi", "asf", "flv", "mov", "mxf")  # formatos con índice: el salto acierta
+
+
+def decode_seek(src: str, t: float, stream_index: int | None = None,
+                end: float | None = None) -> tuple[list[str], list[str]]:
+    """Cómo llegar decodificando al fotograma del tiempo `t`: (opciones antes de «-i», filtros que van los primeros).
+    Con `end`, los filtros también cortan ahí.
+
+    El «-ss» de FFmpeg no basta en todos los formatos (0.15.2): en TS, MTS, MPG y VOB cae en mitad de un grupo de
+    fotogramas y el primero que sale es el del SIGUIENTE fotograma clave (hasta varios segundos después); en MP4 con
+    grupos abiertos (H.265) pasa lo mismo justo antes de un clave, y en AVI con fotogramas B los tiempos cambian tras
+    el salto. Por eso se salta antes de un fotograma clave conocido y se descarta por tiempo hasta el pedido. Con
+    «-copyts» los tiempos son los grabados en el archivo: sin él, FFmpeg los cuenta en TS desde la primera pista que
+    usa, y no desde el inicio del archivo como el visor.
+
+    Si los filtros salen vacíos, el salto normal es exacto y no hay nada que descartar."""
+    if t <= 0:
+        return [], []
+    try:
+        info = media.probe_cached(src)
+    except Exception:  # noqa: BLE001
+        return ["-ss", fmt_t(t)], []
+    name = (info.get("format") or {}).get("format_name") or ""
+    vs = next((s for s in info.get("streams", []) if s.get("index") == stream_index), None) \
+        or media.main_video_stream(info) or {}
+    reorders = int(vs.get("has_b_frames") or 0) > 0
+    if "mov" in name:
+        base = max(0.0, t - 0.5) if reorders else t
+    elif t < 1.0 or (name == "avi" and reorders) or media.is_raw_stream(info):
+        base = 0.0
+    elif any(k in name for k in _INDEXED):
+        base = t
+    else:
+        base = max(0.0, media.key_before(src, info, t, vs.get("index")) - 1.0)
+    if base == t:
+        return ["-ss", fmt_t(t)], []
+    st = media.start_time(info) + media.decode_shift(src, info)
+    trim = f"trim=start={t + st:.6f}" + (f":end={end + st:.6f}" if end is not None else "")
+    return ["-copyts"] + (["-ss", fmt_t(base)] if base > 0 else []), [trim, "setpts=PTS-STARTPTS"]
+
+
+SEEK_MARGIN = 10.0
+
+
+def _key_dts(src: str, base: float, start: float) -> float:
+    """Tiempo de decodificación del fotograma clave que se ve en `start`: con fotogramas B es algo anterior, y es el
+    que FFmpeg mira para descartar paquetes."""
+    info = media.probe_cached(src)
+    st = media.start_time(info)
+    vs = media.main_video_stream(info) or {}
+    fps = media.parse_rate(vs.get("avg_frame_rate")) or 25.0
+    # en AVI con fotogramas B los tiempos se deducen y bailan uno o dos fotogramas (ver media.decode_shift)
+    tol = 2.5 / fps if media.decode_shift(src, info) else 0.002
+    try:
+        r = tools.run([tools.ffprobe(), "-v", "error", "-fflags", "+genpts", "-select_streams", str(vs["index"]),
+                       "-read_intervals", f"{base + st:.6f}%{start + st + 1.0:.6f}", "-show_entries", "packet=pts_time,dts_time,flags",
+                       "-of", "csv=p=0", src], timeout=300)
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            c = line.split(",")
+            pts, dts = media.fnum(c[0]), media.fnum(c[1]) if len(c) > 2 else None
+            if len(c) > 2 and "K" in c[2] and abs((pts if pts is not None else dts or -1e9) - st - start) < tol:
+                return min(start, (dts if dts is not None else pts) - st)
+    except Exception:  # noqa: BLE001
+        pass
+    return start - int(vs.get("has_b_frames") or 0) / fps
+
+
+def _first_delay(path: str) -> float:
+    """Cuánto antes de verse se decodifica el primer fotograma de un vídeo (0 sin fotogramas B)."""
+    r = tools.run([tools.ffprobe(), "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1",
+                   "-show_entries", "packet=pts_time,dts_time", "-of", "csv=p=0", path], timeout=120)
+    c = (r.stdout.decode("utf-8", "replace").splitlines() or [""])[0].split(",")
+    pts, dts = media.fnum(c[0]), media.fnum(c[1]) if len(c) > 1 else None
+    return max(0.0, pts - dts) if pts is not None and dts is not None else 0.2
+
+
+def _copy_seek(src: str, start: float, video_only: bool = False) -> tuple[list[str], list[str], float]:
+    """Para copiar sin recodificar desde el fotograma clave en `start`: opciones antes de «-i», opciones después y
+    cuánto antes de `start` empiezan a contar (hay que sumarlo a la duración). Fuera de MP4/MOV se salta a un punto
+    anterior y se descartan los paquetes hasta el pedido, por su tiempo real: antes el recorte de un MKV empezaba un
+    grupo de fotogramas antes, y el corte inteligente se llevaba fotogramas de otro sitio (0.15.2)."""
+    if start <= 0:
+        return [], [], 0.0
+    if _seeks_exactly(src):
+        return ["-ss", fmt_t(start)], [], 0.0
+    base = max(0.0, start - SEEK_MARGIN)
+    lead = start - _key_dts(src, base, start) + 0.0005
+    if video_only:
+        # en TS, FFmpeg cuenta desde la primera pista que se copia: sin el sonido, el vídeo «empieza» antes
+        info = media.probe_cached(src)
+        lead += max(0.0, (media.fnum((media.main_video_stream(info) or {}).get("start_time"), 0.0) or 0.0)
+                    - media.start_time(info))
+    return (["-ss", fmt_t(base)] if base else []), ["-ss", fmt_t(max(0.0, start - base - lead))], lead
 
 
 def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: bool = True,
                  progress: Progress = None, cancelled: Cancelled = None, expected_frames: int | None = None,
-                 streams: list[int] | None = None) -> Result:
-    """Copia un tramo sin recodificar. `start` debe ser un fotograma clave para un corte exacto."""
+                 streams: list[int] | None = None, on_key: bool = True) -> Result:
+    """Copia un tramo sin recodificar. `start` debe ser un fotograma clave para un corte exacto; con
+    `on_key=False` no lo es y se copia desde ahí tal cual (el principio puede verse mal)."""
     dur = max(0.001, end - start)
-    maps = _maps(all_streams, streams)
-    args = ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(dur)] + maps + [
-        "-c", "copy"] + _sub_codec_for(src, out) + ["-map_metadata", "0", "-avoid_negative_ts", "make_zero", "-ignore_unknown",
-        str(out)]
-    cmd = run_ffmpeg(args, dur, progress, cancelled)
+    plan = copy_plan(src, out, streams, kinds=None if all_streams or streams else ("video", "audio"))
+    pre, post, lead = _copy_seek(src, start)
+    if post and not on_key:
+        post += ["-copyinkf"]
+    args = _copy_in(src) + pre + ["-i", src] + post + ["-t", fmt_t(dur + lead)] + plan.maps + ["-c", "copy"] + plan.codecs + [
+        "-map_metadata", "0", "-avoid_negative_ts", "make_zero", "-ignore_unknown", str(out)]
+    cmd = run_ffmpeg(args, dur, progress, cancelled, validate=_copy_check(plan, out))
     notes = ""
     try:
         got = len(media.packet_index(str(out), media.probe(str(out))))
@@ -527,7 +763,7 @@ def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: boo
             notes = f"Atención: el archivo contiene {got} fotogramas y se esperaban {want}."
     except Exception:
         pass
-    return Result([str(out)], cmd, notes)
+    return Result([str(out)], cmd, "\n".join(x for x in (notes, plan.notes) if x), dropped=plan.dropped)
 
 
 def remux(src: str, out: Path, all_streams: bool = True, input_fps: float | None = None,
@@ -538,14 +774,19 @@ def remux(src: str, out: Path, all_streams: bool = True, input_fps: float | None
     pre = ["-r", str(input_fps)] if input_fps else []
     if fix_timestamps:
         pre = ["-fflags", "+genpts+igndts", "-err_detect", "ignore_err"] + pre
-    maps = _maps(all_streams, streams)
-    extra = []
-    if out.suffix.lower() in (".mp4", ".mov", ".m4v"):
-        extra = ["-movflags", "+faststart"]
-    args = pre + ["-i", src] + maps + ["-c", "copy"] + _sub_codec_for(src, out) + [
-        "-map_metadata", "0", "-ignore_unknown"] + extra + [str(out)]
-    cmd = run_ffmpeg(args, duration, progress, cancelled)
-    return Result([str(out)], cmd)
+    else:
+        pre = _copy_in(src) + pre
+    plan = copy_plan(src, out, streams, kinds=None if all_streams or streams else ("video", "audio"))
+    args = pre + ["-i", src] + plan.maps + ["-c", "copy"] + plan.codecs + [
+        "-map_metadata", "0", "-ignore_unknown"] + _faststart(out) + [str(out)]
+    cmd = run_ffmpeg(args, duration, progress, cancelled, validate=_copy_check(plan, out))
+    notes = plan.notes
+    info = media.probe_cached(src)
+    if media.is_raw_stream(info) and int((media.main_video_stream(info) or {}).get("has_b_frames") or 0):
+        notes = (notes + "\n" if notes else "") + (
+            "El original no lleva el tiempo de cada fotograma y usa fotogramas B: en la copia algunos programas pueden no "
+            "mostrar los últimos. Para una copia exacta, use «Recodificar» con un perfil sin pérdida.")
+    return Result([str(out)], cmd, notes, dropped=plan.dropped)
 
 
 ENCODE_PRESETS: dict[str, dict] = {
@@ -950,10 +1191,18 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
         pr.quality, pr.target_mb, pr.audio_kbps = quality, target_mb, audio_kbps
     pre, post = [], []
     total = duration
+    trim: list[str] = []
+    snd, amap, back = [], "0:a?", 0.0
     if start is not None and end is not None:
         # -t como opción de entrada: limita lo que se lee del original, no la duración de la salida
         # (que cambia con la velocidad).
-        pre = ["-ss", fmt_t(start), "-t", fmt_t(end - start)]
+        pre, trim = decode_seek(src, start, end=end)
+        if not trim:
+            pre = pre + ["-t", fmt_t(end - start)]
+        else:  # el sonido se lee aparte: en él el salto normal ya es exacto (y se puede copiar tal cual)
+            back = start + media.start_time(media.probe_cached(src))  # «-copyts» vale para todas las entradas
+            snd = ["-ss", fmt_t(start), "-t", fmt_t(end - start), "-i", src]
+            amap = "1:a?"
         total = end - start
     # temporales (rótulo, estabilización) en una carpeta privada y dentro del try: al cancelar no quedan
     # restos junto a la entrega (auditoría 0.11.1, F-08)
@@ -969,6 +1218,7 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
             crop = f"crop={pr.crop[0]}:{pr.crop[1]}:{pr.crop[2]}:{pr.crop[3]}" if pr.crop else None
             if pr.deinterlace:
                 crop = "bwdif=mode=send_frame" + ("," + crop if crop else "")
+            crop = ",".join(trim + ([crop] if crop else [])) or None
             cmds.append(" ".join(stabilize_detect(src, trf, stab, pre, post, crop, total, half, cancelled)))
             progress = (lambda v, _p=progress: _p(0.4 + v * 0.6)) if progress else None
         vf, af = build_filters(pr, tmp, trf)
@@ -976,6 +1226,7 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
         to_sdr = "yuv420p" in p["v"] or "264" in p["v"][1] or p["v"][1] == "mpeg4"
         if to_sdr:
             vf = hdr_filters(src) + vf
+        vf = trim + vf
         speed = pr.speed or 1.0
         if total:
             total = total / speed
@@ -983,7 +1234,16 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
             a = ["-an"]
         elif audio == "copy" and not af:
             a = ["-c:a", "copy"]
+            if start is not None and end is not None:
+                # sin esto, el sonido copiado empezaba en el fotograma clave anterior: en MKV, varios segundos de solo
+                # sonido antes de la imagen (0.15.2)
+                a += ["-copypriorss:a", "0"]
+            if snd:
+                snd = ["-itsoffset", f"{-back:.6f}"] + snd
+                a += ["-t", fmt_t(end - start)]
         else:
+            if snd:
+                af = [f"asetpts=PTS-{back:.6f}/TB"] + af
             a = _audio_args(p["a"], pr.audio_kbps) + (["-af", ",".join(af)] if af else [])
         target_kbps = 0
         if pr.target_mb and total:
@@ -993,7 +1253,7 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
         vargs = _video_codec_args(p["v"], pr.quality, target_kbps)
         rate = (["-fps_mode", "cfr", "-r", f"{pr.fps:g}"] if pr.fps and pr.fps_mode
                 else ["-fps_mode", "passthrough"])
-        args = (hw_in() + pre + ["-i", src] + post + ["-map", vsel(src), "-map", "0:a?", "-map_metadata", "0"]
+        args = (hw_in() + pre + ["-i", src] + snd + post + ["-map", vsel(src), "-map", amap, "-map_metadata", "0"]
                 + (["-vf", ",".join(vf)] if vf else []) + vargs + a + rate + _faststart(out) + [str(out)])
         cmd = run_ffmpeg(args, total, progress, cancelled)
     finally:
@@ -1019,9 +1279,10 @@ def encode(src: str, out: Path, preset: str, start: float | None = None, end: fl
 def make_gif(src: str, out: Path, start: float, end: float, fps: float = 10, width: int = 640,
              view_filters: list[str] | None = None, progress: Progress = None, cancelled: Cancelled = None) -> Result:
     """GIF animado de un tramo con paleta optimizada (dos fases en un solo comando)."""
-    chain = ",".join(hdr_filters(src) + (view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
+    pre, trim = decode_seek(src, start, end=end)
+    chain = ",".join(trim + hdr_filters(src) + (view_filters or []) + [f"fps={fps:g}", f"scale='min({width},iw)':-2:flags=lanczos"])
     graph = f"[{vsel(src)}]{chain},split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
-    cmd = run_ffmpeg(hw_in() + ["-ss", fmt_t(start), "-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
+    cmd = run_ffmpeg(hw_in() + pre + ["-i", src, "-t", fmt_t(end - start), "-filter_complex", graph,
                       "-loop", "0", str(out)], end - start, progress, cancelled)
     return Result([str(out)], cmd, hdr_note(src))
 
@@ -1032,22 +1293,59 @@ def images_to_video(files: list[str], out: Path, fps: float, preset: str, progre
     if not files:
         raise RuntimeError("No hay imágenes")
     p = ENCODE_PRESETS[preset]
-    lst = _private_dir() / "imagenes.txt"  # fuera de la carpeta de entrega (F-08)
+    work = _private_dir()  # fuera de la carpeta de entrega (F-08)
+    lst = work / "imagenes.txt"
     d = 1.0 / fps
-    with open(lst, "w", encoding="utf-8") as f:
-        f.write("ffconcat version 1.0\n")
-        for x in files:
-            f.write(f"file '{_concat_escape(x)}'\nduration {d:.6f}\n")
-        f.write(f"file '{_concat_escape(files[-1])}'\n")
-    vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" if "-pix_fmt" in p["v"] or "libx264" in p["v"] else \
-        "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+    notes = ""
     try:
+        from collections import Counter
+        sizes = []
+        for f in files:
+            size = image_size(f)
+            if size and exif_orientation(f) in (5, 6, 7, 8):
+                size = (size[1], size[0])
+            sizes.append(size)
+        mixed = len(set(sizes)) > 1 or len({Path(f).suffix.lower() for f in files}) > 1
+        use = list(files)
+        if mixed or any(exif_orientation(f) != 1 for f in files):
+            # FFmpeg fija el tamaño, el giro y el formato con la primera imagen: con fotos en vertical o de distintos
+            # tamaños salían tumbadas, deformadas o no salían. Se preparan todas al mismo tamaño, derechas y centradas
+            # sobre negro si no coinciden (0.15.2)
+            from PIL import Image, ImageOps
+            w, h = max(Counter(x for x in sizes if x).items(), key=lambda c: c[1])[0] if any(sizes) else (1920, 1080)
+            w, h = max(2, w // 2 * 2), max(2, h // 2 * 2)
+            other = 0
+            for n, f in enumerate(files):
+                if cancelled and cancelled():
+                    raise RuntimeError("Operación cancelada")
+                im = ImageOps.exif_transpose(open_image(f)) or None
+                im = _plain_rgb(im)
+                if abs(im.width - w) > 1 or abs(im.height - h) > 1:
+                    other += 1
+                    im = ImageOps.pad(im, (w, h), Image.Resampling.LANCZOS, color="black")
+                elif im.size != (w, h):
+                    im = im.crop((0, 0, w, h))
+                use[n] = str(work / f"i_{n:06d}.bmp")
+                im.save(use[n])
+                if progress:
+                    progress(0.4 * (n + 1) / len(files))
+            if progress:
+                progress = (lambda v, _p=progress: _p(0.4 + 0.6 * v))
+            if other:
+                notes = f"{other} imagen(es) de otro tamaño: se han ajustado a {w}×{h} px con bandas negras, sin deformarlas."
+        with open(lst, "w", encoding="utf-8") as f:
+            f.write("ffconcat version 1.0\n")
+            for x in use:
+                f.write(f"file '{_concat_escape(x)}'\nduration {d:.6f}\n")
+            f.write(f"file '{_concat_escape(use[-1])}'\n")
+        vf = "scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p" if "-pix_fmt" in p["v"] or "libx264" in p["v"] else \
+            "scale=trunc(iw/2)*2:trunc(ih/2)*2"
         cmd = run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-vf", vf] + p["v"]
                          + ["-fps_mode", "cfr", "-r", f"{fps:g}", "-frames:v", str(len(files)), "-an", str(out)],
                          len(files) * d, progress, cancelled)
     finally:
         _drop_private(lst)
-    return Result([str(out)], cmd)
+    return Result([str(out)], cmd, notes)
 
 
 IMAGE_FORMATS = {"PNG (sin pérdida)": ".png", "TIFF (sin pérdida)": ".tiff", "JPG (calidad máxima)": ".jpg"}
@@ -1091,8 +1389,8 @@ def export_frame(src: str, out: Path, t: float, gap: float, stream_index: int | 
         chain = [f"select=eq(n\\,{ordinal})"] + list(filters or [])
         seek = []
     else:
-        chain = ([f"select=gte(n\\,{skip})"] if skip else []) + list(filters or [])
-        seek = ["-ss", fmt_t(ss)]
+        seek, trim = decode_seek(src, ss, stream_index)
+        chain = trim + ([f"select=gte(n\\,{skip})"] if skip else []) + list(filters or [])
     vf = ["-vf", ",".join(chain)] if chain else []
     args = seek + ["-i", src] + vmap + ["-frames:v", "1", "-fps_mode", "passthrough"] + vf + q + [
         "-update", "1", str(out)]
@@ -1134,8 +1432,8 @@ def export_sequence(src: str, out_dir: Path, prefix: str, ext: str, start_t: flo
         seek, limit = [], ["-frames:v", str(count)]
         sel = [f"select=gte(n\\,{first_frame})"]
     else:
-        seek = ["-ss", fmt_t(ss)]
-        sel = [f"select=gte(n\\,{skip})"] if skip else []  # PTS repetidos: ver export_frame
+        seek, trim = decode_seek(src, ss, stream_index)
+        sel = trim + ([f"select=gte(n\\,{skip})"] if skip else [])  # PTS repetidos: ver export_frame
     sel += hdr_filters(src, stream_index) + list(filters or [])
     sel = ["-vf", ",".join(sel)] if sel else []
     # siempre el procesador: con la gráfica no era más rápido (cada fotograma vuelve a la memoria para
@@ -1419,7 +1717,9 @@ def copy_metadata(src: str, dst: str) -> bool:
     if not cmd:
         return False
     try:
-        run(cmd + ["-charset", "filename=utf8", "-TagsFromFile", src, "-all:all", "-unsafe",
+        # LibRaw ya entrega la foto derecha: si se copia también la marca de giro, los programas la giran otra vez y las
+        # fotos RAW en vertical salían tumbadas (0.15.2)
+        run(cmd + ["-charset", "filename=utf8", "-TagsFromFile", src, "-all:all", "-unsafe", "-Orientation#=1",
                    "-overwrite_original", dst], timeout=120)
         return True
     except Exception:
@@ -1473,6 +1773,72 @@ def photo_target_size(w: int, h: int, o: PhotoOptions) -> tuple[int, int]:
         f = (o.megapixels * 1e6 / (w * h)) ** 0.5
     f = min(1.0, f)
     return max(1, round(w * f)), max(1, round(h * f))
+
+
+def _plain_rgb(img, keep_alpha: bool = False):
+    """La imagen en 8 bits por color y RGB (o gris), con los mismos tonos que se ven en el visor. Pillow, por sí solo,
+    dejaba en blanco los grises de 16 bits y en negro o con basura lo transparente, y no sabía guardar CMYK ni Lab
+    en PNG (0.15.2)."""
+    from PIL import Image
+    if img.mode.startswith("I;16") or img.mode in ("I", "F"):
+        import numpy as np
+        a = np.asarray(img)
+        if a.dtype.kind == "f":
+            a = np.nan_to_num(a)
+            top = 1.0 if a.size and a.min() >= 0 and a.max() <= 1.0 else 255.0 if a.max() <= 255 else 65535.0
+        else:
+            top = 65535.0 if img.mode != "I" or a.max() > 255 else 255.0
+        info = dict(img.info)
+        img = Image.fromarray(np.clip(a.astype("float32") * (255.0 / top) + 0.5, 0, 255).astype("uint8"))
+        img.info = info
+    if img.mode in ("CMYK", "LAB", "YCbCr", "HSV"):
+        icc = img.info.get("icc_profile")
+        if img.mode == "CMYK" and icc:
+            # el perfil de una foto CMYK describe tintas, no pantalla: se aplica y no se incrusta en la copia RGB
+            try:
+                import io
+
+                from PIL import ImageCms
+                rgb = ImageCms.profileToProfile(img, ImageCms.ImageCmsProfile(io.BytesIO(icc)),
+                                                ImageCms.createProfile("sRGB"), outputMode="RGB")
+                if rgb is not None:
+                    img = rgb
+            except Exception:  # noqa: BLE001  (perfil dañado: conversión directa)
+                pass
+        if img.mode != "RGB":
+            img = img.convert("RGB")
+        img.info.pop("icc_profile", None)
+    if img.mode == "1":
+        return img.convert("L")
+    alpha = img.mode in ("RGBA", "LA", "PA", "RGBa", "La") or "transparency" in img.info
+    if alpha:
+        img = img.convert("RGBA")
+        if keep_alpha:
+            return img
+        flat = Image.new("RGB", img.size, "white")
+        flat.paste(img, mask=img.getchannel("A"))
+        flat.info = {k: v for k, v in img.info.items() if k != "transparency"}
+        return flat
+    return img if img.mode in ("RGB", "L") else img.convert("RGB")
+
+
+def _exif_upright(exif: bytes) -> bytes:
+    """El mismo EXIF, byte a byte, con la orientación puesta a «normal» (los píxeles ya van derechos)."""
+    import struct
+    head = 6 if exif[:6] == b"Exif\0\0" else 0
+    b = bytearray(exif)
+    end = {b"II": "<", b"MM": ">"}.get(bytes(b[head:head + 2]))
+    if not end or len(b) < head + 8:
+        return exif
+    try:
+        ifd = head + struct.unpack_from(end + "I", b, head + 4)[0]
+        for k in range(struct.unpack_from(end + "H", b, ifd)[0]):
+            at = ifd + 2 + 12 * k
+            if struct.unpack_from(end + "H", b, at)[0] == 0x0112:
+                struct.pack_into(end + "H", b, at + 8, 1)
+    except struct.error:
+        return exif
+    return bytes(b)
 
 
 def _photo_bytes(img, ext: str, q: int, o: PhotoOptions, kw: dict) -> bytes:
@@ -1546,12 +1912,40 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
     from PIL import Image
     o = options or PhotoOptions(quality=quality)
     q = max(1, min(100, int(o.quality)))
+    ext = out.suffix.lower()
+    job = _JOB.get()
+    clean = bool(job and job.sanitize and _cleanable(out))
+    if clean:
+        keep_exif = False
     img = open_image(src)
     warn = img.info.get("vp_aviso", "")
     exif = img.info.get("exif") if keep_exif else None
-    icc = img.info.get("icc_profile")
     xmp = img.info.get("xmp") if keep_exif else None
-    ext = out.suffix.lower()
+    notes = []
+    if exif and exif[:6] != b"Exif\0\0":
+        exif = b"Exif\0\0" + exif  # WebP lo guarda sin esta cabecera, y en JPG sin ella ningún programa lo lee
+    # Fotos en vertical: solo JPG y TIFF conservan la marca de giro de forma que todos los programas la respetan. En los
+    # demás formatos, o sin EXIF («Limpiar metadatos»), se giran los píxeles: antes la copia salía tumbada (0.15.2)
+    from PIL import ImageOps
+    if int(img.getexif().get(0x0112, 1) or 1) != 1 and not (exif and ext in (".jpg", ".jpeg", ".tif", ".tiff")):
+        info = dict(img.info)
+        img = ImageOps.exif_transpose(img) or img
+        img.info = {**info, **{k: v for k, v in img.info.items() if k not in ("exif", "xmp")}}
+        img.info.pop("exif", None)
+        if exif:
+            exif = _exif_upright(exif)
+    deep = img.mode.startswith("I;16") and ext in (".png", ".tif", ".tiff") and not o.png_colors \
+        and not (ext != ".png" and o.tiff_compression == "jpeg")
+    if not deep and not (img.mode == "CMYK" and ext in (".jpg", ".jpeg", ".tif", ".tiff")):
+        see_through = "A" in img.mode or "transparency" in img.info
+        keep_alpha = ext in (".png", ".webp", ".jxl", ".avif", ".heic") or (
+            ext in (".tif", ".tiff") and o.tiff_compression != "jpeg")
+        if img.mode.startswith("I") or img.mode == "F":
+            notes.append(f"El original tiene más de 8 bits por color y {ext[1:].upper()} guarda 8: se ha reducido.")
+        img = _plain_rgb(img, keep_alpha)
+        if see_through and not keep_alpha:
+            notes.append(f"{ext[1:].upper()} no admite transparencia: las zonas transparentes van en blanco.")
+    icc = img.info.get("icc_profile")
     kw: dict = {}
     if icc:
         kw["icc_profile"] = icc
@@ -1564,7 +1958,6 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
     if (w, h) != (w0, h0):
         img = img.resize((w, h), Image.LANCZOS, reducing_gap=3.0)
     data = _photo_bytes(img, ext, q, o, kw)
-    notes = []
     if o.target_kb and ext in PHOTO_LOSSY and len(data) > o.target_kb * 1024:
         # peso objetivo: la mejor calidad que cabe; si ni con calidad 10 cabe, se reduce también el tamaño
         lo, hi, best = 10, q, None
@@ -1592,11 +1985,12 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
         notes.insert(0, warn)
     if (w, h) != (w0, h0):
         notes.insert(0, f"Reducida de {w0}×{h0} a {w}×{h} px (no es el original: es una copia reducida).")
-    import tempfile
-    fd, tmp = tempfile.mkstemp(prefix=".vp_foto_", suffix=ext, dir=str(out.parent))
+    # con «Limpiar metadatos» la copia sin limpiar no pasa por la carpeta de entrega: si la limpieza fallaba, se
+    # quedaba allí sin limpiar y solo se veía un error (0.15.2)
+    private = _private_dir() if clean else None
+    tmp = private / ("foto" + ext) if private else _reserve_beside(out)
     try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
+        Path(tmp).write_bytes(data)
         from .media import RAW_EXTS
         cmd = ["Pillow", "convert", src, str(out), f"calidad={q}", f"exif={keep_exif}", f"tamaño={w}x{h}"] + \
             [f"{k}={v}" for k, v in o.describe().items() if k != "quality"]
@@ -1609,13 +2003,16 @@ def convert_photo(src: str, out: Path, quality: int = 95, keep_exif: bool = True
                     notes.append("Sin exiftool no se pudieron copiar los metadatos del RAW.")
         from .services import guard
         guard.check_dest(out, [src])
-        _publish(Path(tmp), out, file_ident(out))
+        if clean:
+            _finalize(tmp, out, file_ident(out), clean=True)
+            cmd.append("metadatos eliminados antes de guardar")
+        else:
+            _publish(tmp, out, file_ident(out))
     finally:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-    return Result([str(out)], cmd, "\n".join(notes))
+        tmp.unlink(missing_ok=True)
+        if private:
+            private.rmdir()
+    return Result([str(out)], cmd, "\n".join(notes), sanitized=clean)
 
 
 # Límites de la vista de fotos: por encima se enseña una copia reducida (las exportaciones, la ficha
@@ -1848,8 +2245,10 @@ def concat_reencode(files: list[str], out: Path, progress: Progress = None, canc
     """Une vídeos distintos recodificando a H.264/AAC al tamaño del primero. Si alguno no tiene sonido, se le
     pone silencio en su tramo (antes se quitaba el audio de TODA la unión; auditoría 0.11.1, F-05)."""
     infos = [media.probe(f) for f in files]
-    v0 = media.main_video_stream(infos[0]) or {}
-    w, h = int(v0.get("width") or 1280), int(v0.get("height") or 720)
+    from .services import aspect
+    # tamaño con el que se VE el primero: con píxeles no cuadrados salía deformado y, si estaba girado (móvil en
+    # vertical), se quedaba pequeño entre bandas negras (0.15.2)
+    w, h = aspect.target(infos[0]) or aspect.stored_size(infos[0]) or (1280, 720)
     w, h = max(2, w // 2 * 2), max(2, h // 2 * 2)  # H.264 4:2:0 exige tamaños pares
     audio_of = [any(s.get("codec_type") == "audio" for s in inf.get("streams", [])) for inf in infos]
     has_audio = any(audio_of)
@@ -1859,7 +2258,9 @@ def concat_reencode(files: list[str], out: Path, progress: Progress = None, canc
     n = len(files)
     parts = []
     for i in range(n):
-        parts.append(f"[{i}:v:0]scale={w}:{h}:force_original_aspect_ratio=decrease,"
+        pre = "".join(x + "," for x in hdr_filters(files[i]) + aspect.filters(aspect.target(infos[i])))
+        parts.append(f"[{i}:{vsel(files[i]).split(':', 1)[1]}]{pre}"
+                     f"scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                      f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{i}]")
     silent = 0
     if has_audio:
@@ -1885,33 +2286,38 @@ def concat_reencode(files: list[str], out: Path, progress: Progress = None, canc
 def cut_segments(src: str, segments: list[tuple[float, float, int, int]], out_dir: Path, stem: str, ext: str,
                  join: bool, progress: Progress = None, cancelled: Cancelled = None) -> Result:
     """Recorta varios tramos sin pérdida. Cada segmento: (inicio, fin, fotograma_ini, fotograma_fin)."""
-    outs, cmds = [], []
+    import shutil
+    outs, cmds, notes, dropped = [], [], [], []
     total = len(segments) + (1 if join else 0)
-    tmp_dir = out_dir / ".segmentos_tmp" if join else out_dir
+    # los trozos de una unión van a una carpeta privada: si falla o se cancela no quedan junto a la entrega (0.15.2)
+    tmp_dir = _private_dir() if join else out_dir
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    for n, (a, b, fa, fb) in enumerate(segments):
-        if cancelled and cancelled():
-            raise RuntimeError("Operación cancelada")
-        out = unique_path(tmp_dir / f"{stem}_seg{n + 1:02d}_f{fa:06d}-f{fb:06d}{ext}")
-        r = cut_lossless(src, out, a, b, expected_frames=fb - fa + 1)
-        outs.append(str(out))
-        cmds.append(" ".join(r.command))
-        if progress:
-            progress((n + 1) / total)
-    if join:
-        final = unique_path(out_dir / f"{stem}_segmentos_unidos{ext}")
-        r = concat_lossless(outs, final)
-        cmds.append(" ".join(r.command))
-        for o in outs:
-            Path(o).unlink(missing_ok=True)
-        try:
-            tmp_dir.rmdir()
-        except OSError:
-            pass
-        outs = [str(final)]
+    try:
+        for n, (a, b, fa, fb) in enumerate(segments):
+            if cancelled and cancelled():
+                raise RuntimeError("Operación cancelada")
+            out = unique_path(tmp_dir / f"{stem}_seg{n + 1:02d}_f{fa:06d}-f{fb:06d}{ext}")
+            r = cut_lossless(src, out, a, b, cancelled=cancelled, expected_frames=fb - fa + 1)
+            outs.append(str(out))
+            cmds.append(" ".join(r.command))
+            dropped = r.dropped
+            for x in r.notes.splitlines():  # antes se perdían: nadie sabía que sobraban fotogramas
+                x = x if x.startswith("El formato") else f"Segmento {n + 1}: {x}"
+                if x not in notes:
+                    notes.append(x)
+            if progress:
+                progress((n + 1) / total)
+        if join:
+            final = unique_path(out_dir / f"{stem}_segmentos_unidos{ext}")
+            r = concat_lossless(outs, final, cancelled=cancelled)
+            cmds.append(" ".join(r.command))
+            outs = [str(final)]
+    finally:
+        if join:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
     if progress:
         progress(1.0)
-    return Result(outs, " ; ".join(cmds))
+    return Result(outs, " ; ".join(cmds), "\n".join(notes), dropped=dropped)
 
 
 AUDIO_EXT = {"aac": ".m4a", "alac": ".m4a", "mp3": ".mp3", "opus": ".opus", "vorbis": ".ogg", "flac": ".flac",
@@ -1941,7 +2347,7 @@ def extract_audio(src: str, out_dir: Path, stem: str, mode: str = "copy", stream
     return Result([str(out)], cmd)
 
 
-TEXT_SUBS = {"subrip", "srt", "ass", "ssa", "mov_text", "webvtt", "text", "microdvd", "subviewer"}
+TEXT_SUBS = _TEXT_SUBS
 
 
 def extract_subtitles(src: str, out_dir: Path, stem: str, progress: Progress = None,
@@ -1973,10 +2379,11 @@ ROTATIONS = {"90° a la derecha": -90, "180°": 180, "90° a la izquierda": 90, 
 def rotate_lossless(src: str, out: Path, ccw_degrees: int, progress: Progress = None,
                     cancelled: Cancelled = None, duration: float | None = None) -> Result:
     """Gira sin recodificar escribiendo la matriz de visualización (MP4/MOV)."""
-    args = ["-display_rotation:v:0", str(ccw_degrees), "-i", src, "-map", "0", "-c", "copy", "-map_metadata", "0",
-            "-ignore_unknown", str(out)]
-    cmd = run_ffmpeg(args, duration, progress, cancelled)
-    return Result([str(out)], cmd)
+    plan = copy_plan(src, out)
+    args = _copy_in(src) + ["-display_rotation:v:0", str(ccw_degrees), "-i", src] + plan.maps + ["-c", "copy"] + plan.codecs + [
+        "-map_metadata", "0", "-ignore_unknown", str(out)]
+    cmd = run_ffmpeg(args, duration, progress, cancelled, validate=_copy_check(plan, out))
+    return Result([str(out)], cmd, plan.notes, dropped=plan.dropped)
 
 
 SCENE_RE = __import__("re").compile(r"pts_time:\s*([0-9.]+)")
@@ -2409,7 +2816,7 @@ def extract_all_streams(src: str, out_dir: Path, stem: str, progress: Progress =
             outs.append(str(out))
             cmds.append(" ".join(cmd))
         except Exception as e:  # noqa: BLE001
-            notes.append(f"Pista {st.get('index')} ({codec}): no se pudo extraer ({str(e).splitlines()[-1]})")
+            notes.append(f"Pista {st.get('index')} ({codec}): no se pudo extraer ({short_error(e)})")
             out.unlink(missing_ok=True)
         if progress:
             progress((n + 1) / max(1, len(streams)))
@@ -2430,18 +2837,48 @@ def replace_audio(video: str, audio: str, out: Path, mode: str = "replace", offs
                   progress: Progress = None, cancelled: Cancelled = None, duration: float | None = None) -> Result:
     """Sustituye el audio de un vídeo por otro archivo («replace») o lo añade como pista nueva («add»).
     El vídeo se copia sin recodificar. `offset` (s) retrasa (+) o adelanta (−) el audio nuevo."""
-    off = ["-itsoffset", f"{offset:.6f}"] if offset else []
-    maps = ["-map", "0:v", "-map", "1:a:0"] if mode == "replace" else ["-map", "0", "-map", "1:a:0"]
+    vdur = _video_seconds(video)
+    # el vídeo va siempre entero: el audio se corta donde acaba el vídeo. Antes era al revés («-shortest»): con un audio
+    # más corto se perdía el final del vídeo sin avisar (0.15.2)
+    limit = ["-t", fmt_t(max(0.001, vdur - max(0.0, offset)))] if vdur else []
+    off = ["-itsoffset", f"{offset:.6f}"] if offset > 0 else ["-ss", fmt_t(-offset)] if offset < 0 else []
+    plan = copy_plan(video, out, kinds=("video", "subtitle") if mode == "replace" else None)
+    if vdur and offset >= vdur:
+        raise RuntimeError("Con ese desfase el audio empezaría después de que acabe el vídeo.")
     ext = out.suffix.lower()
-    acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
+    acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in _MOV_FAMILY else ["-c:a", "flac"]
     if mode == "add":
         # Las pistas originales se copian; solo se codifica la nueva.
-        n_orig = sum(1 for s in media.probe(video)["streams"] if s.get("codec_type") == "audio")
-        acodec = ["-c:a", "copy", f"-c:a:{n_orig}", acodec[1]] + acodec[2:]
-    args = ["-i", video] + off + ["-i", audio] + maps + ["-c:v", "copy", "-c:s", "copy"] + acodec + [
-        "-map_metadata", "0", "-shortest" if mode == "replace" else "-ignore_unknown", str(out)]
+        acodec = ["-c:a", "copy", f"-c:a:{plan.audio}", acodec[1]] + (["-b:a:%d" % plan.audio, "192k"]
+                                                                      if len(acodec) > 2 else [])
+    args = _copy_in(video) + ["-i", video] + off + limit + ["-i", audio] + plan.maps + ["-map", "1:a:0", "-c:v", "copy", "-c:s", "copy",
+            "-c:d", "copy"] + plan.codecs + acodec + ["-map_metadata", "0", "-ignore_unknown", str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled)
-    return Result([str(out)], cmd)
+    notes = [plan.notes] if plan.notes else []
+    adur = media.fnum((media.probe(audio).get("format") or {}).get("duration"))
+    if vdur and adur:
+        end = adur + offset
+        if end < vdur - 0.5:
+            notes.append(f"El audio nuevo termina antes que el vídeo ({media.human_time(max(0.0, end))} de "
+                         f"{media.human_time(vdur)}): el resto queda en silencio.")
+        elif end > vdur + 0.5:
+            notes.append("El audio nuevo es más largo que el vídeo: se ha cortado donde acaba la imagen.")
+    return Result([str(out)], cmd, "\n".join(notes), dropped=plan.dropped)
+
+
+def _video_seconds(path: str) -> float:
+    """Lo que dura la imagen (no el archivo, que puede tener un audio más largo)."""
+    info = media.probe(path)
+    vs = media.main_video_stream(info) or {}
+    d = media.fnum(vs.get("duration"))
+    if not d:  # MKV y WebM lo guardan como etiqueta «00:00:04.040000000»
+        tag = str({k.upper(): v for k, v in (vs.get("tags") or {}).items()}.get("DURATION") or "")
+        try:
+            hh, mm, ss = tag.split(":")
+            d = int(hh) * 3600 + int(mm) * 60 + float(ss) - (media.fnum(vs.get("start_time")) or 0.0)
+        except ValueError:
+            d = None
+    return d or media.fnum((info.get("format") or {}).get("duration")) or 0.0
 
 
 def normalize_audio(src: str, out: Path, target: float = -16.0, progress: Progress = None,
@@ -2456,6 +2893,8 @@ def normalize_audio(src: str, out: Path, target: float = -16.0, progress: Progre
     err = "\n".join(tail)
     j = err[err.rfind("{"):err.rfind("}") + 1]
     m = _json.loads(j)
+    if (media.fnum(m.get("input_i")) or -99.0) <= -70.0 or "inf" in str(m.get("input_i")):
+        raise RuntimeError("El audio está en silencio: no hay nada que normalizar. No se ha creado ninguna copia.")
     if progress:
         progress(0.4)
     af = (f"loudnorm=I={target}:TP=-1.5:LRA=11:measured_I={m['input_i']}:measured_TP={m['input_tp']}:"
@@ -2464,22 +2903,30 @@ def normalize_audio(src: str, out: Path, target: float = -16.0, progress: Progre
     ext = out.suffix.lower()
     acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
     sr = ["-ar", "48000"]
-    args = ["-i", src, "-map", "0:v?", "-map", "0:a:0", "-c:v", "copy", "-af", af] + acodec + sr + [
-        "-map_metadata", "0", str(out)]
+    plan = copy_plan(src, out, kinds=("video", "subtitle"))
+    args = _copy_in(src) + ["-i", src] + plan.maps + ["-map", "0:a:0", "-c:v", "copy", "-c:s", "copy"] + plan.codecs + [
+        "-af", af] + acodec + sr + ["-map_metadata", "0", str(out)]
     sub = (lambda v: progress(0.4 + 0.6 * v)) if progress else None
     cmd = run_ffmpeg(args, duration, sub, cancelled)
     note = (f"Sonoridad original {m['input_i']} LUFS (pico {m['input_tp']} dBTP) → objetivo {target:g} LUFS. "
             "Solo para escuchar mejor: no use la copia normalizada para medir niveles.")
-    return Result([str(out)], " ".join(first) + " ; " + " ".join(cmd), note)
+    others = sum(1 for x in media.probe(src).get("streams", []) if x.get("codec_type") == "audio") - 1
+    if others > 0:
+        note += f" El original tiene {others} pista(s) de audio más, que no están en esta copia."
+    if plan.notes:
+        note += "\n" + plan.notes
+    return Result([str(out)], " ".join(first) + " ; " + " ".join(cmd), note, dropped=plan.dropped)
 
 
 def apply_av_offset(src: str, out: Path, offset: float, progress: Progress = None, cancelled: Cancelled = None,
                     duration: float | None = None) -> Result:
     """Copia sin recodificar desplazando el audio `offset` segundos (+ más tarde, − antes)."""
-    args = ["-i", src, "-itsoffset", f"{offset:.6f}", "-i", src, "-map", "0:v", "-map", "1:a?", "-map", "0:s?",
-            "-c", "copy", "-map_metadata", "0", "-ignore_unknown", str(out)]
+    plan = copy_plan(src, out, kinds=("video", "subtitle"))
+    args = _copy_in(src) + ["-i", src, "-itsoffset", f"{offset:.6f}", "-i", src] + plan.maps + [
+        "-map", "1:a?", "-c", "copy"] + plan.codecs + [
+        "-map_metadata", "0", "-ignore_unknown", str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled)
-    return Result([str(out)], cmd)
+    return Result([str(out)], cmd, plan.notes, dropped=plan.dropped)
 
 
 def audio_envelope(src: str, bins: int = 4000, progress: Progress = None, cancelled: Cancelled = None,
@@ -2575,6 +3022,62 @@ SMART_CODECS = {"h264": (["-c:v", "libx264", "-preset", "medium", "-crf", "10"],
                          "hevc_mp4toannexb")}
 
 
+def _leading(src: str, key: float, stream_index: int | None = None) -> list[float]:
+    """Tiempos de los fotogramas guardados después del clave de `key` pero que se ven antes que él (grupo abierto)."""
+    info = media.probe_cached(src)
+    st = media.start_time(info)
+    vi = stream_index if stream_index is not None else (media.main_video_stream(info) or {}).get("index", 0)
+    r = tools.run([tools.ffprobe(), "-v", "error", "-fflags", "+genpts", "-select_streams", str(vi), "-read_intervals",
+                   f"{max(0.0, key - 2.0) + st:.6f}%{key + st + 1.0:.6f}", "-show_entries", "packet=pts_time,flags",
+                   "-of", "csv=p=0", src], timeout=300)
+    out: list[float] = []
+    inside = False
+    for line in r.stdout.decode("utf-8", "replace").splitlines():
+        c = line.strip().split(",")
+        t = media.fnum(c[0])
+        if t is None or len(c) < 2:
+            continue
+        t -= st
+        if not inside:
+            inside = "K" in c[1] and abs(t - key) < 0.002
+        elif t < key - 1e-6:
+            out.append(t)
+        else:
+            break
+    return sorted(out)
+
+
+def _check_smart(src: str, video: Path, n_head: int, n_copy: int | None, n_tail: int, t_key: float,
+                 stream_index: int | None, compare: bool, cancelled: Cancelled) -> None:
+    """Antes de entregar el corte inteligente comprueba que tiene todos los fotogramas y, si el original usa grupos
+    abiertos, que los copiados se ven exactamente igual que en él. Hay cámaras cuyos fotogramas clave no se pueden
+    separar de los anteriores: el corte salía con imágenes de menos o dañadas y no se avisaba (0.15.2)."""
+    if not n_copy:
+        return
+    want = n_head + n_copy + n_tail
+
+    def hashes(pre: list[str], path: str, vmap: str, filters: list[str], count: int) -> list[str]:
+        lst = video.with_name(video.name + ".md5")
+        try:
+            run_ffmpeg([*pre, "-i", path, "-map", vmap, "-an", "-sn", *(["-vf", ",".join(filters)] if filters else []),
+                        "-frames:v", str(count), "-fps_mode", "passthrough", "-f", "framemd5", str(lst)], None, None,
+                       cancelled, internal=True)
+            return [ln.split(",")[-1].strip() for ln in lst.read_text().splitlines() if ln and not ln.startswith("#")]
+        finally:
+            lst.unlink(missing_ok=True)
+    if compare:
+        got = hashes(["-noautorotate"], str(video), "0:v:0", [], want + 10)
+        pre, trim = decode_seek(src, max(0.0, t_key - 0.001), stream_index)
+        ok = len(got) == want and got[n_head:n_head + n_copy] == hashes(
+            ["-noautorotate", *pre], src, vsel(src, stream_index), trim, n_copy)
+    else:
+        ok = len(media.packet_index(str(video), media.probe(str(video)))) == want
+    if not ok:
+        raise RuntimeError("En este vídeo los fotogramas clave dependen de los anteriores y el corte inteligente no "
+                           "sale exacto. Elija «Recodificar» (exacto al fotograma) o el corte sin recodificar desde el "
+                           "fotograma clave anterior. No se ha guardado nada.")
+
+
 def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end: float, codec: str,
               pix_fmt: str | None = None, tmp_dir: Path | None = None, progress: Progress = None,
               cancelled: Cancelled = None, t_tail: float | None = None, n_tail: int = 0,
@@ -2594,29 +3097,39 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
     bsf_args = [] if any(k in fmt for k in ("mpegts", "h264", "hevc")) else ["-bsf:v", bsf]
     vmap = vsel(src, video_index)
     # Pistas que acompañan al vídeo: las elegidas en el diálogo (o todo el audio si no se eligió)
-    if streams is None:
-        extra = ["-map", "1:a?"] + (["-map", "1:s?"] if out.suffix.lower() in (".mkv", ".mp4", ".mov", ".m4v")
-                                     else [])
-    else:
-        extra = []
-        for i in streams:
-            if i != video_index:
-                extra += ["-map", f"1:{i}"]
-    sub_codec = _sub_codec_for(src, out)
+    main = int(vmap.split(":")[1]) if vmap.split(":")[1].isdigit() else video_index
+    others = [i for i in streams if i != main] if streams is not None else None
+    plan = copy_plan(src, out, others, inp=1, kinds=("audio", "subtitle") if streams is None else None) \
+        if others is None or others else CopyPlan([], [])
     # los trozos intermedios van a una carpeta privada (nunca junto a la entrega) y no se hashean
     own_tmp = tmp_dir is None
     tmp = _private_dir() if own_tmp else tmp_dir
     tag = f"{os.getpid()}_{id(out)}"
     head, tail, video = tmp / f".sc_head_{tag}.ts", tmp / f".sc_tail_{tag}.ts", tmp / f".sc_video_{tag}.ts"
     end = tmp / f".sc_end_{tag}.ts"
+    # Grupos abiertos (H.265 y algunas H.264): tras el fotograma clave se guardan otros que se ven ANTES que él y que
+    # dependen del grupo anterior. Al principio se descartan (ya van en la parte recodificada) y al final se recodifican
+    # con la cola; antes se perdían o salían dañados (0.15.2).
+    lead_in = _leading(src, t_key, video_index) if t_key > 0 else []
+    lead_out = _leading(src, t_tail, video_index) if t_tail is not None and n_tail > 0 else []
+    if n_copy is not None and n_head > 0 and n_copy <= len(lead_out) and (n_copy or n_tail):
+        # entre los dos claves no queda nada que se pueda copiar: el tramo entero se recodifica
+        n_head, n_copy, n_tail, t_tail, lead_in, lead_out, t_key = n_head + n_copy + n_tail, 0, 0, None, [], [], t_end
+    if lead_out:
+        t_tail, n_tail = lead_out[0], n_tail + len(lead_out)
+        n_copy = n_copy - len(lead_out) if n_copy else n_copy
     copy_to = t_tail if (t_tail is not None and n_tail > 0) else t_end
     lst = tmp / f".sc_list_{tag}.txt"
     cmds = []
     pf = ["-pix_fmt", pix_fmt] if pix_fmt else []
+
+    def _exact(t: float) -> list[str]:
+        pre, trim = decode_seek(src, max(0.0, t - 0.001), video_index)
+        return pre + ["-i", src] + (["-vf", ",".join(trim)] if trim else [])
     try:
         parts = []
         if n_head > 0:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_in - 0.001)), "-i", src, "-map", vmap, "-an", "-sn",
+            cmds.append(run_ffmpeg([*_exact(t_in), "-map", vmap, "-an", "-sn",
                                     "-frames:v", str(n_head)] + enc + pf + ["-fps_mode", "passthrough",
                                                                              "-f", "mpegts", str(head)],
                                    None, None, cancelled, internal=True))
@@ -2628,13 +3141,17 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             # se quedaba también ese clave y el siguiente P (sus marcas de decodificación caen antes del final
             # por los fotogramas B): 2 fotogramas de más. Con el número exacto de fotogramas (en orden de
             # decodificación, los de un GOP cerrado van seguidos) el corte es exacto (0.13.0).
-            limit = ["-frames:v", str(n_copy)] if n_copy else ["-t", fmt_t(copy_to - t_key)]
-            cmds.append(run_ffmpeg(["-ss", fmt_t(t_key), "-i", src, *limit, "-map", vmap,
+            pre, post, lead = _copy_seek(src, t_key, video_only=True)
+            drop = [f"noise=drop='lt(n,{1 + len(lead_in)})*gt(n,0)'"] if lead_in else []
+            chain = ([bsf] if bsf_args else []) + drop
+            bsf_args = ["-bsf:v", ",".join(chain)] if chain else []
+            limit = ["-frames:v", str(n_copy)] if n_copy else ["-t", fmt_t(copy_to - t_key + lead)]
+            cmds.append(run_ffmpeg([*_copy_in(src), *pre, "-i", src, *post, *limit, "-map", vmap,
                                     "-c:v", "copy", *bsf_args, "-f", "mpegts", str(tail)], None, None,
                                    cancelled, internal=True))
             parts.append(tail)
         if t_tail is not None and n_tail > 0:
-            cmds.append(run_ffmpeg(["-ss", fmt_t(max(0.0, t_tail - 0.001)), "-i", src, "-map", vmap, "-an", "-sn",
+            cmds.append(run_ffmpeg([*_exact(t_tail), "-map", vmap, "-an", "-sn",
                                     "-frames:v", str(n_tail)] + enc + pf + ["-fps_mode", "passthrough",
                                                                              "-f", "mpegts", str(end)],
                                    None, None, cancelled, internal=True))
@@ -2646,10 +3163,23 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
                 f.write(f"file '{_concat_escape(str(p_))}'\n")
         cmds.append(run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-f", "mpegts",
                                 str(video)], None, None, cancelled, internal=True))
-        cmds.append(run_ffmpeg(["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src,
+        _check_smart(src, video, n_head, n_copy, n_tail, t_key, video_index, bool(lead_in or lead_out), cancelled)
+        if _seeks_exactly(src):
+            ins, post = ["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src], [
+                "-copypriorss:a", "0"]  # el sonido, desde la entrada y no desde el fotograma clave anterior
+        else:
+            # mismo salto que el vídeo, por paquetes: si no, el sonido empezaba antes que la imagen y la copia arrancaba
+            # con unas décimas de solo audio (ver _copy_seek)
+            base = max(0.0, t_in - SEEK_MARGIN)
+            # con fotogramas B el primero se decodifica algo antes de verse: margen para que no se descarte
+            lead = min(t_in - base, 0.0005 + _first_delay(str(video))) if t_in > base else 0.0
+            ins = ["-itsoffset", fmt_t(t_in - base), "-i", str(video)] + (["-ss", fmt_t(base)] if base else []) + [
+                "-i", src]
+            post = ["-ss", fmt_t(max(0.0, t_in - base - lead)), "-t", fmt_t(t_end - t_in + lead)]
+        cmds.append(run_ffmpeg([*ins, *post,
                                 # el vídeo ya procesado es la única pista de la primera entrada (F-02: con
                                 # «vmap» = «0:1» fallaba si en el original el vídeo no era la pista 0)
-                                "-map", "0:v:0", *extra, "-c", "copy", *sub_codec, "-map_metadata", "1",
+                                "-map", "0:v:0", *plan.maps, "-c", "copy", *plan.codecs, "-map_metadata", "1",
                                 "-ignore_unknown", str(out)], None, None, cancelled))
     finally:
         for f_ in (head, tail, end, video, lst):
@@ -2663,8 +3193,10 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             if n_head else "La entrada era un fotograma clave")
     if n_tail:
         note += f" y {n_tail} al final (desde el último fotograma clave)"
-    note += "; el resto es copia exacta del original."
-    return Result([str(out)], " ; ".join(" ".join(c) for c in cmds), note)
+    note += "; el resto es copia exacta del original." if n_copy != 0 else ": no había ningún trozo que copiar."
+    if plan.notes:
+        note += "\n" + plan.notes
+    return Result([str(out)], " ; ".join(" ".join(c) for c in cmds), note, dropped=plan.dropped)
 
 
 def add_chapters(src: str, out: Path, chapters: list[tuple[float, float, str]], progress: Progress = None,
@@ -2681,12 +3213,13 @@ def add_chapters(src: str, out: Path, chapters: list[tuple[float, float, str]], 
         for a, b, title in chapters:
             f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={int(a * 1000)}\nEND={int(b * 1000)}\ntitle={esc(title)}\n")
     try:
-        cmd = run_ffmpeg(["-i", src, "-i", str(meta), "-map", "0", "-map_metadata", "0", "-map_chapters", "1",
-                          "-c", "copy"] + _sub_codec_for(src, out) + ["-ignore_unknown", str(out)],
+        plan = copy_plan(src, out)
+        cmd = run_ffmpeg(_copy_in(src) + ["-i", src, "-i", str(meta)] + plan.maps + ["-map_metadata", "0", "-map_chapters", "1",
+                          "-c", "copy"] + plan.codecs + ["-ignore_unknown", str(out)],
                          duration, progress, cancelled)
     finally:
         _drop_private(meta)
-    return Result([str(out)], cmd)
+    return Result([str(out)], cmd, plan.notes, dropped=plan.dropped)
 
 
 def segments_to_csv(segments: list[tuple[float, float, str]], dest: str) -> None:
@@ -2789,7 +3322,17 @@ AUDIO_EXTS = {".wav", ".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wma", 
 _SANITIZE_SKIP = {".csv", ".pdf", ".srt", ".ass", ".vtt", ".txt", ".json", ".html", ".sha256", ".md5"}
 
 
+def _no_metadata_inside(path: Path) -> bool:
+    """BMP y JPEG XL «pelado» no llevan metadatos, y ExifTool no los escribe: no hay nada que limpiar. Antes, con
+    «Limpiar metadatos», convertir a esos formatos fallaba siempre (0.15.2)."""
+    with open(path, "rb") as f:
+        head = f.read(12)
+    return head[:2] == b"BM" or head[:2] == b"\xff\x0a"
+
+
 def _sanitize_image(path: Path) -> list[str]:
+    if _no_metadata_inside(path):
+        return ["(sin metadatos que quitar)", str(path)]
     cmd = tools.find_exiftool()
     if not cmd:
         raise RuntimeError("Hace falta ExifTool para limpiar los metadatos de las imágenes")

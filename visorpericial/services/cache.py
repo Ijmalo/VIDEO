@@ -15,7 +15,7 @@ from pathlib import Path
 
 SAMPLE = 256 * 1024
 # cambiar estos números invalida lo guardado con versiones anteriores del algoritmo
-ALGO = {"paquetes": 1, "analisis": 3}
+ALGO = {"paquetes": 2, "analisis": 4}
 ENABLED = True
 
 

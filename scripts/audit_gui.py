@@ -100,7 +100,8 @@ QDesktopServices.openUrl = staticmethod(lambda u: URLS.append(u.toString()) or T
 orig_toast = feedback.toast
 def toast(parent, title, msg="", level="ok", **k):
     LOG.append(("toast", title, msg)); print(f"  · {title} — {str(msg)[:120]}", flush=True)
-    expected = ("cadencia", "fotograma(s) adicional", "Solo para escuchar", "copia exacta del original")
+    expected = ("cadencia", "fotograma(s) adicional", "Solo para escuchar", "copia exacta del original",
+                "no había ningún trozo que copiar", "El audio nuevo termina antes")
     if level in ("warn", "alert") and not any(e in f"{title} {msg}" for e in expected):
         problem(f"toast {level}: {title} {msg}")
 feedback.toast = toast
@@ -253,7 +254,7 @@ def run(W):
     S("visualización: quedarse en el archivo", lambda: None, timeout=30)
     def vista_dwell():
         st = W.state
-        if not st.hashes: problem("tras quedarse en el archivo no se calculó la huella")
+        if st.hashes: problem("en Ver se leyó el archivo entero sin pedirlo (la huella se calcula al exportar)")
         if not len(st.index): problem("tras quedarse en el archivo no hay índice de fotogramas")
         if st.analysis is not None: problem("se analizó sin pedirlo (Visualización)")
         if "provisional" not in W.idx_chip.text(): problem(f"indicador: {W.idx_chip.text()} (se esperaba provisional)")
@@ -869,7 +870,8 @@ def run(W):
     S("custodia: comprobar caso y fotograma registrados", case_chk, wait=False)
     # ---------------- modo rápido / modo pericial
     def mode1():
-        if ops.MODE != "rapido": problem(f"modo de procesamiento: {ops.MODE}")
+        want = "pericial" if W.ui_mode == "pericial" else "rapido"  # el modo de proceso va con el de la ventana
+        if ops.MODE != want: problem(f"modo de procesamiento: {ops.MODE} (se esperaba {want})")
         e = [x for x in W.case.entries() if x.get("accion") == "Análisis de fotogramas"][-1]
         if not str(e.get("modo", "")).startswith("pericial"): problem(f"análisis registrado con modo {e.get('modo')}")
     S("modo: el análisis va siempre por procesador", mode1, wait=False)

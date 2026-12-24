@@ -153,7 +153,10 @@ def run_with_progress(parent, title: str, fn, *args, on_done=None, on_fail=None,
 
 
 def sanitize_details(res, details: dict | None) -> dict | None:
-    """Detalles del registro de custodia, con la constancia de que se limpiaron los metadatos."""
+    """Detalles del registro de custodia, con la constancia de que se limpiaron los metadatos y de las pistas que
+    el formato elegido no admitía."""
+    if getattr(res, "dropped", None):
+        details = {**(details or {}), "pistas_no_copiadas": list(res.dropped)}
     if not getattr(res, "sanitized", False):
         return details
     return {**(details or {}), "metadatos": "eliminados de la copia (opción «Limpiar metadatos»)"}
@@ -438,6 +441,7 @@ class CutDialog(QDialog):
         self.accept()
         run_with_progress(self.parent(), "Recortar sin pérdida", ops.cut_lossless, self.state.path, out, start, end,
                           True, expected_frames=self.out_f - start_f + 1, streams=streams,
+                          on_key=start_f == 0 or idx.is_key(start_f),
                           on_done=lambda r, _s=self.state.source(): finish(self.parent(), self.case, _s, "Recorte sin pérdida", r,
                                                    details))
 
@@ -846,21 +850,40 @@ class PhotoDialog(QDialog):
         parent, case = self.parent(), self.case
 
         def work(progress=None, cancelled=None):
+            import contextvars
+            import os
+            from concurrent.futures import ThreadPoolExecutor
             from ..hashing import sha256
+            # varias a la vez (0.15.2): el nombre se decide antes, para que dos fotos con el mismo nombre no coincidan
+            taken: set[Path] = set()
+            targets = []
+            for f in files:
+                n, out = 1, out_dir / (Path(f).stem + ext)
+                while out in taken or out.exists():
+                    n += 1
+                    out = out_dir / f"{Path(f).stem}_{n}{ext}"
+                taken.add(out)
+                targets.append(out)
             done, errors = [], []
-            for i, f in enumerate(files):
+
+            def one(f, out):
                 if cancelled and cancelled():
-                    break
-                try:
-                    out = ops.unique_path(out_dir / (Path(f).stem + ext))
-                    res = ops.convert_photo(f, out, q, keep, opts)
-                    if not keep:
-                        ops.sanitize_result(res)
-                    done.append((f, sha256(f), res, ops.outputs_with_hash(res.outputs)))
-                except Exception as e:  # noqa: BLE001
-                    errors.append(f"{Path(f).name}: {e}")
-                if progress:
-                    progress((i + 1) / len(files))
+                    return None
+                res = ops.convert_photo(f, out, q, keep, opts)
+                if not keep and not res.sanitized:
+                    ops.sanitize_result(res)
+                return f, sha256(f), res, ops.outputs_with_hash(res.outputs)
+            with ThreadPoolExecutor(max(1, min(4, (os.cpu_count() or 2) - 1))) as ex:
+                jobs_ = [ex.submit(contextvars.copy_context().run, one, f, out) for f, out in zip(files, targets)]
+                for i, (f, j) in enumerate(zip(files, jobs_)):
+                    try:
+                        r = j.result()
+                        if r is not None:
+                            done.append(r)
+                    except Exception as e:  # noqa: BLE001
+                        errors.append(f"{Path(f).name}: {ops.short_error(e)}")
+                    if progress:
+                        progress((i + 1) / len(files))
             return done, errors
 
         def on_done(r):
@@ -872,6 +895,10 @@ class PhotoDialog(QDialog):
                                                                 **opts.describe()}))
             from ..ui.feedback import toast
             msg = f"{len(done)} foto(s) en {out_dir.name}"
+            if len(done) + len(errors) < len(files):
+                msg += f"\nCancelado: quedaron {len(files) - len(done) - len(errors)} sin convertir."
+            for note in sorted({n for _f, _h, res, _o in done for n in (res.notes or "").splitlines() if n})[:3]:
+                msg += "\n" + note
             if errors:
                 msg += "\nErrores: " + "; ".join(errors[:5])
             toast(parent, "Fotos convertidas", msg, level="warn" if errors else "ok", folder=str(out_dir),

@@ -43,7 +43,9 @@ def _thumb(s: Sample, width: int):
         return img
     # alto según la proporción con la que se ve, no según los píxeles guardados: salían estrechadas (0.15.0)
     shape = ([f"setsar={s.sar}"] if s.sar else []) + [f"scale={width}:trunc({width}/dar/2)*2", "setsar=1"]
-    cmd = [tools.ffmpeg(), "-v", "error", "-ss", ops.fmt_t(s.t), "-i", s.src, "-map", ops.vsel(s.src, s.stream_index),
+    seek, trim = ops.decode_seek(s.src, s.t, s.stream_index)  # exacto también en TS, MTS, MPG y VOB (0.15.2)
+    shape = trim + shape
+    cmd = [tools.ffmpeg(), "-v", "error", *seek, "-i", s.src, "-map", ops.vsel(s.src, s.stream_index),
            "-frames:v", "1",
            "-vf", ",".join(shape + ops.hdr_filters(s.src, s.stream_index)), "-f", "image2pipe", "-c:v", "png", "-"]
     r = tools.run(cmd, timeout=120, check=False)

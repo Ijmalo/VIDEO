@@ -693,3 +693,32 @@ Petición de Lucas (23-12-2026): la versión y el texto del autor, «10815.7 + I
   está en Ayuda > Acerca de.
 - En pantalla completa se oculta con el resto de las barras, a propósito: ahí solo se ve la imagen.
 - **[código]** `tests/test_v0151_version.py`.
+
+## 0.15.2: auditoría de toda la aplicación
+
+Petición de Lucas (24-12-2026): revisar botones, herramientas, exportaciones, rendimiento y conversión de fotos y vídeos, y
+arreglar lo que esté mal. Se probó con vídeos que llevan su número de fotograma dibujado (24 formatos y códecs), con matrices
+de conversión (23 fotos × 8 formatos con y sin limpiar, 200 cambios de contenedor, 230 recodificaciones, 120 procesados, 525
+operaciones de audio, giro y exportación) y con FFmpeg 6.1 y 8.1 (el que lleva la aplicación).
+
+- ✓ **Fotograma exacto en todos los formatos** (`operations.decode_seek`). «-ss» en TS, MTS, MPG y VOB cae en mitad de un
+  grupo y salía el siguiente fotograma clave; en MP4 con grupos abiertos (H.265) fallaba justo antes de un clave; en AVI con
+  fotogramas B, dos antes. Ahora se salta antes de un clave conocido (`media.key_before`) y se descarta por el tiempo
+  grabado («-copyts» y «trim»). Afecta a fotogramas, series, tramos recodificados, GIF y hoja de contactos.
+- ✓ **Origen de tiempos del visor** (`MainWindow._time_base`): mpv y FFmpeg no cuentan desde el mismo punto en los MKV cuyo
+  sonido empieza antes que la imagen; se veía el fotograma siguiente al indicado. `hr_seek_demuxer_offset` evita pasarse de
+  largo en grupos abiertos (los saltos exactos pasan de 122 a 142 ms de mediana en 1080p).
+- ✓ Índice rápido de MPG y VOB completo (faltaban fotogramas sin tiempo propio) e igual al del análisis; caché renovada.
+- ✓ Corte sin recodificar y corte inteligente exactos en MKV, TS, WMV y FLV; grupos abiertos; comprobación antes de publicar
+  (`_check_smart`). El H.264 con grupos abiertos no se puede unir bien y se rechaza con una explicación.
+- ✓ Copias sin recodificar (`copy_plan`): pistas que no caben, subtítulos convertidos, «+genpts» en AVI y MPG, H.264 a AVI y
+  comprobación de que la copia se puede leer. Las pistas no copiadas quedan en el registro (`pistas_no_copiadas`).
+- ✓ Fotos: orientación al limpiar, BMP y RAW; 16 bits, CMYK, Lab y transparencia; la limpieza se hace antes de publicar.
+- ✓ Audio: sustituir no corta el vídeo; normalizar un audio en silencio se explica. Unir vídeos girados o con píxel no
+  cuadrado; vídeo a partir de fotos de distinto tamaño u orientación.
+- ✓ Errores de FFmpeg explicados (`explain_error`, `short_error`); MP4 sin índice; regla de la línea de tiempo sin textos pisados.
+- ✓ Rendimiento: arranque (1,1 s), primera imagen, cambio de archivo y memoria, sin cambios. Convertir 12 fotos de 12 MP a PNG
+  pasa de 33 a 9 s (varias a la vez).
+- ⚠ En AVI con fotogramas B el corte sin recodificar puede perder el penúltimo fotograma (AVI no guarda sus tiempos).
+- ⚠ Flujos sin contenedor con fotogramas B: solo se pueden pasar a MP4 o MOV, y se avisa.
+- **[código]** `tests/test_v0152_auditoria.py`. **[simulada]** `scripts/audit_gui.py`, puesto al día con los modos actuales.
