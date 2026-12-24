@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.16.0"
+NOVEDADES_VERSION = "0.16.1"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -346,7 +346,16 @@ SECTIONS: list[tuple[str, str, str]] = [
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
      "live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
-     """<p>Seis funciones nuevas. Cada una tiene su apartado en esta ayuda:</p>
+     """<p>Versión de <b>velocidad</b>. Hace lo mismo que antes, con menos esperas:</p>
+     <ul><li><b>Abrir archivos</b>: la imagen aparece antes y la ventana sigue respondiendo mientras se abre.</li>
+     <li><b>Arrastrar la línea de tiempo</b>: sin parones y con más imágenes por segundo.</li>
+     <li><b>Editar y Pericial</b>: se pasa de un modo a otro al momento, y el histograma ya no frena la reproducción.</li>
+     <li><b>Abrir con doble clic</b> desde el explorador: sin la espera fija del arranque.</li>
+     <li><b>Ficha técnica</b>: se abre antes en vídeos largos.</li>
+     <li><b>Corregido</b>: la barra de abajo decía siempre «Decodificación por software», aunque trabajara la tarjeta
+     gráfica.</li></ul>
+     <p><b>De la 0.16.0</b></p>
+     <p>Seis funciones nuevas. Cada una tiene su apartado en esta ayuda:</p>
      <ul><li><b>Reparar vídeos incompletos</b>: MP4 y MOV que no se abren porque la cámara se apagó de golpe o la copia se
      cortó.</li>
      <li><b>Datos de la cámara</b>: velocidad, posición, hora del GPS y aceleración de cámaras de coche y GoPro, junto al vídeo

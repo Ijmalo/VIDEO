@@ -742,3 +742,30 @@ Petición de Lucas (24-12-2026), tras la lista de propuestas de la auditoría: �
 - ⚠ Genetec: sin muestras reales públicas; probado solo con archivos creados con esa estructura. `.g64x` comprimido o cifrado, no.
 - ⚠ Reparar sin referencia: sin sonido y solo si la cámara repite sus parámetros dentro del vídeo.
 - **[código]** `tests/test_v0160_*.py`. **[simulada]** `scripts/audit_gui.py`, con las funciones nuevas.
+
+## 0.16.1: rendimiento
+
+Petición de Lucas (24-12-2026): que la aplicación se abra muy rápido y sea muy fluida, sin perder funciones ni capacidad.
+Primero se midió, con un medidor dentro del programa (`services/bench.py`, `--medir resultado.json`) que se puede pasar en
+cualquier equipo con el programa ya empaquetado, sin tocar la configuración ni los casos del usuario.
+
+| Medida (nube, Linux, 4 CPU, sin tarjeta gráfica; mediana) | 0.16.0 | 0.16.1 |
+|---|---|---|
+| Abrir un vídeo 1080p hasta ver la imagen | 460–590 ms | 130–220 ms |
+| Abrir un vídeo 4K | 670–780 ms | 230 ms |
+| Abrir una foto de 12 MP | 450–670 ms | 105–165 ms |
+| Mayor parón de la ventana al abrir | 210–370 ms | 25–65 ms |
+| Mayor parón al arrastrar la línea de tiempo | 230 ms | 20–30 ms |
+| Imágenes al arrastrar 2 s (1080p) | 48 | 73 |
+| Pasar a Editar | 325 ms | 50 ms |
+| Abrir la ficha técnica | 220 ms | 115 ms |
+
+- ✓ **La ventana esperaba a mpv** (`player.Player`): el refresco le preguntaba el tiempo y la pausa, y le mandaba ajustes, justo
+  cuando mpv abría un archivo o saltaba y no contestaba. Ahora mpv avisa y se usa lo último avisado; en pausa se sigue preguntando,
+  para que el fotograma que se exporta o se mide sea exactamente el que tiene mpv.
+- ✓ **Histograma** (`MpvWidget.grab_small`): copiaba el fotograma entero parando la ventana, una vez por segundo al reproducir.
+- ✓ Archivos con los que se arranca (doble clic): se abren en cuanto se puede dibujar, sin 200 ms fijos.
+- ✓ La versión de FFmpeg, que pide el registro de custodia, se lee en segundo plano tras arrancar.
+- ✓ Ficha técnica: solo mide las primeras filas de la tabla de fotogramas.
+- ✓ Corregido: «Decodificación por software» salía siempre; se leía una opción de mpv que no existe.
+- **[código]** `tests/test_v0161_fluidez.py`.

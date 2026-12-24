@@ -167,7 +167,7 @@ class Bench:
             try:
                 live = getattr(w.p, "_live", None)  # sin preguntar a mpv: la medida no debe esperar por él
                 path, out = (live.get("path"), live.get("video-out-params")) if live else (w.p.path, w.p.video_out_params)
-                return path == w.state.view_path and out is not None
+                return path == w.state.view_path and out is not None and not (live and w.p.opening())
             except Exception:  # noqa: BLE001
                 return False
         ms, worst = self._pump(seen)

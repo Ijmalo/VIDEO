@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.16.0**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.16.1**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -61,6 +61,7 @@ pip install -r requirements-dev.txt
 python run.py [archivo]
 python -m pytest -q tests
 python run.py --selftest       # comprueba FFmpeg, libmpv y pillow-heif
+python run.py --medir r.json   # mide arranque y fluidez en este equipo (configuración y caso temporales)
 ```
 
 Estructura:

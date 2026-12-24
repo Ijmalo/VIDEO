@@ -510,9 +510,15 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         self._set_enabled(False)
         self._refresh_welcome()
         if initial:
-            QTimer.singleShot(200, lambda: self._open_many([initial] if isinstance(initial, str)
-                                                               else list(initial)))
+            self._open_initial([initial] if isinstance(initial, str) else list(initial), time.monotonic() + 1.0)
         self._install_filters()
+
+    def _open_initial(self, files: list[str], until: float):
+        """Archivos con los que se arranca: en cuanto el visor puede dibujar, sin una espera fija (0.16.1)."""
+        if self.view._ctx is None and time.monotonic() < until and not getattr(self, "_closing", False):
+            QTimer.singleShot(10, self, lambda: self._open_initial(files, until))
+        elif not getattr(self, "_closing", False):
+            self._open_many(files)
 
     def _install_filters(self):
         """Filtros de eventos de toda la aplicación. Van al final, con la ventana ya construida: montarla genera
@@ -724,7 +730,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         # Esperan a que la ventana ya se vea (0.13.5): son varios FFmpeg que competían con el arranque. Si antes se
         # abre un diálogo que los necesita, él mismo los busca.
         QTimer.singleShot(1500, self, lambda: jobs.start(
-            lambda progress=None, cancelled=None: ops.register_hw_presets()))
+            lambda progress=None, cancelled=None: (tools.ffmpeg_version(),  # la pide el registro: sin esperar entonces
+                                                   ops.register_hw_presets())))
         from .services import perf as _perf
         self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)

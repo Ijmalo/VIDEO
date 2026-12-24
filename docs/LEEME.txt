@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.16.0 (prototipo)
+VISOR PERICIAL 0.16.1 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,16 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.16.1
+----------------------
+Versión de velocidad. Hace lo mismo que antes, con menos esperas:
+- ABRIR ARCHIVOS: la imagen aparece antes y la ventana sigue respondiendo mientras se abre.
+- ARRASTRAR LA LÍNEA DE TIEMPO: sin parones y con más imágenes por segundo.
+- EDITAR Y PERICIAL: se pasa de un modo a otro al momento, y el histograma ya no frena la reproducción.
+- ABRIR CON DOBLE CLIC: sin la espera fija del arranque.
+- FICHA TÉCNICA: se abre antes en vídeos largos.
+- CORREGIDO: abajo se leía siempre «Decodificación por software», aunque trabajara la tarjeta gráfica.
 
 Novedades de la 0.16.0
 ----------------------
