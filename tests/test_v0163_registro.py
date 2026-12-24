@@ -59,6 +59,13 @@ def run_job(fn, cancel=False):
     (r"C:\Casos\Juan Pérez\a.mp4: Invalid data found", "….mp4: Invalid data found"),
     ("/home/ana/v.mkv: no", "….mkv: no"),
     (r"\\servidor\casos\Ana\x.mov: no", "….mov: no"),
+    ("Preparando la cámara B (Ana y Juan, cruce.MP4)", "Preparando la cámara B (….MP4)"),
+    ("No se pudo leer accidente_Ana.jpg", "No se pudo leer ….jpg"),
+    ("Input #0, mov, from '/a/b.mp4':\n  Metadata:\n    location        : +40.41-003.70/\n    title           : Ana\n"
+     "  Duration: 00:00:03.00\n  Stream #0:0: Video: h264\nError opening output file",
+     "Input #0, mov, from '….mp4':\n  Metadata:\n  Stream #0:0: Video: h264\n"
+     "Error opening output file"),
+    ("operations.py:12 run", "operations.py:12 run"),
     ("25/1 fps, 1/2 y 16:9", "25/1 fps, 1/2 y 16:9"),
     ("Error while opening encoder", "Error while opening encoder")])
 def test_paths_are_hidden(text, want):

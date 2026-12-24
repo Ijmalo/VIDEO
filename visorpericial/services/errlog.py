@@ -29,6 +29,12 @@ _PATHS = (
     # sin comillas: hasta la última extensión de la línea o, si no la hay, hasta un espacio
     re.compile(r"(?<![\w/\\.])(?:[A-Za-z]:[\\/]|\\\\|/(?=[^\s/]+/)|~/)(?:[^\r\n'\"»:|<>]*(?P<ext>\.\w{1,5})\b|\S+)"))
 
+_MEDIA = (r"\.(?:mp4|m4v|mov|mkv|avi|ts|mts|m2ts|mpe?g|vob|wmv|asf|flv|webm|3gp|mxf|dav|h26[45]|26[45]|g64x?|gif|jpe?g|png|tiff?|bmp|"
+          r"webp|hei[cf]|avif|jxl|jxr|dng|gpr|cr[23]|nef|arw|raw|dcm|wav|mp3|m4a|aac|flac|pdf|csv|gpx|srt|json|txt|zip)\b")
+_NAMES = (re.compile(r"\([^()\r\n]*?(?P<ext>" + _MEDIA + r")\)", re.I),
+          re.compile(r"[^\s'\"«»:|<>()\\/…]+(?P<ext>" + _MEDIA + ")", re.I))
+_TAGS = re.compile(r"^\s+[\w.\-]+\s*: (?!.*(?:Video|Audio|Subtitle|Data): ).*$\n?", re.M)
+
 
 def folder() -> Path:
     from ..paths import config_dir
@@ -40,9 +46,14 @@ def log_path() -> Path:
 
 
 def hide_paths(text: str) -> str:
-    """Quita del texto las rutas (llevan nombres de personas, de casos y de archivos) y deja la extensión."""
+    """Quita del texto las rutas y los nombres de archivo (llevan nombres de personas y de casos) y deja la extensión.
+    También las etiquetas del vídeo que FFmpeg escribe entre sus mensajes: pueden llevar el lugar de la grabación."""
+    if "Metadata:" in text or "Input #" in text or "Output #" in text:
+        text = _TAGS.sub("", text)
     text = _PATHS[0].sub(lambda m: f"{m['q']}…{m['ext'] or ''}{m['e']}", text)
-    return _PATHS[1].sub(lambda m: f"…{m['ext'] or ''}", text)
+    text = _PATHS[1].sub(lambda m: f"…{m['ext'] or ''}", text)
+    text = _NAMES[0].sub(lambda m: f"(…{m['ext']})", text)
+    return _NAMES[1].sub(lambda m: f"…{m['ext']}", text)
 
 
 def _trace(exc: BaseException) -> str:
