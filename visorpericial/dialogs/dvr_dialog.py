@@ -31,6 +31,12 @@ class DvrDialog(QDialog):
             text = f"{what}\n\n{found.advice}"
         elif found.kind == "mp4":
             text = self._repair_text(name, found.details["dano"])
+        elif found.kind == "genetec":
+            text = (f"«{name}» es una grabación de {found.brand}, con vídeo {CODECS[found.codec]} dentro de un envoltorio propio."
+                    f"\n\nEmpieza el {found.start:%d/%m/%Y a las %H:%M:%S} en hora universal (UTC), según el sistema que la grabó."
+                    "\n\nSe puede crear una copia MKV que se ve en cualquier programa. El vídeo y el sonido se copian sin "
+                    "recodificar, con el tiempo de cada imagen, y el original no se modifica.\n\nGenetec no publica cómo es este "
+                    "formato: compruebe la copia con Genetec Video Player antes de aportarla.")
         elif found.kind == "xm":
             text = (f"«{name}» es una grabación de un grabador {found.brand}, con vídeo {CODECS[found.codec]} dentro de un "
                     f"envoltorio propio.\n\nEmpieza el {found.start:%d/%m/%Y a las %H:%M:%S} según el reloj del grabador.\n\n"

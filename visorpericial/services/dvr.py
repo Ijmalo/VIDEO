@@ -39,13 +39,16 @@ _CLOSED = [
      "Este archivo usa un tipo de vídeo de Dahua que FFmpeg todavía no lee (otros .dav de Dahua sí se abren). Use Smart "
      "Player o SmartPSS de Dahua, o pida la grabación exportada en H.264 o H.265."),
 ]
+_GENETEC = ("El programa lee los .g64 de Genetec con vídeo H.264 o H.265, pero no los cifrados ni los .g64x comprimidos. Ábralo con "
+            "Genetec Video Player (para Windows, en la web de Genetec) y guárdelo como MP4 con «File ▸ Save as», o pida que lo "
+            "exporten así.")
 _GENERIC = ("Pida la grabación exportada en MP4 o AVI, o el reproductor del fabricante del grabador. Conserve siempre "
             "el archivo original: es la prueba.")
 
 
 @dataclass
 class Found:
-    kind: str            # «xm», «flujo», «mp4» (sin índice: ver repair.py) o «cerrado»
+    kind: str            # «xm», «genetec», «flujo», «mp4» (sin índice: ver repair.py) o «cerrado»
     brand: str
     codec: str = ""      # h264 / hevc / m4v
     offset: int = 0
@@ -232,9 +235,17 @@ def inspect(path: str, info: dict | None) -> Found | None:
             return None
         with open(path, "rb") as fh:
             head = fh.read(4096)
-            if ok and b"\0\0\1" not in head:
+            if ok and b"\0\0\1" not in head and not head.startswith(b"Genetec"):
                 return None
             with mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ) as d:
+                if not ok or head.startswith(b"Genetec"):
+                    from . import genetec
+                    g = genetec.inspect(d)
+                    if g:
+                        return Found("genetec", "Genetec Security Center", g.codec, g.start, start=g.first)
+                    if head.startswith(b"Genetec") or path.lower().endswith((".g64", ".g64x")):
+                        return Found("cerrado", "Genetec Security Center",
+                                     advice=_GENETEC + " Conserve siempre el archivo original: es la prueba.")
                 xm_head = head[:3] == b"\0\0\1" and head[3] in (0xFC, 0xFD)
                 if xm_head or not ok:
                     xm = _find_xm(d)
@@ -284,6 +295,9 @@ def convert(path: str, out: Path, found: Found, fps: float | None = None, progre
     from .. import operations as ops
     if found.kind == "xm":
         return _convert_xm(path, out, found, fps, progress, cancelled)
+    if found.kind == "genetec":
+        from . import genetec
+        return genetec.convert(path, out, found, progress, cancelled)
     if found.kind != "flujo":
         raise RuntimeError(found.advice or _GENERIC)
     rate = fps or found.fps or 25.0

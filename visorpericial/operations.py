@@ -3,6 +3,7 @@ todas las salidas van a archivos nuevos en la carpeta del caso."""
 from __future__ import annotations
 
 import contextvars
+import io
 import os
 import subprocess
 import threading
@@ -1691,8 +1692,14 @@ def open_image(path: str, half_size_over: int = 0):
             import rawpy
         except Exception as e:
             raise RuntimeError("Falta el módulo rawpy para abrir fotos RAW") from e
+        from .services import vc5
         try:
-            with rawpy.imread(path) as raw:
+            # los .GPR de GoPro llevan una compresión que LibRaw no conoce: se le da ya descomprimido (0.16.0)
+            data = io.BytesIO(vc5.to_dng(path)) if vc5.is_vc5(path) else path
+        except vc5.NotVC5 as e:
+            return _raw_preview(path, e)
+        try:
+            with rawpy.imread(data) as raw:
                 half = bool(half_size_over) and raw.sizes.width * raw.sizes.height > half_size_over
                 rgb = raw.postprocess(use_camera_wb=True, no_auto_bright=True, output_bps=8, half_size=half)
         except rawpy.LibRawError as e:

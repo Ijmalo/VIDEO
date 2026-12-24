@@ -69,7 +69,7 @@ def real_container(fmt: dict) -> str:
 
 
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".avi", ".mts", ".m2ts", ".ts", ".mpg", ".mpeg", ".wmv", ".asf", ".flv",
-              ".webm", ".3gp", ".m4v", ".dav", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".mjpg",
+              ".webm", ".3gp", ".m4v", ".dav", ".g64", ".g64x", ".264", ".h264", ".265", ".h265", ".hevc", ".mjpeg", ".mjpg",
               ".vob", ".mxf", ".ogv", ".dv", ".rm", ".rmvb", ".y4m",
               # cámaras de vídeo, de acción, 360° y drones (son MP4, MPEG o TS con otra extensión)
               ".mod", ".tod", ".insv", ".lrv", ".360", ".lrf", ".3g2", ".3gpp", ".m2v", ".mpv", ".m1v", ".m2t", ".m2p",
