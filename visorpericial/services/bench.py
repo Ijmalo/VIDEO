@@ -165,7 +165,9 @@ class Bench:
 
         def seen():
             try:
-                return w.p.path == w.state.view_path and w.p.video_out_params is not None
+                live = getattr(w.p, "_live", None)  # sin preguntar a mpv: la medida no debe esperar por él
+                path, out = (live.get("path"), live.get("video-out-params")) if live else (w.p.path, w.p.video_out_params)
+                return path == w.state.view_path and out is not None
             except Exception:  # noqa: BLE001
                 return False
         ms, worst = self._pump(seen)
@@ -196,6 +198,11 @@ class Bench:
             self._open(f)
             self._rest(1.5)
             res["video"].append(self._video(f))
+            w.set_ui_mode("pericial")
+            self._rest(1.5)
+            res["video"][-1]["reproducir_en_pericial"] = self._play()
+            w.set_ui_mode("ver")
+            self._rest(0.5)
         ui = res["ventana_ms"] = {}
         for mode in ("editar", "pericial", "ver", "pericial"):
             ui[f"modo {mode}"] = round(self._do(lambda m=mode: w.set_ui_mode(m)), 1)
@@ -230,7 +237,11 @@ class Bench:
         def land(fn, timeout=4.0):
             t = time.perf_counter()
             fn()
-            ms, worst = self._pump(lambda: self.settled > t and self.paint > self.settled, timeout)
+            ms, worst = self._pump(lambda: self.settled > t, timeout)
+            if ms is not None:
+                now = time.perf_counter()
+                w.view.update()
+                ms += self._pump(lambda: self.paint >= now, 1)[0] or 0.0
             return ms, worst
         seeks = [land(lambda: w.seek_now(rnd.choice(times)))[0] for _ in range(20)]
         out["salto_exacto_ms"] = _stats([x for x in seeks if x is not None])
@@ -258,13 +269,21 @@ class Bench:
                     v.append(ms)
                 self._rest(0.03)
             out[name] = _stats(v)
+        out["reproducir"] = self._play()
+        return out
+
+    def _play(self) -> dict:
+        w = self.w
         w.seek_now(0.0)
         self._rest(0.6)
         a = (w.p.frame_drop_count or 0, w.p.decoder_frame_drop_count or 0)
         w.p.pause = False
+        c0, t0 = time.thread_time(), time.perf_counter()
         gap = self._rest(5.0)
-        out["reproducir"] = {"paron_ms": round(gap, 1), "descartados_al_mostrar": (w.p.frame_drop_count or 0) - a[0],
-                             "descartados_al_decodificar": (w.p.decoder_frame_drop_count or 0) - a[1],
-                             "decodificador": w.p.hwdec_current or "procesador"}
+        busy = 100 * (time.thread_time() - c0) / (time.perf_counter() - t0)
+        out = {"paron_ms": round(gap, 1), "ventana_ocupada_pct": round(busy, 1),
+               "descartados_al_mostrar": (w.p.frame_drop_count or 0) - a[0],
+               "descartados_al_decodificar": (w.p.decoder_frame_drop_count or 0) - a[1],
+               "decodificador": w.p.hwdec_current or "procesador"}
         w.p.pause = True
         return out

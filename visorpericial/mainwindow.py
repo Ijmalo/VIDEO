@@ -1767,7 +1767,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         self._hist_src = HistogramPanel(self)
         self._hist_src.hide()
         self.levels_hist = LevelsHistogram(self._hist_src._grab, self.lv_black, self.lv_white,
-                                           self.sliders["gamma"], w)
+                                           self.sliders["gamma"], w, self._hist_src._request)
         lay.insertWidget(hist_pos, self.levels_hist)
         # Negro y Blanco no pueden cruzarse: siempre queda al menos un 5 % entre ellos
         self.lv_black.valueChanged.connect(lambda v: self.lv_white.value() < v + 5 and self.lv_white.setValue(v + 5))
@@ -7625,7 +7625,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
     def hw_status(self) -> dict:
         """Qué está acelerado ahora mismo."""
         try:
-            cur = str(self.p["hwdec-current"] or "")
+            cur = str(self.p.hwdec_current or "")  # p["…"] lee la opción, que no existe: siempre decía «por software»
         except Exception:
             cur = ""
         base = cur.replace("-copy", "")

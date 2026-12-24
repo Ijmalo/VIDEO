@@ -6,6 +6,7 @@ dos dedos en vertical para ampliar (como la rueda), en horizontal para pasar fot
 from __future__ import annotations
 
 import math
+import time
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QOpenGLContext, QPainter, QPen
@@ -36,6 +37,102 @@ def _get_proc_address(_ctx, name):
 _proc_fn = mpv.MpvGlGetProcAddressFn(_get_proc_address)
 
 
+class Player(mpv.MPV):
+    """mpv sin esperas en la ventana (0.16.1).
+
+    Preguntar o cambiar algo en mpv espera a que su hilo lo atienda, y mientras abre un archivo o salta no atiende: la
+    ventana se quedaba parada un par de décimas en cada apertura. mpv avisa por su cuenta de lo que se consulta a menudo
+    (LIVE) y aquí se contesta con lo último avisado, sin esperar, mientras salta o reproduce. Mientras abre un archivo, lo que
+    depende de él todavía no se sabe (None), y lo que se cambia (SOFT) se manda sin esperar respuesta.
+
+    En pausa se pregunta como siempre: el fotograma que se exporta o se mide es exactamente el que tiene mpv.
+
+    `_live` solo lo escriben los avisos: mpv no repite un valor que ya envió, y tocarlo aquí lo dejaría mal para siempre."""
+    LIVE = ("time-pos", "pause", "duration", "eof-reached", "path", "demuxer-start-time", "hwdec-current", "video-out-params",
+            "video-params")
+    SOFT = {"pause", "volume", "mute", "speed", "video-aspect-override", "vf", "deinterlace", "hr-seek-framedrop",
+            "demuxer-max-back-bytes", "video-zoom", "video-pan-x", "video-pan-y", "video-rotate"}
+    KEPT = {"video-aspect-override", "vf"}  # solo los cambia el programa: si no varían, no se mandan otra vez
+    OPENING = 5.0  # segundos: si un archivo tarda más en abrirse, se vuelve a preguntar a mpv
+    SEEKING = 0.6
+    SETTLE = 0.1   # tras abrir, saltar o cambiar la pausa se pregunta: el aviso puede estar de camino
+
+    def __init__(self, *a, **k):
+        super().__setattr__("_live", None)
+        super().__init__(*a, **k)
+        self._opening = self._seeking = self._direct = 0.0  # hasta cuándo dura cada situación
+        self._loaded = False
+        self._sent: dict = {}
+        self._soft: dict = {}
+        self._live = {}
+        self.register_event_callback(self._note_event)
+        for name in self.LIVE:
+            self.observe_property(name, self._note)
+
+    def _note(self, name, value):
+        self._live[name] = value  # hilo de mpv: solo se guarda
+
+    def _note_event(self, ev):
+        kind = ev.event_id.value
+        if kind == mpv.MpvEventID.START_FILE:
+            self._loaded = False
+        elif kind == mpv.MpvEventID.FILE_LOADED:
+            self._loaded = True
+        elif kind == mpv.MpvEventID.PLAYBACK_RESTART:
+            self._direct = time.monotonic() + self.SETTLE
+            self._seeking = 0.0
+            if self._loaded:  # si no, es de un salto en el archivo anterior
+                self._opening = 0.0
+
+    def opening(self) -> bool:
+        return time.monotonic() < self._opening
+
+    def loadfile(self, *a, **k):
+        self._loaded = False
+        self._soft.clear()
+        self._opening = time.monotonic() + self.OPENING
+        super().loadfile(*a, **k)
+
+    def _get_property(self, name, *a, **k):
+        live = self._live
+        if live:
+            now = time.monotonic()
+            if now < self._opening:
+                key = name.removeprefix("options/")
+                if key in self._soft:
+                    return self._soft[key]
+                if name in live:
+                    self.check_core_alive()
+                    return live[name] if name == "pause" else None
+            elif name in live and (now < self._seeking or (now >= self._direct and live.get("pause") is False)):
+                self.check_core_alive()
+                return live[name]
+        return super()._get_property(name, *a, **k)
+
+    def _set_property(self, name, value):
+        if self._live is None:
+            return super()._set_property(name, value)
+        key = name.removeprefix("options/")
+        if key in self.KEPT and self._sent.get(key) == value:
+            return None
+        if key in self.SOFT and self.opening():
+            self.command_async("set", key, mpv._mpv_coax_proptype(value).decode())
+            self._soft[key] = value
+        else:
+            super()._set_property(name, value)
+        if key in self.KEPT:
+            self._sent[key] = value
+        self._direct = time.monotonic() + self.SETTLE
+        return None
+
+    def command_async(self, name, *args, **k):
+        if name == "set" and args and args[0] in self.KEPT:
+            self._sent[args[0]] = args[1]
+        elif name == "seek":
+            self._seeking = time.monotonic() + self.SEEKING
+        return super().command_async(name, *args, **k)
+
+
 class MpvWidget(QOpenGLWidget):
     _updateRequested = Signal()
     zoomChanged = Signal(float)
@@ -43,6 +140,7 @@ class MpvWidget(QOpenGLWidget):
     fileDropped = Signal(str)
     magnifierChanged = Signal(bool)
     _frameGrabbed = Signal(object)
+    _smallGrabbed = Signal(object, object)
     seekSettled = Signal()  # mpv terminó un salto y ya muestra el fotograma
     pauseChanged = Signal()  # reproducir ⇄ pausa (por cualquier vía: tecla, lanzadera, final del vídeo)
     swipeStep = Signal(int)  # trackpad: deslizar dos dedos en horizontal sin zoom (+1 siguiente, -1 anterior)
@@ -56,7 +154,7 @@ class MpvWidget(QOpenGLWidget):
         self.setAcceptDrops(True)
         import os
         debug = bool(os.environ.get("VISOR_DEBUG"))
-        self.player = mpv.MPV(
+        self.player = Player(
             log_handler=(lambda lvl, comp, msg: print(f"[mpv {lvl}] {comp}: {msg.rstrip()}")) if debug else None,
             vo="libmpv", keep_open="always", idle="yes", hr_seek="yes", hr_seek_framedrop="yes",
             image_display_duration="inf", osc="no", input_default_bindings="no", input_vo_keyboard="no",
@@ -97,6 +195,7 @@ class MpvWidget(QOpenGLWidget):
         self._mag_pending = False
         self._mag_pos: QPointF | None = None
         self._frameGrabbed.connect(self._on_frame_grabbed, Qt.QueuedConnection)
+        self._smallGrabbed.connect(lambda done, img: done(img), Qt.QueuedConnection)
         self._mag_timer = QTimer(self)
         self._mag_timer.setInterval(150)
         self._mag_timer.timeout.connect(self._mag_tick)
@@ -287,6 +386,20 @@ class MpvWidget(QOpenGLWidget):
         w, h, stride = int(res["w"]), int(res["h"]), int(res["stride"])
         self._mag_img = QImage(res["data"], w, h, stride, QImage.Format_RGB32).copy()
         self.update()
+
+    def grab_small(self, done, side: int = 320):
+        """Pide el fotograma visible reducido, sin esperar: `done(imagen)` se llama después en la ventana (None si no se
+        pudo). La copia entera (33 MB en 4K) y la reducción se hacen en el hilo de mpv (0.16.1)."""
+        def got(err, res):
+            img = None
+            if not err and res and res.get("format") == "bgr0":
+                img = QImage(res["data"], int(res["w"]), int(res["h"]), int(res["stride"]), QImage.Format_RGB32).scaled(
+                    side, side, Qt.KeepAspectRatio, Qt.FastTransformation).convertToFormat(QImage.Format_RGB888)
+            try:
+                self._smallGrabbed.emit(done, img)
+            except RuntimeError:
+                pass  # el visor ya se cerró
+        self.player.command_async("screenshot-raw", "video", callback=got)
 
     def grab_current_frame(self) -> QImage | None:
         """Copia del fotograma visible a resolución original (con los filtros activos)."""
