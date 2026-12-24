@@ -790,3 +790,19 @@ menos el arranque (2,5 → 2,4 s desde fuera), y casi todo ese tiempo era crear 
 - ✓ **Corregido**: en Windows la memoria del diagnóstico salía siempre 0 (identificador del proceso cortado a 32 bits).
 - ✓ GitHub pasa ahora las pruebas también en Windows x64, con el FFmpeg y la libmpv que lleva el paquete.
 - **[código]** `tests/test_v0162_arranque.py`.
+
+Medido en el Windows de Lucas con el programa empaquetado (medianas de 3 a 5 pasadas alternadas):
+
+| Medida | 0.16.0 | 0.16.2 |
+|---|---|---|
+| Ventana a la vista | 2255 ms | 1820 ms |
+| Abrir un vídeo 1080p / 4K | 678 / 1453 ms | 570 / 1107 ms |
+| Ver una foto de 12 MP (mirando los píxeles) | 510 ms | 293 ms |
+| Mayor parón al arrastrar, 1080p / 4K | 251 / 203 ms | 42 / 38 ms |
+| Pasar a Editar | 817 ms | 196 ms |
+| Abrir la ficha técnica | 1167 ms | 735 ms |
+
+Sin mejora clara: saltos exactos y fotogramas descartados al reproducir 4K. Recorrido por todos los botones: 163 pasos, 1225
+archivos, 0 problemas.
+
+Pendiente: `--medir` deja su carpeta temporal con `settings.ini`, y con la 0.16.0 daba una foto por vista antes de tiempo.

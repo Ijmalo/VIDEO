@@ -92,7 +92,7 @@ def test_key_before_without_index(tmp_path):
 
 # ------------------------------------------------------------------ tramos
 @pytest.mark.parametrize("audio", ["preset", "copy"])
-@pytest.mark.parametrize("name", ["a.mp4", "a.ts", "a.mpg", "a.mkv", "b.avi"])
+@pytest.mark.parametrize("name", ["a.mp4", "a.ts", "a.mpg", "a.vob", "a.mkv", "b.avi"])
 def test_encoded_range_is_exact_and_in_sync(src, tmp_path, name, audio):
     idx, out = index(src / name), tmp_path / "o.mkv"
     preset = next(k for k in ops.ENCODE_PRESETS if k.startswith("H.264 alta"))
