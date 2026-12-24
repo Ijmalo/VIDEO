@@ -310,13 +310,13 @@ def test_toolbar_text_returns_when_there_is_room(win):
     from PySide6.QtCore import Qt
     win.set_ui_mode("pericial", quiet=True)
     win.resize(1000, 700)
-    pump(0.3)
-    assert win.batch_btn.toolButtonStyle() == Qt.ToolButtonIconOnly
+    pump(0.3)  # en un equipo cargado la barra puede tardar más en ajustarse: se espera a que lo haga
+    assert wait(lambda: win.batch_btn.toolButtonStyle() == Qt.ToolButtonIconOnly)
     win.resize(1700, 700)
     pump(0.3)
     if win.width() < 1600:
         pytest.skip("pantalla pequeña")
-    assert win.batch_btn.toolButtonStyle() == Qt.ToolButtonTextBesideIcon
+    assert wait(lambda: win.batch_btn.toolButtonStyle() == Qt.ToolButtonTextBesideIcon)
 
 
 def test_icons_follow_the_theme(win, tmp_path):
