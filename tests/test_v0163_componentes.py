@@ -95,9 +95,24 @@ def test_everything_has_a_fixed_version():
     assert set(real["windows"]) == {"libmpv", "ffmpeg", "exiftool"}
     for c in real["windows"].values():
         assert re.fullmatch(r"[0-9a-f]{64}", c["sha256"]) and c["version"] and "latest" not in c["url"]
+    assert set(real["macos"]) == {"todo", "exiftool"} and all(c["sha256"] for c in real["macos"].values())
+    assert real["macos"]["exiftool"]["version"] == real["windows"]["exiftool"]["version"]
     pins = (ROOT / "packaging" / "versiones.txt").read_text(encoding="utf-8").lower()
     for line in (ROOT / "requirements.txt").read_text().split():
         assert re.search(rf"^{re.escape(re.split('[<>=,]', line)[0].lower())}==\d", pins, re.M), line
     ci = (ROOT / ".github" / "workflows" / "build.yml").read_text(encoding="utf-8")
     assert ci.count("pip install") == ci.count("-c packaging/versiones.txt") == 4
     assert "releases?per_page" not in (ROOT / "scripts" / "fetch_tools_windows.ps1").read_text(encoding="utf-8")
+
+
+def test_mac_package_has_exiftool_where_it_is_looked_for(tmp_path, monkeypatch):
+    """En el Mac iba dentro, pero en una subcarpeta en la que la aplicación no miraba."""
+    from visorpericial import paths
+    script = (ROOT / "scripts" / "fetch_tools_macos.sh").read_text(encoding="utf-8")
+    assert 'cp -R "$WORK/exif/exiftool" "$WORK/exif/lib" "$DEST/exiftool/"' in script
+    assert script.count("add_exiftool") == 3 and "brew --prefix exiftool" not in script
+    (tmp_path / "exiftool").mkdir()
+    (tmp_path / "exiftool" / "exiftool").write_text("")
+    monkeypatch.setattr(paths, "tools_dirs", lambda: [tmp_path])
+    monkeypatch.setattr(paths, "IS_WIN", False)
+    assert paths.find_exiftool()[-1] == str(tmp_path / "exiftool" / "exiftool")

@@ -83,7 +83,14 @@ def selftest(dest: str | None) -> int:
     res["hdr"] = has_filter("zscale") and has_filter("tonemap")  # color de los fotogramas de vídeos HDR
     ok &= res["hdr"]
     res["exiftool"] = find_exiftool() and tools.exiftool_version()
-    from pathlib import Path
+    if getattr(sys, "frozen", False):
+        # todo ha de ser lo que va dentro: en el equipo que compila están también instalados, y en el Mac se daba por
+        # bueno un exiftool que en el paquete no se encontraba (0.16.3)
+        own = [d.resolve() for d in tools_dirs()]
+        used = {"ffmpeg": tools.ffmpeg(), "ffprobe": tools.ffprobe(), "exiftool": (find_exiftool() or [""])[-1]}
+        res["no_incluidos"] = [k for k, p in used.items() if not p or not any(
+            Path(p).resolve().is_relative_to(d) for d in own)]
+        ok &= bool(res["exiftool"]) and not res["no_incluidos"]
     icons = Path(__file__).resolve().parent / "icons"
     res["icons"] = len(list(icons.glob("*.svg")))
     res["app_icon"] = (icons / "app.png").is_file()

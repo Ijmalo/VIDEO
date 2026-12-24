@@ -22,9 +22,15 @@
   "macos": {
     "todo": {
       "archivo": "componentes-mac-arm64-1.tar.gz",
-      "version": "FFmpeg 9.1, libmpv 0.42.0, ExifTool 13.68",
+      "version": "FFmpeg 9.1, libmpv 0.42.0",
       "sha256": "1a8fffe3596e8baf6119bcae835f78614fff5c45afb3ddb019365be3bda368cd",
       "url": ""
+    },
+    "exiftool": {
+      "archivo": "Image-ExifTool-13.71.tar.gz",
+      "version": "13.71",
+      "sha256": "1311af6c025f3bb998a73c874a29df5684e99b2aa2f6c6cac975fa5d287bff85",
+      "url": "https://sourceforge.net/projects/exiftool/files/Image-ExifTool-13.71.tar.gz/download"
     }
   }
 }

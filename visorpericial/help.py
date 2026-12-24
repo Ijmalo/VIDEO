@@ -359,6 +359,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      podían llevar otro fotograma en lugar del último pedido, sin avisar, y en MP4 o MKV otros programas podían mostrar los
      fotogramas en otro orden. Ahora están todos y cada uno en su momento. <b>Si hizo copias o recortes sin recodificar de un
      AVI con una versión anterior, repítalos.</b></li>
+     <li><b>Corregido en el Mac</b>: ExifTool iba incluido, pero la aplicación no lo encontraba. Sin él faltaban los metadatos
+     completos (EXIF, GPS), los datos de la cámara y la limpieza completa de metadatos. En Windows no pasaba.</li>
      <li><b>Registro de errores</b> (menú Ayuda): si algo falla o el programa se cierra de golpe, queda anotado con el detalle,
      sin rutas ni nombres de archivos, para poder enviarlo.</li>
      <li><b>Aviso si una exportación no avanza</b>: abajo se lee desde cuándo está parada, y usted decide si espera o la

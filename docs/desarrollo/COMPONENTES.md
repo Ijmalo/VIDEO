@@ -5,7 +5,8 @@ Desde la 0.16.3 todas las compilaciones llevan exactamente los mismos componente
 | Qué | Dónde se fija |
 |---|---|
 | FFmpeg, libmpv (el visor de vídeo) y ExifTool de Windows | `packaging/componentes.json`, con su huella SHA-256 |
-| Los mismos del Mac (Apple Silicon) | `packaging/componentes.json`: un solo archivo con el conjunto ya preparado |
+| FFmpeg y libmpv del Mac (Apple Silicon) | `packaging/componentes.json`: un solo archivo con el conjunto ya preparado |
+| ExifTool del Mac | `packaging/componentes.json`: el oficial, en Perl, de la misma versión que el de Windows |
 | Bibliotecas de Python (Qt, Pillow, NumPy…) y PyInstaller | `packaging/versiones.txt` |
 
 Antes se bajaba lo último de cada día. Dos compilaciones del mismo código podían llevar un FFmpeg distinto, y la 9.1

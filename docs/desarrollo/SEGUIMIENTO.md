@@ -828,5 +828,8 @@ Pendiente: `--medir` deja su carpeta temporal con `settings.ini` (hecho en la 0.
   mira si cambian los fotogramas, el tiempo o el tamaño. A los 2 minutos se avisa una vez y se ve abajo y en el Centro de
   tareas. No se cancela sola: hay pasos lentos que no dan señales.
 - ✓ **Componentes con versión fija** y huella comprobada, con copia propia: [COMPONENTES.md](COMPONENTES.md).
+- ✓ **Corregido, importante en el Mac: ExifTool iba dentro, pero no se encontraba** (estaba en `exiftool/bin`, y sin sus módulos).
+  La comprobación del paquete lo daba por bueno porque usaba el que hay instalado en el equipo que compila. Ahora va el oficial,
+  y la comprobación exige que FFmpeg, ffprobe y ExifTool sean los de dentro. En Windows no pasaba.
 - ✓ `--medir` ya no deja su carpeta temporal.
 - **[código]** `tests/test_v0163_avi.py`, `test_v0163_registro.py`, `test_v0163_componentes.py`.
