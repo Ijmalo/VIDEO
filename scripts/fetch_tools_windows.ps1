@@ -9,10 +9,14 @@ $headers = @{ "User-Agent" = "visorpericial-build" }
 if ($env:GITHUB_TOKEN) { $headers["Authorization"] = "Bearer $env:GITHUB_TOKEN" }
 
 function Get-Asset($repo, $pattern) {
-    $rels = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=5"
-    foreach ($r in $rels) {
-        $a = $r.assets | Where-Object { $_.name -match $pattern } | Sort-Object name -Descending | Select-Object -First 1
-        if ($a) { return $a }
+    # BtbN vacía su publicación «latest» mientras sube la compilación del día: se reintenta unos minutos (0.16.2)
+    foreach ($try in 1..5) {
+        $rels = Invoke-RestMethod -Headers $headers -Uri "https://api.github.com/repos/$repo/releases?per_page=10"
+        foreach ($r in $rels) {
+            $a = $r.assets | Where-Object { $_.name -match $pattern } | Sort-Object name -Descending | Select-Object -First 1
+            if ($a) { return $a }
+        }
+        if ($try -lt 5) { Write-Host "Aún no está $pattern en $repo; se reintenta"; Start-Sleep -Seconds 60 }
     }
     throw "No se encontró $pattern en $repo"
 }
@@ -26,7 +30,7 @@ Invoke-WebRequest -Headers $headers -Uri $mpv.browser_download_url -OutFile $mpv
 Copy-Item (Get-ChildItem -Recurse "$tmp\mpv" -Filter "libmpv-2.dll" | Select-Object -First 1).FullName $Dest
 
 # --- FFmpeg (BtbN, rama estable más reciente, GPL)
-$ff = Get-Asset "BtbN/FFmpeg-Builds" '^ffmpeg-n\d+\.\d+-latest-win64-gpl-\d+\.\d+\.zip$'
+$ff = Get-Asset "BtbN/FFmpeg-Builds" '^ffmpeg-n\d+\.\d+[\w.-]*-win64-gpl-\d+\.\d+\.zip$'  # «latest» o la fechada
 Write-Host "FFmpeg: $($ff.name)"
 $ffzip = Join-Path $tmp $ff.name
 Invoke-WebRequest -Headers $headers -Uri $ff.browser_download_url -OutFile $ffzip
