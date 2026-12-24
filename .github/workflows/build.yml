@@ -38,7 +38,10 @@ jobs:
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./scripts/fetch_tools_windows.ps1 -Dest vendor/tools
+        run: |
+          ./scripts/fetch_tools_windows.ps1 -Dest vendor/tools
+          $ff = Get-ChildItem vendor/tools -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $ff.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
       - name: Pruebas (archivo a archivo, para que un atasco no tape las demás)
         shell: bash
         run: |

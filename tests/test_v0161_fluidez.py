@@ -137,3 +137,20 @@ def test_measure_never_touches_the_users_settings(tmp_path, monkeypatch):
         bench.ON = False
         bench.MARKS.clear()
     assert bench.prepare(["x", "v.mp4"]) is None
+
+
+def test_memory_is_measured_on_this_system():
+    """En Windows salía siempre 0 (identificador del proceso cortado a 32 bits) y el diagnóstico no servía."""
+    from visorpericial.services.diag import memory_mib
+    assert (memory_mib()[0] or 0) > 5
+
+
+def test_each_icon_is_read_once(monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    from visorpericial.ui import theme
+    _app = QApplication.instance() or QApplication([])
+    theme._svg.cache_clear()
+    for color in ("#123456", "#654321"):
+        for px in (15, 31):
+            assert not theme._pixmap("check", color, px).isNull()
+    assert theme._svg.cache_info().misses == 1

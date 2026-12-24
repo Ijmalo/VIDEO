@@ -64,6 +64,24 @@ def process_started() -> float | None:
         return None
 
 
+def _emulated() -> str | None:
+    """Procesador real cuando Windows está traduciendo el programa (x64 en un equipo ARM); None si no traduce."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        k = ctypes.WinDLL("kernel32")
+        k.GetCurrentProcess.restype = wintypes.HANDLE
+        k.IsWow64Process2.argtypes = [wintypes.HANDLE, ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.USHORT)]
+        guest, host = wintypes.USHORT(), wintypes.USHORT()
+        if not k.IsWow64Process2(k.GetCurrentProcess(), ctypes.byref(guest), ctypes.byref(host)):
+            return None
+        return "ARM64" if host.value == 0xAA64 and platform.machine().upper() != "ARM64" else None
+    except Exception:  # noqa: BLE001 — Windows antiguos no lo tienen
+        return None
+
+
 def _stats(v: list[float]) -> dict | None:
     if not v:
         return None
@@ -182,7 +200,7 @@ class Bench:
         from .diag import memory_mib
         w, res = self.w, self.res
         res["equipo"] = {"sistema": f"{platform.system()} {platform.release()}", "procesador": platform.machine(),
-                         "nucleos": os.cpu_count(), "emulado": os.environ.get("PROCESSOR_ARCHITEW6432") or None}
+                         "nucleos": os.cpu_count(), "emulado": _emulated()}
         res["paron_tras_arrancar_ms"] = round(self._rest(2.0), 1)
         res["dibujo"] = str(getattr(w.view, "gl_renderer", ""))
         files = self.files or _samples(self.work)

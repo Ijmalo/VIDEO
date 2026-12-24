@@ -91,9 +91,15 @@ def current_theme() -> str:
     return _current["name"]
 
 
+@lru_cache(maxsize=256)
+def _svg(name: str) -> str:
+    """Cada dibujo se lee del disco una sola vez, aunque se pinte en varios colores y tamaños (0.16.1)."""
+    return (ICON_DIR / f"{name}.svg").read_text(encoding="utf-8")
+
+
 @lru_cache(maxsize=512)
 def _pixmap(name: str, color: str, px: int) -> QPixmap:
-    svg = (ICON_DIR / f"{name}.svg").read_text(encoding="utf-8").replace("currentColor", color)
+    svg = _svg(name).replace("currentColor", color)
     r = QSvgRenderer(QByteArray(svg.encode("utf-8")))
     pm = QPixmap(px, px)
     pm.fill(Qt.transparent)
