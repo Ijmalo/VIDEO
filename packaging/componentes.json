@@ -22,8 +22,8 @@
   "macos": {
     "todo": {
       "archivo": "componentes-mac-arm64-1.tar.gz",
-      "version": "",
-      "sha256": "",
+      "version": "FFmpeg 9.1, libmpv 0.42.0, ExifTool 13.68",
+      "sha256": "1a8fffe3596e8baf6119bcae835f78614fff5c45afb3ddb019365be3bda368cd",
       "url": ""
     }
   }
