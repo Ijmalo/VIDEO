@@ -107,3 +107,80 @@ class F16Mixin:
                       salidas=ops.outputs_with_hash([dest]),
                       detalles={**dict(telemetry.summary(tel)), "tiempos_del_archivo": tel.exact, "notas": tel.notes})
         toast(self, "Datos de la cámara guardados", Path(dest).name, folder=str(Path(dest).parent))
+
+    # ================================================================== momentos con movimiento
+    def find_motion(self):
+        """Analizar ▸ Buscar momentos con movimiento (services/motion.py)."""
+        from PySide6.QtWidgets import QDialog
+
+        from .dialogs.motion_dialog import MotionDialog, MotionOptions
+        from .services import motion
+        if not self._need_video():
+            return
+        path, src, dur = self.state.path, self.state.source(), self.duration_seconds()
+        zone = self.view.visible_video_rect() if self.view.visible_fraction() else None
+        opts = MotionOptions(self, dur, zone is not None)
+        if opts.exec() != QDialog.Accepted:
+            return
+        zone = zone if opts.zone.isChecked() else None
+        fast = bool(opts.mode.currentData())
+        vs = media.main_video_stream(self.state.info or {}) or {}
+
+        def done(act):
+            if self.state.path != path:
+                return
+            old = getattr(self, "_motion_dlg", None)
+            if old is not None:
+                old.close()
+            dlg = self._motion_dlg = MotionDialog(self, act, path)
+            dlg.destroyed.connect(lambda *_: setattr(self, "_motion_dlg", None)
+                                  if getattr(self, "_motion_dlg", None) is dlg else None)
+            self.case.log("Búsqueda de movimiento", entrada=path, entrada_sha256=src.sha256 or self.sha_of(path), detalles={
+                "busqueda": "rápida (fotogramas clave)" if fast else f"{act.fps:g} imágenes por segundo",
+                "zona_px": "ancho {}, alto {}, x {}, y {}".format(*zone) if zone else "toda la imagen",
+                "sensibilidad": dlg.level.currentData(),
+                "momentos": [[round(a, 2), round(b, 2)] for a, b in dlg.found[:1000]], "notas": act.notes})
+            dlg.show()
+
+        self.tasks.start("Buscando movimiento", motion.analyze, path, dur, zone, fast, vs.get("index"), on_done=done,
+                         on_fail=lambda m: QMessageBox.warning(self, "Buscar movimiento", m))
+
+    def show_motion(self, path: str, spans: list[tuple[float, float]]):
+        """Los momentos encontrados, en verde en la línea de tiempo y en la lista de eventos."""
+        if self.state.path != path:
+            return
+        self.events = sorted([e for e in self.events if e[2] != "motion"] + [(a, b, "motion") for a, b in spans])
+        self.timeline.set_events([(a, b, self.EVENT_KINDS[k][1]) for a, b, k in self.events])
+
+    def motion_to_markers(self, path: str, spans: list[tuple[float, float]]):
+        from .library.markers import TemporalMarker
+        if self.state.path != path or not spans:
+            return
+        if len(spans) > 200:
+            QMessageBox.information(self, "Marcadores", f"Son {len(spans)} momentos: demasiados para marcarlos todos. Baje la "
+                                    "sensibilidad o búsquelos solo en una zona de la imagen.")
+            return
+        idx, info, sha = self.state.index, self.state.info or {}, self.sha_of(path)
+        have = {round(m.t, 2) for m in self.marker_store.for_path(path)}
+        n = 0
+        for i, (a, b) in enumerate(spans, 1):
+            f = idx.frame_at(a) if len(idx) else None
+            t = idx.times[f] if f is not None else a
+            if round(t, 2) in have:
+                continue
+            self.marker_store.add(TemporalMarker(
+                path=path, t=float(t), ordinal=f, pts=round(t + media.start_time(info), 6), name=f"Movimiento {i}",
+                comment=f"Dura unos {b - a:.0f} s (búsqueda automática)", sha256=sha, sig=self.state.file_sig,
+                exact_index=bool(getattr(idx, "exact", False))))
+            n += 1
+        self.markers_panel.refresh()
+        self._markers_changed()
+        toast(self, f"{n} marcadores añadidos", "Con las teclas . y , se pasa de uno a otro.")
+
+    def motion_to_segments(self, path: str, spans: list[tuple[float, float]]):
+        if self.state.path != path or not spans or not len(self.state.index):
+            return
+        before = len(self.segments)
+        self._set_segments_from_times([(a, b) for a, b, *_ in self._seg_times()] + list(spans))
+        toast(self, f"{len(self.segments) - before} segmentos añadidos",
+              "Están en el panel derecho, en «Varios segmentos». «Exportar…» los guarda sin recodificar.")

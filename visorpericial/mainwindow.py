@@ -2316,6 +2316,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
         an.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "Alt+PgDown")
         an.addAction("Cambio de escena anterior", lambda: self.goto_scene(-1), "Alt+PgUp")
         an.addSeparator()
+        an.addAction("Buscar momentos con movimiento…", self.find_motion)
         an.addAction("Detectar imagen negra", lambda: self.detect_events("black"))
         an.addAction("Detectar imagen congelada", lambda: self.detect_events("freeze"))
         an.addAction("Detectar silencios", lambda: self.detect_events("silence"))
@@ -2405,6 +2406,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
                       "Medir velocidad o tiempo entre dos fotogramas", "Datos de la cámara: velocidad, GPS y hora…",
                       "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
                       "Detectar imagen negra", "Detectar imagen congelada", "Detectar silencios",
+                      "Buscar momentos con movimiento…",
                       "Lista de eventos detectados…", "Congelación siguiente", "Congelación anterior",
                       "Discontinuidad (salto de tiempo) siguiente", "Discontinuidad anterior",
                       "Comparar con otro vídeo…", "Terminar comparación", "Comparar cámaras sincronizadas…",
@@ -7182,7 +7184,7 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
 
     # ================================================================== versión 0.6
     EVENT_KINDS = {"silence": ("Silencio", "#f59e0b"), "black": ("Imagen negra", "#64748b"),
-                   "freeze": ("Imagen congelada", "#ef4444")}
+                   "freeze": ("Imagen congelada", "#ef4444"), "motion": ("Movimiento", "#22a559")}
 
     def _dur(self) -> float | None:
         return media.fnum((self.state.info or {}).get("format", {}).get("duration"))
@@ -7364,7 +7366,8 @@ class MainWindow(QMainWindow, F6Mixin, F7Mixin, F16Mixin):
     def show_events(self):
         if not self.events:
             QMessageBox.information(self, "Eventos", "Todavía no hay eventos detectados. Use Analizar ▸ "
-                                                     "Detectar imagen negra, imagen congelada o silencios.")
+                                                     "Buscar momentos con movimiento, o Detectar imagen negra, imagen "
+                                                     "congelada o silencios.")
             return
         from PySide6.QtWidgets import QListWidget, QListWidgetItem, QVBoxLayout
         dlg = QDialog(self)
