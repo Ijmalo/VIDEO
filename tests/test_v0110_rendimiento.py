@@ -283,15 +283,20 @@ def test_rapid_stepping_probes_only_where_it_stops(win, monkeypatch, audio_clips
         seen.append(path)
         return real(path, *a, **k)
     monkeypatch.setattr(w, "_probe_job", spy)  # la ficha básica (ffprobe) de cada archivo abierto
+    loads = [time.monotonic()]
     for _ in range(5):
         w.file_step(1)
         app.processEvents()
         time.sleep(0.01)
+        loads.append(time.monotonic())
     t0 = time.time()
     while time.time() - t0 < 1.0:
         _pump(app, 5)
     assert w.state.path == str(audio_clips[-1])
-    assert seen and seen[-1] == str(audio_clips[-1]) and len(seen) <= 2
+    # si el equipo va tan cargado que un paso tarda más de lo que se espera (120 ms), ahí uno sí se ha detenido: cuentan
+    # la ficha de ese archivo y la del siguiente (en GitHub pasó una vez, 0.16.3)
+    slow = sum(b - a > 0.1 for a, b in zip(loads, loads[1:]))
+    assert seen and seen[-1] == str(audio_clips[-1]) and len(seen) <= 2 + 2 * slow
     assert w.state.info  # la ficha del archivo final está
 
 
