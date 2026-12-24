@@ -255,6 +255,8 @@ class TaskBar(QWidget):
 
         job = jobs.start(fn, *args, on_done=done, on_fail=fail, on_progress=progress, **kwargs)
         job.title = title
+        from ..services import errlog
+        errlog.doing(title)  # con su nombre a la vista: los trabajos internos no le dirían nada a quien lo lea
         entry = (title, job, prog)
         self.tasks.append(entry)
         self._refresh()

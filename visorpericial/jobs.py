@@ -49,7 +49,6 @@ class Job(QThread):
         from . import tools
         from .services import errlog
         tools.bind_job(self.is_cancelled, self._procs, self._beat)
-        errlog.doing(self.title)
         try:
             res = self._fn(*self._args, progress=self.progress.emit, cancelled=self.is_cancelled, **self._kwargs)
             # Si se canceló pero la función devolvió algo, se entrega igualmente: los lotes devuelven lo que ya

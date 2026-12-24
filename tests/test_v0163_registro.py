@@ -138,6 +138,18 @@ def test_sudden_close_is_noted_next_time(folder):
     assert errlog.read() == txt, "tras un cierre normal no se anota nada"
 
 
+def test_last_thing_done_is_the_task_the_user_saw(monkeypatch):
+    """Salía el nombre interno de un trabajo de fondo («_warm_up»)."""
+    from visorpericial.ui import feedback
+    said = []
+    monkeypatch.setattr(errlog, "doing", said.append)
+    run_job(lambda progress=None, cancelled=None: None)
+    bar, end = feedback.TaskBar(), []
+    bar.start("Recodificando", lambda progress=None, cancelled=None: 1, on_done=end.append)
+    until(lambda: bool(end))
+    assert said == ["Recodificando"]
+
+
 def test_running_program_is_not_taken_for_a_crash(folder):
     """Con dos ventanas abiertas, la segunda no acusa a la primera."""
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
