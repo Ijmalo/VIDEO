@@ -50,6 +50,9 @@ class Toast(QFrame):
         self.label.setTextFormat(Qt.PlainText)  # nombres de archivo con < o & se ven tal cual
         full = title + (" · " + first if first else "")
         avail = min(420, max(240, (parent.width() if parent is not None else 800) // 3))
+        f = self.label.font()
+        f.setPixelSize(theme.FONT_M)  # se mide con la letra con la que se verá (antes del estilo aún tiene otra)
+        self.label.setFont(f)
         fm = self.label.fontMetrics()
         if level in ("warn", "alert") and fm.horizontalAdvance(full) > avail:
             room = Qt.TextWordWrap

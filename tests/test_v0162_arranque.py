@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from test_v0134_fallos import qtbot_app, win  # noqa: F401
+
 from visorpericial import tools
 
 FF = tools.ffmpeg()
@@ -87,3 +89,40 @@ def test_a_new_case_is_noted_with_its_opening_time_even_if_later(tmp_path):
     assert len(case.entries()) == 2
     assert len(CaseFolder(tmp_path / "otro").entries()) == 1
     assert len(CaseFolder(tmp_path / "tercero", later=True).entries()) == 1
+
+
+# Lo que tiene Segoe UI, la letra de Windows, además del latín, griego y cirílico. Un símbolo que no esté obliga a cargar
+# todas las letras instaladas: medio segundo de arranque por «▾» y «⋯».
+IN_SEGOE = set("–—‘’“”„†‡•…‰′″‹›⁄€ℓ№™Ω←↑→↓↔↕∂∆∏∑−√∞∫≈≠≤≥■□▪▫▲►▼◄◊○●◘◙◦")
+
+
+def _strange(text: str) -> set[str]:
+    return {c for c in text if ord(c) > 0x17F and c not in IN_SEGOE and not 0x370 <= ord(c) < 0x530}
+
+
+def test_the_first_window_only_uses_symbols_of_the_windows_font(win):  # noqa: F811
+    from PySide6.QtGui import QAction
+    from PySide6.QtWidgets import QComboBox, QLabel, QLineEdit, QTabWidget, QToolButton, QAbstractButton
+    bad: dict[str, set] = {}
+    for mode in ("ver", "editar", "pericial"):
+        win.set_ui_mode(mode)
+        texts = [w.text() for w in win.findChildren(QLabel) + win.findChildren(QAbstractButton) + win.findChildren(QAction)]
+        texts += [w.placeholderText() for w in win.findChildren(QLineEdit)]
+        texts += [w.itemText(i) for w in win.findChildren(QComboBox) for i in range(w.count())]
+        texts += [w.tabText(i) for w in win.findChildren(QTabWidget) for i in range(w.count())]
+        for t in texts:
+            if _strange(t):
+                bad.setdefault(t, set()).update(_strange(t))
+    assert not bad
+    assert win.findChildren(QToolButton)
+
+
+def test_menu_buttons_show_an_arrow_only_next_to_their_text(win):  # noqa: F811
+    from PySide6.QtCore import Qt
+    from visorpericial.ui.menu_button import MenuButton
+    b = win.exp_btn
+    assert isinstance(b, MenuButton) and b.text().strip() == "Exportar"
+    b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+    wide = b.sizeHint().width()
+    b.setToolButtonStyle(Qt.ToolButtonIconOnly)
+    assert not b._arrow() and b.sizeHint().width() < wide - MenuButton.ROOM

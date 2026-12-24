@@ -327,7 +327,7 @@ def body(data: Data, form: dict, sections: set[str], pictures: list[Picture], sm
     if "operaciones" in sections:
         head("Operaciones realizadas")
         out.append("<p>Resumen del registro de custodia. El detalle técnico de cada una (órdenes, valores y rutas) se puede "
-                   "exportar aparte desde «Caso ▸ Registro de custodia…».</p>")
+                   "exportar aparte desde «Caso › Registro de custodia…».</p>")
         out.append(_kv(log_view.common(data.entries)))
         rows = log_view.summary(data.entries)
         out.append("<p></p>" + html_table(
@@ -358,5 +358,5 @@ def body(data: Data, form: dict, sections: set[str], pictures: list[Picture], sm
                               alert={i for i, r in enumerate(rows) if r[3].startswith("⚠")}))
         if many:
             out.append("<p>Las exportaciones de muchos archivos se resumen en una línea. La huella de cada uno está en el "
-                       "registro de custodia y en el manifiesto («Caso ▸ Crear manifiesto de derivados…»).</p>")
+                       "registro de custodia y en el manifiesto («Caso › Crear manifiesto de derivados…»).</p>")
     return "\n".join(out)

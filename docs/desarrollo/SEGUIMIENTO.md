@@ -776,7 +776,10 @@ Medido en el Windows de Lucas (ARM en máquina virtual, el programa x64 va tradu
 menos el arranque (2,5 → 2,4 s desde fuera), y casi todo ese tiempo era crear la ventana. Con un perfil en ese equipo:
 
 - ✓ **Letras** (`theme.families`): se pedía «SF Mono» y «Menlo» también en Windows; al no existir, Qt repasa todas las letras
-  instaladas (0,38 s). Ahora solo se piden las que trae cada sistema.
+  instaladas. Ahora solo se piden las que trae cada sistema.
+- ✓ **Símbolos «▾» y «⋯»**: Segoe UI no los tiene y Qt cargaba las 140 letras instaladas para encontrarlos (0,4–0,6 s). La flecha
+  de los botones con menú se dibuja (`ui/menu_button.py`), «⋯» pasa a «…» y las rutas de menú usan «›». Los símbolos de aviso
+  (⚠, ✓) se preparan en segundo plano con la ventana ya a la vista. Una prueba impide que vuelva a colarse otro.
 - ✓ **Registro de un caso nuevo** (`CaseFolder(later=True)`): «Caso abierto» se anota, con su hora, al acabar el primer trabajo de
   fondo o antes de la primera anotación, lectura o cierre. Preguntar la versión de FFmpeg y del sistema retrasaba la ventana.
 - ✓ **Pillow** se carga con la ventana ya a la vista; los **iconos** se leen del disco una sola vez.

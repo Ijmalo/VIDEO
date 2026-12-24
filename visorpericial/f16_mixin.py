@@ -24,7 +24,7 @@ class F16Mixin:
 
     # ================================================================== datos de la cámara
     def show_telemetry(self):
-        """Analizar ▸ Datos de la cámara: velocidad, posición, hora GPS y acelerómetro (services/telemetry.py)."""
+        """Analizar › Datos de la cámara: velocidad, posición, hora GPS y acelerómetro (services/telemetry.py)."""
         from .services import telemetry
         if not self._need_video():
             return
@@ -110,7 +110,7 @@ class F16Mixin:
 
     # ================================================================== momentos con movimiento
     def find_motion(self):
-        """Analizar ▸ Buscar momentos con movimiento (services/motion.py)."""
+        """Analizar › Buscar momentos con movimiento (services/motion.py)."""
         from PySide6.QtWidgets import QDialog
 
         from .dialogs.motion_dialog import MotionDialog, MotionOptions
@@ -187,7 +187,7 @@ class F16Mixin:
 
     # ================================================================== informe del caso
     def case_report(self):
-        """Caso ▸ Informe del caso: un PDF con todo lo que hay en el caso (services/case_report.py)."""
+        """Caso › Informe del caso: un PDF con todo lo que hay en el caso (services/case_report.py)."""
         import tempfile
 
         from PySide6.QtWidgets import QDialog
@@ -261,7 +261,7 @@ class F16Mixin:
         return listen.describe(self.listen_settings())
 
     def _audio_stream(self) -> dict:
-        """La pista de audio que suena (la elegida en Audio ▸ Pista de audio)."""
+        """La pista de audio que suena (la elegida en Audio › Pista de audio)."""
         tracks = [x for x in (self.state.info or {}).get("streams", []) if x.get("codec_type") == "audio"]
         try:
             now = next((t.get("ff-index") for t in (self.p.track_list or []) if t.get("type") == "audio" and t.get("selected")), None)
@@ -333,7 +333,7 @@ class F16Mixin:
                          self.current_time(), self.duration_seconds(), on_done=done, on_fail=fail)
 
     def show_listen(self):
-        """Audio ▸ Mejorar la escucha."""
+        """Audio › Mejorar la escucha."""
         from .dialogs.listen_dialog import ListenDialog
         if not self._need_video():
             return

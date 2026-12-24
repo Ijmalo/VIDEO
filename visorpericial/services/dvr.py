@@ -40,7 +40,7 @@ _CLOSED = [
      "Player o SmartPSS de Dahua, o pida la grabación exportada en H.264 o H.265."),
 ]
 _GENETEC = ("El programa lee los .g64 de Genetec con vídeo H.264 o H.265, pero no los cifrados ni los .g64x comprimidos. Ábralo con "
-            "Genetec Video Player (para Windows, en la web de Genetec) y guárdelo como MP4 con «File ▸ Save as», o pida que lo "
+            "Genetec Video Player (para Windows, en la web de Genetec) y guárdelo como MP4 con «File › Save as», o pida que lo "
             "exporten así.")
 _GENERIC = ("Pida la grabación exportada en MP4 o AVI, o el reproductor del fabricante del grabador. Conserve siempre "
             "el archivo original: es la prueba.")
