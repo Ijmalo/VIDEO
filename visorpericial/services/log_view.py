@@ -45,6 +45,12 @@ LABELS = {
     "camaras": "Cámaras", "imagenes": "Imágenes", "marcas": "Anotaciones", "ocultaciones": "Ocultaciones",
     "ajustes_editor": "Ajustes del editor", "reparar_marcas": "Marcas de tiempo reparadas",
     "hora_segun_grabador": "Hora según el grabador",
+    "notas": "Notas", "tiempos_del_archivo": "Tiempos escritos por la cámara", "busqueda": "Búsqueda", "zona_px": "Zona (píxeles)",
+    "momentos": "Momentos con movimiento (s)", "imagenes_incluidas": "Imágenes incluidas",
+    "huellas_comprobadas": "Huellas comprobadas", "con_problemas": "Archivos con problemas", "mejora": "Mejora del audio",
+    "pista": "Pista", "filtros_de_audio": "Filtros de audio", "nivel_del_ruido_por_bandas_db": "Nivel del ruido por bandas (dB)",
+    "sin_recodificar": "Sin recodificar", "fotogramas_recuperados": "Fotogramas recuperados", "con_sonido": "Con sonido",
+    "bytes_sin_interpretar": "Bytes sin interpretar", "video_de_referencia": "Vídeo de referencia",
 }
 
 

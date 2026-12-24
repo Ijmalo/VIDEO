@@ -722,3 +722,22 @@ operaciones de audio, giro y exportación) y con FFmpeg 6.1 y 8.1 (el que lleva 
 - ⚠ En AVI con fotogramas B el corte sin recodificar puede perder el penúltimo fotograma (AVI no guarda sus tiempos).
 - ⚠ Flujos sin contenedor con fotogramas B: solo se pueden pasar a MP4 o MOV, y se avisa.
 - **[código]** `tests/test_v0152_auditoria.py`. **[simulada]** `scripts/audit_gui.py`, puesto al día con los modos actuales.
+
+## 0.16.0: seis funciones nuevas
+
+Petición de Lucas (24-12-2026), tras la lista de propuestas de la auditoría: «hazlo todo», sin romper nada de lo anterior.
+
+- ✓ **Reparar MP4 y MOV sin índice** (`services/repair.py`, `aac.py`, `aac_tables.py`). Recorre los datos fotograma a fotograma y
+  rehace el índice con los parámetros de otro vídeo de la misma cámara; si el índice está fuera de sitio, usa el original. El
+  tamaño de cada trozo de sonido AAC se conoce leyendo sus códigos. Tiempos marcados como reconstruidos.
+- ✓ **Datos de la cámara** (`services/telemetry.py`, `dialogs/telemetry_dialog.py`, `ui/time_plot.py`): ExifTool «-ee3». La unidad de la
+  velocidad se comprueba con la que sale de las posiciones. Nada se interpola. CSV, GPX, sobre el vídeo y en los datos impresos.
+- ✓ **Momentos con movimiento** (`services/motion.py`): 5 imágenes por segundo, o solo fotogramas clave; descuenta luz y ruido.
+- ✓ **Informe del caso** (`services/case_report.py`): PDF con páginas numeradas; lo escrito se guarda en `informe.json`.
+- ✓ **Mejorar la escucha** (`services/listen.py`): la misma cadena para mpv y para la copia. `afftdn` retrasa 25 ms a 48 kHz: se
+  compensa. Sin medir el ruido de la grabación casi no hace nada, por eso se mide siempre.
+- ✓ **RAW de GoPro** (`services/vc5.py`): seis muestras de GoPro (Hero5, 6, 7 y 9, Fusion) iguales píxel a píxel a `gpr_tools`.
+- ✓ **Genetec .g64** (`services/genetec.py`): estructura según el lector de VLC; tiempos de los paquetes RTP de la cámara.
+- ⚠ Genetec: sin muestras reales públicas; probado solo con archivos creados con esa estructura. `.g64x` comprimido o cifrado, no.
+- ⚠ Reparar sin referencia: sin sonido y solo si la cámara repite sus parámetros dentro del vídeo.
+- **[código]** `tests/test_v0160_*.py`. **[simulada]** `scripts/audit_gui.py`, con las funciones nuevas.

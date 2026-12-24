@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.15.2"
+NOVEDADES_VERSION = "0.16.0"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -59,11 +59,11 @@ SECTIONS: list[tuple[str, str, str]] = [
      """<ul><li><b>Archivo</b>: abrir, carpetas, pestañas y ficha técnica. <b>Edición</b>: deshacer y rehacer.</li>
      <li><b>Ver</b>: modo, paneles, zoom, lupa, proporción de la imagen, línea de tiempo, tema y rendimiento.</li>
      <li><b>Reproducir</b>: velocidad, ir a un fotograma o a un tiempo, saltos, capítulos, repetir y marcadores.</li>
-     <li><b>Analizar</b>: medir velocidad o tiempo, cambios de escena, imagen negra o congelada, silencios y saltos de
-     tiempo.</li>
+     <li><b>Analizar</b>: medir velocidad o tiempo, datos de la cámara (velocidad y GPS), momentos con movimiento, cambios
+     de escena, imagen negra o congelada, silencios y saltos de tiempo.</li>
      <li><b>Comparar</b>: original y ajustada, con otro vídeo o cámaras sincronizadas.</li>
      <li><b>Editar vídeo</b> y <b>Exportar</b>: lo mismo que los botones de la barra superior.</li>
-     <li><b>Audio</b> y, en Pericial, <b>Caso</b>.</li></ul>
+     <li><b>Audio</b>, con la mejora de la escucha, y, en Pericial, <b>Caso</b>, con el informe del caso.</li></ul>
      <p>En modo Ver no aparecen Analizar, Comparar, Editar vídeo ni Exportar. Si no encuentra algo, Ctrl+Mayús+P lo
      busca por su nombre: por ejemplo, «velocidad» o «negra».</p>"""),
 
@@ -205,14 +205,18 @@ SECTIONS: list[tuple[str, str, str]] = [
      original. Las copias en H.265, FFV1 y ProRes, y los recortes sin recodificar, conservan el HDR tal cual.</p>"""),
 
     ("Grabaciones de videovigilancia", "dvr nvr grabador cámara seguridad xmeye xiongmai hikvision dahua h264 copia legible "
-     "envoltorio propio",
+     "envoltorio propio genetec g64 g64x",
      """<p>Muchos grabadores guardan el vídeo en un formato propio que otros programas no abren. Al abrir uno, el
      programa lo examina y pasa una de estas cosas:</p>
      <ul><li><b>Se ve directamente</b>: la mayoría de los .dav de Dahua, los MP4 de Hikvision y los AVI.</li>
      <li><b>Se puede crear una copia legible</b>: los grabadores XMeye (placa Xiongmai, que llevan muchas marcas
      blancas) y otros con vídeo H.264 o H.265 normal dentro. La copia es un MKV en la carpeta «conversiones» del caso,
      sin recodificar. El original no se modifica y todo queda en el registro de custodia. Si contestó «Ahora no»,
-     use Archivo &gt; «Crear copia legible de una grabación de cámara…».</li>
+     use Archivo &gt; «Reparar vídeo o crear copia legible de una grabación…».</li>
+     <li><b>Genetec Security Center (.g64)</b>: se crea una copia MKV con el vídeo y el sonido sin recodificar y el tiempo de
+     cada imagen, y se indica la hora de inicio en hora universal (UTC). Los .g64x solo se leen si no están comprimidos ni
+     cifrados. Genetec no publica cómo es el formato: compruebe la copia con Genetec Video Player, su programa gratuito para
+     Windows, que también guarda en MP4.</li>
      <li><b>No se puede leer</b>: formatos cerrados (el antiguo de Hikvision, el último de Dahua…) o vídeo cifrado. El
      programa dice qué hay que pedir. Pida siempre la grabación original y, además, una copia en MP4 o AVI.</li></ul>
      <p><b>Cuidado con los tiempos.</b> En una copia legible los tiempos no los puso la cámara: se reconstruyen con la
@@ -231,7 +235,57 @@ SECTIONS: list[tuple[str, str, str]] = [
      otros. Exportar &gt; «Vídeo e imágenes que lleva dentro la foto…» lo abre o lo extrae idéntico, y saca en PNG las
      demás imágenes: ráfagas, pares 3D, páginas y mapas de profundidad.</p>
      <p><b>RAW muy nuevos</b>: si el programa aún no sabe revelar los de una cámara, muestra la vista previa que lleva
-     dentro y lo avisa. Los .GPR de GoPro no se pueden abrir: use el JPG que guarda la cámara a la vez.</p>"""),
+     dentro y lo avisa. Los <b>.GPR de GoPro</b> se revelan como los demás RAW; tardan alrededor de un segundo.</p>"""),
+
+    ("Reparar un vídeo incompleto", "reparar vídeo mp4 mov dañado incompleto corrupto índice moov no se abre batería accidente gopro",
+     """<p>Si la cámara se apaga de golpe o la copia se corta a medias, el MP4 o MOV se queda sin índice y ningún programa lo
+     abre, aunque el vídeo esté dentro. Al abrirlo, el programa lo explica y ofrece crear una <b>copia reparada</b>. También en
+     Archivo &gt; «Reparar vídeo o crear copia legible de una grabación…».</p>
+     <ul><li><b>Primero</b>, compruebe que el archivo pesa lo mismo que en la tarjeta de origen. Si no, vuelva a copiarlo.</li>
+     <li><b>Vídeo de referencia</b>: otro vídeo que sí se abra, de la <b>misma cámara y con los mismos ajustes</b>. El programa
+     propone uno si lo encuentra en la carpeta. Con él se recupera también el sonido.</li>
+     <li><b>Sin referencia</b> solo se puede con algunas cámaras, sin sonido e indicando los fotogramas por segundo.</li></ul>
+     <p>La imagen y el sonido se copian sin recodificar y el original no se modifica. <b>Los tiempos se reconstruyen</b> con la
+     frecuencia de la referencia, y se avisa con «Tiempo reconstruido»: no sirven por sí solos para medir velocidades. Si el
+     índice estaba en el archivo, pero fuera de su sitio, se conservan los tiempos originales.</p>"""),
+
+    ("Datos de la cámara: velocidad, GPS y hora", "velocidad gps hora cámara de coche dashcam gopro acelerómetro telemetría "
+     "recorrido mapa gpx csv posición aceleración",
+     """<p>Muchas cámaras de coche y las GoPro guardan, junto al vídeo, la posición, la velocidad, la hora del GPS y la
+     aceleración. <b>Analizar &gt; Datos de la cámara: velocidad, GPS y hora…</b> los muestra mientras se ve el vídeo: la
+     medida de ese instante, las gráficas y el recorrido dibujado, sin necesidad de Internet. Un clic en la gráfica lleva a
+     ese momento.</p>
+     <ul><li><b>Mostrar sobre el vídeo</b> los pone en pantalla. Al exportar fotogramas con datos impresos se puede añadir
+     la línea de la cámara.</li>
+     <li><b>Guardar datos (CSV)</b> da una fila por medida con su fotograma, y <b>Guardar recorrido (GPX)</b> sirve para
+     Google Earth o QGIS.</li>
+     <li><b>Dos velocidades</b>: la que anotó la cámara y la calculada con sus posiciones. Si no concuerdan, se avisa.</li></ul>
+     <p><b>Cuidado</b>: el GPS suele ir retrasado hasta un segundo o más respecto a la imagen y falla en túneles y entre
+     edificios. Contraste los datos antes de usarlos en un informe. No todas las cámaras los guardan, y se pierden al convertir
+     o reenviar el vídeo: use el archivo original de la tarjeta.</p>"""),
+
+    ("Buscar momentos con movimiento", "movimiento buscar cámara fija vigilancia grabación larga detectar actividad zona",
+     """<p>Para grabaciones largas de una cámara fija: <b>Analizar &gt; Buscar momentos con movimiento…</b> señala dónde se mueve
+     algo, para no tener que verla entera. Los momentos salen en la línea de tiempo y en una lista; un clic lleva a cada uno.</p>
+     <ul><li><b>Solo en una zona</b>: amplíe antes con la rueda la parte que interesa y marque la casilla.</li>
+     <li><b>Sensibilidad</b>: se cambia después de buscar, sin repetir la búsqueda.</li>
+     <li><b>Completa o rápida</b>: la rápida mira solo los fotogramas clave y puede saltarse lo que dure menos de dos o tres
+     segundos.</li>
+     <li>Los momentos se pueden convertir en marcadores o en segmentos para exportarlos.</li></ul>
+     <p>Es una ayuda para saber <b>dónde mirar</b>, no una prueba de que en el resto no ocurra nada: un movimiento muy pequeño,
+     lento o tapado puede no detectarse.</p>"""),
+
+    ("Mejorar la escucha", "audio escuchar ruido voz zumbido ecualizador volumen oír claridad conversación viento canal",
+     """<p><b>Audio &gt; Mejorar la escucha: ruido, voz y ecualizador…</b> ayuda a entender lo que se dice en una grabación. Se
+     oye al momento, con el vídeo en marcha, y al quitar la marca de arriba se compara con el original.</p>
+     <ul><li><b>Reducir el ruido</b>: el programa mide el ruido en los momentos más callados. Es más preciso si marca con I y O
+     un trozo donde solo se oiga el ruido y pulsa «Tomarlo del tramo marcado».</li>
+     <li><b>Quitar zumbido</b> de la red eléctrica (50 Hz en Europa), <b>solo la voz</b>, <b>ecualizador</b>, <b>igualar</b> y
+     <b>subir el volumen</b>, y elegir <b>canal</b>.</li>
+     <li><b>Guardar copia…</b> guarda el sonido, o el vídeo con ese sonido, tal como se oye. Queda anotado en el registro con
+     todos los ajustes.</li></ul>
+     <p>El original y las demás exportaciones no cambian. Un ajuste fuerte puede deformar o borrar sílabas: compare siempre con
+     el original antes de transcribir, y no recupera lo que no se grabó.</p>"""),
 
     ("Ficha técnica, huella e integridad", "ficha técnica huella sha256 md5 integridad verificar metadatos",
      """<p><b>Ficha técnica</b> (Ctrl+I): formato, códec, frecuencia real, si es CFR o VFR, fotogramas
@@ -251,6 +305,16 @@ SECTIONS: list[tuple[str, str, str]] = [
      y después un anexo con rutas, huellas y órdenes, con la misma numeración. El <b>CSV</b> lleva todos los datos.</p>
      <p>El <b>modo privacidad</b> no guarda historial ni recientes. Lo marcado en cada vídeo (tramo, segmentos y
      medición) se conserva solo mientras el programa está abierto.</p>"""),
+
+    ("Informe del caso en un PDF", "informe pdf caso portada imágenes pie de foto huellas mediciones cronología juzgado",
+     """<p><b>Caso &gt; Informe del caso…</b> (modo Pericial) reúne en un solo PDF lo que ya está guardado en el caso: archivos
+     examinados con sus huellas, imágenes, mediciones, marcadores y cronología, datos de la cámara, operaciones realizadas y
+     copias creadas.</p>
+     <ul><li><b>Contenido</b>: título, expediente, autor, a petición de quién, texto propio y qué apartados se incluyen.</li>
+     <li><b>Imágenes</b>: marque las que van, arrástrelas para ordenarlas y escriba el pie de cada una.</li>
+     <li><b>Comprobar huellas</b>: vuelve a calcularlas para confirmar que ningún archivo ha cambiado. Si alguno no coincide o
+     no se encuentra, el informe lo dice.</li></ul>
+     <p>Lo escrito se recuerda para la próxima vez. Se guarda en la carpeta «informes» del caso y no cambia ningún archivo.</p>"""),
 
     ("Análisis y detección", "analizar escenas negro congelado silencios eventos vfr cadencia",
      """<p>En modo Pericial se analiza el archivo entero: índice exacto de fotogramas, cadencia real, saltos de
@@ -281,8 +345,19 @@ SECTIONS: list[tuple[str, str, str]] = [
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
-     "live photo dicom proporción menús paneles registro autor",
-     """<p>Revisión completa del programa:</p>
+     "live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
+     """<p>Seis funciones nuevas. Cada una tiene su apartado en esta ayuda:</p>
+     <ul><li><b>Reparar vídeos incompletos</b>: MP4 y MOV que no se abren porque la cámara se apagó de golpe o la copia se
+     cortó.</li>
+     <li><b>Datos de la cámara</b>: velocidad, posición, hora del GPS y aceleración de cámaras de coche y GoPro, junto al vídeo
+     y sobre él.</li>
+     <li><b>Informe del caso</b>: un solo PDF con archivos, huellas, imágenes con su pie, mediciones, cronología y
+     operaciones.</li>
+     <li><b>Buscar momentos con movimiento</b> en grabaciones largas de cámara fija.</li>
+     <li><b>Mejorar la escucha</b>: menos ruido, zumbido fuera, voz más clara y volumen igualado, sin tocar el original.</li>
+     <li><b>Más formatos</b>: fotos RAW de GoPro (.GPR) y grabaciones de Genetec (.g64).</li></ul>
+     <p><b>De la 0.15.2</b></p>
+     <p>Revisión completa del programa:</p>
      <ul><li><b>El fotograma exportado es siempre el que se ve</b>: en vídeos TS, MTS, M2TS, MPG y VOB podía salir otro,
      hasta unos segundos después, y en muchos MKV la imagen iba un fotograma por delante del número indicado. <b>Si
      exportó fotogramas o tramos de esos formatos, o midió sobre un MKV, con una versión anterior, repítalo.</b></li>
