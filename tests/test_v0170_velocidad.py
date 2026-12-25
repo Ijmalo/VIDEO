@@ -199,3 +199,37 @@ def test_nothing_starts_in_a_closed_window(win):  # noqa: F811
     win.close()
     win._start_warm_up()
     assert set(jobs._RUNNING) <= before
+
+
+def test_replay_waits_for_the_jump(win, monkeypatch):  # noqa: F811
+    """R: mientras mpv salta atrás, la posición y la pausa que se leen son aún las de antes. No es el final."""
+    import types
+    with monkeypatch.context() as m:
+        p = types.SimpleNamespace(pause=True)
+        m.setattr(win, "p", p)
+        sought = []
+        m.setattr(win, "seek_abs", lambda t, *a, **k: sought.append(t))
+        m.setattr(win, "_target_time", lambda: 2.4)
+        win.state.path, win.state.is_image = "x.mp4", False
+        win.settings.setValue("nav/replay", 1)
+        win.instant_replay()
+        assert sought == [1.4] and p.pause is False
+        win._seek_busy, p.pause = True, True   # aún saltando: pausa y posición anteriores
+        win._check_replay(2.4)
+        win._check_replay(1.4)
+        win._seek_busy, p.pause = False, False
+        win._check_replay(2.4)                 # ha saltado, pero la posición leída es la vieja
+        assert win._replay_until == 2.4 and sought == [1.4]
+        win._check_replay(1.44)
+        win._check_replay(2.0)
+        assert win._replay_until == 2.4 and p.pause is False
+        win._check_replay(2.4)
+        assert win._replay_until is None and p.pause is True and sought == [1.4, 2.4]
+        p.pause = True
+        win.instant_replay()
+        win._seek_busy = False
+        win._check_replay(1.5)
+        p.pause = True                         # el usuario pausa a mitad: se queda donde ha pausado
+        win._check_replay(1.6)
+        assert win._replay_until is None and len(sought) == 3
+        win.state.path = None

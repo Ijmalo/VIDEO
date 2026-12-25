@@ -2,6 +2,7 @@
 la ventana principal (ver mainwindow.py)."""
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QTimer, Qt
@@ -427,6 +428,7 @@ class PlaybackMixin:
         if t0 <= 0:
             return
         self._replay_until = t0
+        self._replay_wait = time.monotonic() + 5.0  # el salto atrás aún no ha llegado
         self.seek_abs(max(0.0, t0 - n))
         self.p.pause = False
         self.statusBar().showMessage(f"Repetición de los últimos {n:g} s; se detendrá en {human_time(t0)}", 3000)
@@ -435,6 +437,12 @@ class PlaybackMixin:
         ru = getattr(self, "_replay_until", None)
         if ru is None or t is None:
             return
+        if self._replay_wait:
+            # Hasta que mpv llega atrás, la posición y la pausa que se leen son las de antes del salto: la repetición se
+            # daba por terminada nada más empezar y el vídeo seguía sin pararse (0.17.0).
+            if (self._seek_busy or t >= ru - 0.0005) and time.monotonic() < self._replay_wait:
+                return
+            self._replay_wait = 0.0
         if t >= ru - 0.0005 or self.p.pause:
             self._replay_until = None
             if not self.p.pause:

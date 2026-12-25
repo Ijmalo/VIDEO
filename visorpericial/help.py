@@ -382,6 +382,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      recta. Tiene su propio apartado en esta ayuda.</li>
      <li><b>Huella más rápida</b>: SHA-256 y MD5 se calculan a la vez. El resultado es el mismo.</li>
      <li><b>Análisis de fotogramas más rápido</b>, con exactamente el mismo resultado. Frena menos el vídeo que se está viendo.</li>
+     <li><b>Corregido</b>: «Repetir los últimos segundos» (R) a veces terminaba nada más empezar y el vídeo seguía sin
+     pararse.</li>
      <li>En las listas con casillas se distinguen mejor las marcadas de las que no lo están.</li></ul>
      <p><b>De la 0.16.4</b></p>
      <p>Versión de <b>mantenimiento</b>: el código de la ventana principal, que estaba en un solo archivo muy grande, se

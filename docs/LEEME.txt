@@ -30,6 +30,7 @@ Novedades de la 0.17.0
   que la cámara no grabó: dé por bueno solo lo que también se intuya en los fotogramas sueltos.
 - HUELLA MÁS RÁPIDA: SHA-256 y MD5 se calculan a la vez, con una sola lectura del archivo. El resultado es el mismo.
 - ANÁLISIS DE FOTOGRAMAS MÁS RÁPIDO, con exactamente el mismo resultado. Frena menos el vídeo que se está viendo.
+- CORREGIDO: «Repetir los últimos segundos» (R) a veces terminaba nada más empezar y el vídeo seguía sin pararse.
 - En las listas con casillas se distinguen mejor las marcadas de las que no lo están.
 
 Novedades de la 0.16.4
