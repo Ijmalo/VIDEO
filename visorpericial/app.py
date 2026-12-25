@@ -79,6 +79,12 @@ def selftest(dest: str | None) -> int:
     except Exception as e:  # noqa: BLE001
         res["jpeg_xr_error"] = str(e)
         ok = False
+    try:  # aclarar matrículas y análisis rápido: con el FFmpeg que va dentro (0.17.0)
+        res["aclarar"], res["analisis_rapido"] = _check_clarify()
+        ok &= res["aclarar"] and res["analisis_rapido"]
+    except Exception as e:  # noqa: BLE001
+        res["aclarar_error"] = str(e)
+        ok = False
     from .operations import has_filter
     res["hdr"] = has_filter("zscale") and has_filter("tonemap")  # color de los fotogramas de vídeos HDR
     ok &= res["hdr"]
@@ -104,6 +110,25 @@ def selftest(dest: str | None) -> int:
     else:
         print(text)
     return 0 if ok else 1
+
+
+def _check_clarify() -> tuple[bool, bool]:
+    """Une cinco fotogramas de un vídeo de prueba y lo analiza con las sumas aparte."""
+    import tempfile
+
+    from . import media, tools
+    from .services import clarify
+    with tempfile.TemporaryDirectory() as d:
+        f = str(Path(d) / "prueba.mkv")
+        tools.run([tools.ffmpeg(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=10:d=1", "-vf",
+                   "noise=alls=12:allf=t", "-c:v", "mpeg4", "-q:v", "3", "-pix_fmt", "yuv420p", f], timeout=60)
+        info = media.probe(f)
+        frames = media._read_frames(f, info, None, None, [], True)
+        idx = media.packet_index(f, info)
+        st = clarify.gather(clarify.Source(f, idx.times, index=idx), 5, [(20, 20), (120, 20), (120, 80), (20, 80)], 2, 2)
+        res = clarify.combine(st)
+    return (len(st.shots) == 5 and len(st.good) >= 2 and bool(res["image"].std() > 5),
+            frames.count == 10 and all(frames.checksums))
 
 
 def install_translations(app) -> bool:

@@ -322,12 +322,13 @@ def stylesheet() -> str:
         border: 1px solid {c['border']}; border-radius: 6px; gridline-color: {c['border']}; }}
     QHeaderView::section {{ background: {c['panel2']}; border: none; padding: 4px 6px; color: {c['muted']}; }}
     QCheckBox, QRadioButton {{ spacing: 8px; }}
-    QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {c['muted']};
+    QCheckBox::indicator, QRadioButton::indicator, QListWidget::indicator {{ width: 14px; height: 14px; border: 1px solid {c['muted']};
         background: {c['panel2']}; }}
-    QCheckBox::indicator {{ border-radius: 3px; }}
+    QCheckBox::indicator, QListWidget::indicator {{ border-radius: 3px; }}
+    QListWidget::indicator {{ width: 12px; height: 12px; }}
     QRadioButton::indicator {{ border-radius: 8px; }}
     QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {c['text']}; }}
-    QCheckBox::indicator:checked {{ background: {c['accent']}; border: 1px solid {c['accent']}; {img(check)} }}
+    QCheckBox::indicator:checked, QListWidget::indicator:checked {{ background: {c['accent']}; border: 1px solid {c['accent']}; {img(check)} }}
     QRadioButton::indicator:checked {{ border: 1px solid {c['accent']};
         background: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 #ffffff, stop:0.38 #ffffff,
                                     stop:0.46 {c['accent']}, stop:1 {c['accent']}); }}

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -12,6 +13,7 @@ from functools import lru_cache
 from .paths import IS_WIN, find_exiftool, find_tool
 
 NO_WINDOW = 0x08000000 if IS_WIN else 0  # CREATE_NO_WINDOW: sin ventanas de consola en Windows
+BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS (Windows)
 
 
 class ToolMissing(RuntimeError):
@@ -118,9 +120,15 @@ def run(cmd: list[str], timeout: float | None = None, check: bool = True) -> sub
     return res
 
 
-def popen(cmd: list[str], **kw) -> subprocess.Popen:
+def popen(cmd: list[str], low: bool = False, **kw) -> subprocess.Popen:
+    """`low`: prioridad baja, para trabajos de fondo. Si el procesador está libre van igual de rápido; si no, ceden el
+    paso al vídeo que se está viendo."""
     kw.setdefault("stdin", subprocess.DEVNULL)
     kw.setdefault("creationflags", NO_WINDOW)
+    if low and IS_WIN:
+        kw["creationflags"] |= BELOW_NORMAL
+    elif low and (nice := shutil.which("nice")):  # delante (no preexec_fn, que no es seguro con varios hilos)
+        cmd = [nice, "-n", "10", *cmd]
     proc = subprocess.Popen(cmd, **kw)
     _track(proc)
     return proc

@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.16.4"
+NOVEDADES_VERSION = "0.17.0"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -59,8 +59,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      """<ul><li><b>Archivo</b>: abrir, carpetas, pestañas y ficha técnica. <b>Edición</b>: deshacer y rehacer.</li>
      <li><b>Ver</b>: modo, paneles, zoom, lupa, proporción de la imagen, línea de tiempo, tema y rendimiento.</li>
      <li><b>Reproducir</b>: velocidad, ir a un fotograma o a un tiempo, saltos, capítulos, repetir y marcadores.</li>
-     <li><b>Analizar</b>: medir velocidad o tiempo, datos de la cámara (velocidad y GPS), momentos con movimiento, cambios
-     de escena, imagen negra o congelada, silencios y saltos de tiempo.</li>
+     <li><b>Analizar</b>: medir velocidad o tiempo, datos de la cámara (velocidad y GPS), momentos con movimiento, aclarar
+     una matrícula, cambios de escena, imagen negra o congelada, silencios y saltos de tiempo.</li>
      <li><b>Comparar</b>: original y ajustada, con otro vídeo o cámaras sincronizadas.</li>
      <li><b>Editar vídeo</b> y <b>Exportar</b>: lo mismo que los botones de la barra superior.</li>
      <li><b>Audio</b>, con la mejora de la escucha, y, en Pericial, <b>Caso</b>, con el informe del caso.</li></ul>
@@ -277,6 +277,29 @@ SECTIONS: list[tuple[str, str, str]] = [
      <p>Es una ayuda para saber <b>dónde mirar</b>, no una prueba de que en el resto no ocurra nada: un movimiento muy pequeño,
      lento o tapado puede no detectarse.</p>"""),
 
+    ("Aclarar una matrícula u otro detalle", "matrícula placa aclarar borrosa ilegible ruido noche unir fotogramas media mediana "
+     "enderezar perspectiva superresolución leer cartel",
+     """<p>Cuando la matrícula se ve en varios fotogramas pero en ninguno se lee bien: <b>Analizar &gt; Aclarar matrícula o
+     detalle…</b> los junta en una sola imagen. El ruido y la compresión cambian de un fotograma a otro y se compensan; lo que
+     se repite queda. También vale para un cartel, un logotipo o una pegatina.</p>
+     <ol><li>Póngase en el fotograma en que mejor se vea y abra la función (también está al hacer clic con el botón derecho en la
+     imagen).</li>
+     <li>Arrastre un recuadro sobre la matrícula y lleve cada <b>esquina</b> a la esquina de la placa. La rueda amplía, el botón
+     derecho mueve la imagen y las flechas ajustan la última esquina tocada.</li>
+     <li>Pulse <b>Unir fotogramas</b>. Arriba se ve un fotograma suelto y, debajo, el resultado con el mismo encuadre.</li></ol>
+     <ul><li><b>Fotogramas</b>: cuántos se buscan antes y después, hasta 40 a cada lado. Los que no coinciden (la placa tapada, otro
+     vehículo, imagen repetida) se apartan solos y se dice por qué. En la lista puede quitar o poner cualquiera y verlo
+     suelto.</li>
+     <li><b>Media</b> es lo que más ruido quita. <b>Mediana</b>, mejor si pasan reflejos u objetos por delante.</li>
+     <li><b>Forma</b>: endereza la placa con la medida real que elija, o tal como se ve.</li>
+     <li><b>Nitidez</b> y <b>contraste</b> ayudan a leer, pero también resaltan el ruido que quede.</li>
+     <li><b>Guardar…</b> crea la imagen, el fotograma suelto para comparar y una ficha con los fotogramas unidos y los ajustes.
+     Queda anotado en el registro.</li></ul>
+     <p>El resultado es una <b>copia derivada</b>. No inventa nada, pero no recupera lo que la cámara no grabó: si las letras
+     ocupan muy pocos puntos o están movidas, seguirán sin leerse. Un fotograma mal colocado puede dejar trazos dobles o falsos.
+     Dé por bueno solo lo que también se intuya en los fotogramas sueltos. Los ajustes de imagen del visor no se aplican, salvo el
+     giro y el desentrelazado.</p>"""),
+
     ("Mejorar la escucha", "audio escuchar ruido voz zumbido ecualizador volumen oír claridad conversación viento canal",
      """<p><b>Audio &gt; Mejorar la escucha: ruido, voz y ecualizador…</b> ayuda a entender lo que se dice en una grabación. Se
      oye al momento, con el vídeo en marcha, y al quitar la marca de arriba se compara con el original.</p>
@@ -293,8 +316,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      """<p><b>Ficha técnica</b> (Ctrl+I): formato, códec, frecuencia real, si es CFR o VFR, fotogramas
      repetidos, metadatos y huella. Se exporta en PDF o CSV. Los metadatos ampliados (EXIF, XMP, QuickTime,
      GPS) los lee ExifTool, que va incluido en la aplicación; Ayuda &gt; Acerca de muestra su versión.</p>
-     <p>La <b>huella</b> (SHA-256 y MD5) identifica el archivo: si cambia un solo bit, cambia la huella. En
-     Pericial se calcula al abrir; en Ver y Editar, al exportar o al pasar a Pericial. «Verificar integridad del
+     <p>La <b>huella</b> (SHA-256 y MD5) identifica el archivo: si cambia un solo bit, cambia la huella. Las dos
+     se calculan a la vez, con una sola lectura. En Pericial se hace al abrir; en Ver y Editar, al exportar o al pasar a Pericial. «Verificar integridad del
      original» la vuelve a calcular y la compara.</p>"""),
 
     ("El caso y el registro de custodia", "caso carpeta registro custodia manifiesto privacidad",
@@ -353,8 +376,17 @@ SECTIONS: list[tuple[str, str, str]] = [
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
-     "registro errores fiabilidad avi live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
-     """<p>Versión de <b>mantenimiento</b>: el código de la ventana principal, que estaba en un solo archivo muy grande, se
+     "registro errores fiabilidad avi live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec "
+     "matrícula aclarar huella",
+     """<ul><li><b>Aclarar una matrícula</b> u otro detalle (Analizar): une varios fotogramas en una imagen más limpia y la pone
+     recta. Tiene su propio apartado en esta ayuda.</li>
+     <li><b>Huella más rápida</b>: SHA-256 y MD5 se calculan a la vez. El resultado es el mismo.</li>
+     <li><b>Análisis de fotogramas más rápido</b>, con exactamente el mismo resultado. Frena menos el vídeo que se está viendo.</li>
+     <li><b>Corregido</b>: «Repetir los últimos segundos» (R) a veces terminaba nada más empezar y el vídeo seguía sin
+     pararse.</li>
+     <li>En las listas con casillas se distinguen mejor las marcadas de las que no lo están.</li></ul>
+     <p><b>De la 0.16.4</b></p>
+     <p>Versión de <b>mantenimiento</b>: el código de la ventana principal, que estaba en un solo archivo muy grande, se
      ha repartido por temas para que sea más fácil corregirlo y mejorarlo. La aplicación hace lo mismo que la 0.16.3.</p>
      <p><b>De la 0.16.3</b></p>
      <p>Versión de <b>fiabilidad</b>:</p>

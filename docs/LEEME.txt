@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.16.4 (prototipo)
+VISOR PERICIAL 0.17.0 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,18 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.17.0
+----------------------
+- ACLARAR MATRÍCULAS (Analizar): se marca la matrícula en un fotograma, el programa la busca en los de alrededor, los
+  coloca encima y hace la media. El ruido se va y lo que se repite queda. Además la pone recta. Los fotogramas que
+  no coinciden se apartan solos, y se puede quitar cualquiera. Se guarda una copia derivada, el fotograma suelto para
+  comparar y una ficha con todos los datos, y queda anotado en el registro. No inventa nada, pero tampoco recupera lo
+  que la cámara no grabó: dé por bueno solo lo que también se intuya en los fotogramas sueltos.
+- HUELLA MÁS RÁPIDA: SHA-256 y MD5 se calculan a la vez, con una sola lectura del archivo. El resultado es el mismo.
+- ANÁLISIS DE FOTOGRAMAS MÁS RÁPIDO, con exactamente el mismo resultado. Frena menos el vídeo que se está viendo.
+- CORREGIDO: «Repetir los últimos segundos» (R) a veces terminaba nada más empezar y el vídeo seguía sin pararse.
+- En las listas con casillas se distinguen mejor las marcadas de las que no lo están.
 
 Novedades de la 0.16.4
 ----------------------

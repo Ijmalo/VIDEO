@@ -25,6 +25,7 @@ from .window.annotate import AnnotateMixin
 from .window.audio import AudioMixin
 from .window.build import BuildMixin
 from .window.case import CaseMixin
+from .window.clarify import ClarifyMixin
 from .window.detect import DetectMixin
 from .window.doc_jobs import DocJobsMixin
 from .window.documents import DocumentsMixin
@@ -85,7 +86,7 @@ class SpaceKeyFilter(QObject):
 
 class MainWindow(QMainWindow, ViewsMixin, BuildMixin, StartMixin, SidePanelMixin, MarkersMixin, LayoutMixin,
                  ModesMixin, StatusMixin, MenusMixin, UndoMixin, CaseMixin, DocumentsMixin, DocJobsMixin,
-                 RepairsMixin, PlaybackMixin, SegmentsMixin, ImageMixin, AnnotateMixin, ExportImageMixin,
+                 RepairsMixin, PlaybackMixin, SegmentsMixin, ImageMixin, AnnotateMixin, ClarifyMixin, ExportImageMixin,
                  ExportVideoMixin, FilesMixin, PhotoMixin, AudioMixin, DetectMixin, HelpMixin, F6Mixin, F7Mixin,
                  F16Mixin):
     _recentChecked = Signal(object)  # recientes que ya no están (se comprueban en otro hilo)
