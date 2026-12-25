@@ -106,7 +106,9 @@ def toast(parent, title, msg="", level="ok", **k):
     if level in ("warn", "alert") and not any(e in f"{title} {msg}" for e in expected):
         problem(f"toast {level}: {title} {msg}")
 feedback.toast = toast
-mainwindow.toast = toast
+for _name, _mod in list(sys.modules.items()):  # cada parte de la ventana tiene su propio nombre «toast» (0.16.4)
+    if _name.startswith("visorpericial.window.") and getattr(_mod, "toast", None) is orig_toast:
+        _mod.toast = toast
 import visorpericial.f6_mixin as _f6m, visorpericial.f7_mixin as _f7m
 import visorpericial.f16_mixin as _f16m
 _f6m.toast = toast; _f7m.toast = toast; _f16m.toast = toast

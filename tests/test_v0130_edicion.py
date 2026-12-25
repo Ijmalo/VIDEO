@@ -226,7 +226,7 @@ def test_main_undo_with_focus_in_empty_text_field_undoes_markers(win, media_dir)
 
 # ------------------------------------------------------------------ exportar fotograma como el anterior
 def test_export_frame_again_is_per_video_and_asks_only_the_first_time(win, media_dir, tmp_path, monkeypatch):
-    import visorpericial.mainwindow as mw
+    import visorpericial.window.export_image as mw
     w, app, _ = win
     _video(w, app, media_dir)
     folder = tmp_path / "salida"
@@ -291,6 +291,6 @@ def test_help_search_and_window(win):
 
 
 def test_new_shortcuts_listed(win):
-    from visorpericial.mainwindow import SHORTCUTS
+    from visorpericial.window.common import SHORTCUTS
     flat = [k for _s, items in SHORTCUTS for k, _d in items]
     assert any("Alt+E" in k for k in flat) and "F1" in flat

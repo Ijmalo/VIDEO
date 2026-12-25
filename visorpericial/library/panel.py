@@ -258,7 +258,7 @@ class FilesPanel(QWidget):
         m.exec(self.add_btn.mapToGlobal(self.add_btn.rect().bottomLeft()))
 
     def add_files_dialog(self):
-        from ..mainwindow import VIDEO_FILTER
+        from ..window.common import VIDEO_FILTER
         files, _ = QFileDialog.getOpenFileNames(self, "Añadir archivos a la lista",
                                                 str(self.settings.value("last_dir", str(Path.home()))), VIDEO_FILTER)
         if files:

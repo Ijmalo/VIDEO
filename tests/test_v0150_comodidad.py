@@ -114,11 +114,11 @@ def test_square_pixels_export_no_extra_copy(win, tmp_path):  # noqa: F811
 def test_exported_sequence_has_corrected_copies(win, tmp_path, monkeypatch, mode):  # noqa: F811
     from PIL import Image
 
-    from visorpericial import mainwindow
+    from visorpericial.window import export_image
     from visorpericial.dialogs.tools_dialogs import FramesExportDialog
     win.set_ui_mode("editar", quiet=True)
     _open(win, _camera(tmp_path / "cam.mp4"))
-    monkeypatch.setattr(mainwindow, "ask_dir", lambda *a, **k: tmp_path / "out")
+    monkeypatch.setattr(export_image, "ask_dir", lambda *a, **k: tmp_path / "out")
     (tmp_path / "out").mkdir()
 
     def choose(dlg):

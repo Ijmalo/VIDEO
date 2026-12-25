@@ -408,10 +408,21 @@ def test_no_button_passes_checked_as_an_argument():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1] / "visorpericial"
     bad = []
-    for f in root.rglob("*.py"):
-        tree = ast.parse(f.read_text(encoding="utf-8"))
+    trees = {f: ast.parse(f.read_text(encoding="utf-8")) for f in root.rglob("*.py")}
+
+    def is_window(cls):  # la ventana principal está repartida: un botón de una parte llama a métodos de otra (0.16.4)
+        return cls.name == "MainWindow" or cls.name.endswith("Mixin")
+
+    def own(cls):
+        return {m.name: m for m in cls.body if isinstance(m, ast.FunctionDef)}
+    window = {}
+    for tree in trees.values():
+        for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and is_window(n)]:
+            window.update(own(cls))
+    assert {"_build_menu", "toggle_play", "export_frame"} <= set(window)
+    for f, tree in trees.items():
         for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:
-            methods = {m.name: m for m in cls.body if isinstance(m, ast.FunctionDef)}
+            methods = window if is_window(cls) else own(cls)
             for node in ast.walk(cls):
                 if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                         and node.func.attr == "connect" and node.args):
