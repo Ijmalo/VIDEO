@@ -315,7 +315,11 @@ def test_never_over_the_original_or_a_changed_file(car, tmp_path):
 
 
 def test_nothing_is_loaded_at_start():
-    code = ("import sys, visorpericial.mainwindow; "
+    code = ("import sys\n"
+            "try:\n    import mpv\n"
+            "except OSError:\n"   # GitHub en Linux no tiene libmpv; aquí solo se mira qué se importa
+            "    from unittest.mock import MagicMock; sys.modules['mpv'] = MagicMock()\n"
+            "import visorpericial.mainwindow\n"
             "print([m for m in ('visorpericial.services.clarify', 'visorpericial.dialogs.clarify_dialog') if m in sys.modules])")
     import os
     from pathlib import Path
