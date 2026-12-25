@@ -805,4 +805,31 @@ Medido en el Windows de Lucas con el programa empaquetado (medianas de 3 a 5 pas
 Sin mejora clara: saltos exactos y fotogramas descartados al reproducir 4K. Recorrido por todos los botones: 163 pasos, 1225
 archivos, 0 problemas.
 
-Pendiente: `--medir` deja su carpeta temporal con `settings.ini`, y con la 0.16.0 daba una foto por vista antes de tiempo.
+Pendiente: `--medir` deja su carpeta temporal con `settings.ini` (hecho en la 0.16.3).
+
+## 0.16.3: fiabilidad
+
+- ✓ **Corregido, importante: copias sin recodificar de AVI con fotogramas B** (`operations._show_order`, `_avi_cut`,
+  `_keep_order`). AVI guarda los fotogramas en el orden en que se decodifican y sin decir cuándo se ve cada uno. Dos fallos:
+  - *Último fotograma*: al cortar, un fotograma B se guarda detrás del siguiente de referencia; se paraba por tiempo y quedaba
+    fuera el último pedido y dentro uno posterior. Como el número cuadraba, no se avisaba (13 de 24 cortes de prueba).
+  - *Orden*: «+genpts» ponía a cada fotograma el tiempo de otro. Un programa que haga caso a los tiempos del MP4 o MKV
+    va adelante y atrás. Afectaba también a cambiar de formato, girar, el sonido, los
+    capítulos y el corte inteligente.
+  - Ahora se lee antes el orden con el filtro «dts2pts» de FFmpeg. Ese filtro falla en unos pocos fotogramas al acabarse la
+    lectura y, con grupos abiertos, al empezar a mitad; se compara con otra lectura más larga (o desde el principio) y se
+    corrigen con «setts». Si no se puede saber el orden, la copia se hace y se dice.
+  - Solo se lee de más en AVI con fotogramas B. En MPEG-4 (Xvid) y MPEG-2 basta con contar bien cuánto copiar.
+- ✓ **Registro de errores** (`services/errlog.py`, Ayuda > Registro de errores): errores no previstos de la ventana y de los
+  hilos, tareas que fallan (no las canceladas) y cierres de golpe, que se descubren al volver a abrir por una señal que solo se
+  borra al cerrar bien. Sin rutas: se cambian por «…» y la extensión. 512 KB y se conserva el anterior. No usa «faulthandler»: en
+  Windows choca con LuaJIT, que va dentro de libmpv (ver `tests/conftest.py`).
+- ✓ **Aviso de exportación parada** (`Job.stalled`, `TaskBar._check`): FFmpeg informa cada medio segundo aunque esté atascado; se
+  mira si cambian los fotogramas, el tiempo o el tamaño. A los 2 minutos se avisa una vez y se ve abajo y en el Centro de
+  tareas. No se cancela sola: hay pasos lentos que no dan señales.
+- ✓ **Componentes con versión fija** y huella comprobada, con copia propia: [COMPONENTES.md](COMPONENTES.md).
+- ✓ **Corregido, importante en el Mac: ExifTool iba dentro, pero no se encontraba** (estaba en `exiftool/bin`, y sin sus módulos).
+  La comprobación del paquete lo daba por bueno porque usaba el que hay instalado en el equipo que compila. Ahora va el oficial,
+  y la comprobación exige que FFmpeg, ffprobe y ExifTool sean los de dentro. En Windows no pasaba.
+- ✓ `--medir` ya no deja su carpeta temporal.
+- **[código]** `tests/test_v0163_avi.py`, `test_v0163_registro.py`, `test_v0163_componentes.py`.

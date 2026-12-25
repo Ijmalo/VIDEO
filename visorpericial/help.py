@@ -10,7 +10,7 @@ from __future__ import annotations
 import html
 import re
 
-NOVEDADES_VERSION = "0.16.2"
+NOVEDADES_VERSION = "0.16.3"
 
 SECTIONS: list[tuple[str, str, str]] = [
     ("Qué es Visor Pericial", "inicio introducción para qué sirve",
@@ -106,7 +106,8 @@ SECTIONS: list[tuple[str, str, str]] = [
        hace falta); el resto se copia tal cual. Antes de guardarlo se comprueba que están todos; en los pocos vídeos en
        que no puede salir exacto no se guarda nada y se aconseja recodificar.</li>
        <li><b>Sin recodificar nada</b>: todo se copia tal cual, calidad idéntica y muy rápido; a cambio el
-       corte empieza en el fotograma clave anterior, que puede estar hasta unos segundos antes.</li></ul></li>
+       corte empieza en el fotograma clave anterior, que puede estar hasta unos segundos antes, y puede llevar uno o dos
+       fotogramas de más al final (se avisa).</li></ul></li>
      <li>Elija dónde guardarlo. La copia y sus datos quedan en el registro de custodia.</li></ol>
      <p>Para elegir también el formato de salida o las pistas: «Recortar con más opciones…» (Ctrl+K) o el
      botón «Editar vídeo» de la barra.</p>
@@ -191,7 +192,8 @@ SECTIONS: list[tuple[str, str, str]] = [
      """<ul><li><b>Cambiar formato sin recodificar</b>: cambia la «caja» del archivo (MP4, MKV, MOV…) sin tocar
      la imagen. También repara marcas de tiempo de DVR. No todos los formatos admiten todo: las pistas que no caben
      (telemetría de GoPro, código de tiempo, subtítulos) se dejan fuera, se avisa y queda en el registro. MKV es el que
-     más admite.</li>
+     más admite. Los AVI no guardan en qué momento se ve cada fotograma: se deduce del propio vídeo y, si no se puede, se
+     avisa.</li>
      <li><b>Recodificar y procesar</b>: perfil (H.264, H.265, sin pérdida…), tamaño, calidad, peso objetivo,
      recorte de encuadre, estabilizar, reducir ruido, velocidad y datos incrustados. Con un peso objetivo se
      muestra la tasa resultante y se avisa si es demasiado poco para el tamaño elegido.</li>
@@ -334,19 +336,38 @@ SECTIONS: list[tuple[str, str, str]] = [
      Densidad de la interfaz, el tamaño de botones y textos. Ver &gt; Modo &gt; Restablecer la distribución
      de los paneles los devuelve a su sitio.</p>"""),
 
-    ("Si algo va lento o falla", "lento rendimiento problema error aceleración hardware diagnóstico versión autor",
+    ("Si algo va lento o falla", "lento rendimiento problema error registro errores parada atascada no avanza cierre aceleración hardware diagnóstico versión autor",
      """<p>Ver &gt; Rendimiento ajusta cuánto trabaja la aplicación en segundo plano. Ayuda &gt; Aceleración por
      hardware muestra qué hace la tarjeta gráfica. Ayuda &gt; Diagnóstico de rendimiento anota tiempos (sin
      rutas ni imágenes) para poder estudiar un problema. La campana de la esquina inferior derecha muestra los
      avisos de la sesión con su texto completo.</p>
+     <p><b>Una exportación no avanza.</b> Si pasa dos minutos parada, se avisa y abajo se lee «sin avanzar desde hace…». Algunos
+     pasos son lentos y no dan señales (el final de un archivo muy grande, por ejemplo): puede esperar o cancelarla con la ×. El
+     original no se toca y no queda nada a medias.</p>
+     <p><b>Ayuda &gt; Registro de errores</b> guarda el detalle de lo que ha fallado y de los cierres de golpe, con la versión y el
+     sistema. No lleva rutas ni nombres de archivos y no sale de su equipo: si pide ayuda, use «Copiar todo» o «Guardar
+     como…» y envíelo.</p>
      <p>Si tiene que comunicar un problema, indique la <b>versión</b>: se lee siempre en la esquina inferior izquierda
      de la ventana, junto al autor del programa (en pantalla completa se oculta con el resto de las barras). Ayuda &gt;
      Acerca de da además el identificador exacto de la compilación.</p>"""),
 
     (f"Novedades de la {NOVEDADES_VERSION}", "novedades cambios versión nuevo exiftool metadatos windows avif "
      "análisis fotogramas comparar negro finder mac escena barra iconos tema velocidad arranque heic hdr grabador "
-     "live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
-     """<ul><li><b>Arranque</b>: la ventana aparece antes, sobre todo en Windows.</li>
+     "registro errores fiabilidad avi live photo dicom proporción menús paneles registro autor reparar gps informe movimiento escucha audio gpr genetec",
+     """<p>Versión de <b>fiabilidad</b>:</p>
+     <ul><li><b>Corregido, importante</b>: las copias y los recortes sin recodificar de algunos AVI (los que usan fotogramas B)
+     podían llevar otro fotograma en lugar del último pedido, sin avisar, y en MP4 o MKV otros programas podían mostrar los
+     fotogramas en otro orden. Ahora están todos y cada uno en su momento. <b>Si hizo copias o recortes sin recodificar de un
+     AVI con una versión anterior, repítalos.</b></li>
+     <li><b>Corregido en el Mac</b>: ExifTool iba incluido, pero la aplicación no lo encontraba. Sin él faltaban los metadatos
+     completos (EXIF, GPS), los datos de la cámara y la limpieza completa de metadatos. En Windows no pasaba.</li>
+     <li><b>Registro de errores</b> (menú Ayuda): si algo falla o el programa se cierra de golpe, queda anotado con el detalle,
+     sin rutas ni nombres de archivos, para poder enviarlo.</li>
+     <li><b>Aviso si una exportación no avanza</b>: abajo se lee desde cuándo está parada, y usted decide si espera o la
+     cancela.</li>
+     <li><b>Componentes fijos</b>: todas las compilaciones llevan el mismo FFmpeg y el mismo visor de vídeo.</li></ul>
+     <p><b>De la 0.16.2</b></p>
+     <ul><li><b>Arranque</b>: la ventana aparece antes, sobre todo en Windows.</li>
      <li><b>Corregido</b>: al recortar o convertir algunos vídeos con sonido AAC (por ejemplo, MPG y VOB en Windows), la
      exportación podía quedarse parada sin terminar nunca.</li>
      <li><b>Corregido</b>: en Windows, el diagnóstico de rendimiento anotaba siempre 0 de memoria.</li></ul>

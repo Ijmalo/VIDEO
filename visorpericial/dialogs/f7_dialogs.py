@@ -672,11 +672,12 @@ class TaskCenterDialog(QDialog):
     def refresh(self):
         tb = self.win.tasks
         self.running.setRowCount(0)
-        for title, _job, prog in list(tb.tasks):
+        for title, job, prog in list(tb.tasks):
             i = self.running.rowCount()
             self.running.insertRow(i)
             self.running.setItem(i, 0, QTableWidgetItem(title))
-            self.running.setItem(i, 1, QTableWidgetItem(f"{int(prog[0] * 100)} %"))
+            self.running.setItem(i, 1, QTableWidgetItem(" · ".join(x for x in (f"{int(prog[0] * 100)} %",
+                                                                                   tb.stall_text(job)) if x)))
         hist = list(getattr(tb, "history", []))
         if self.hist.rowCount() != len(hist):
             self.hist.setRowCount(0)

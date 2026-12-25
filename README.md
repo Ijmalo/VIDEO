@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.16.2**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.16.3**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -31,6 +31,7 @@ de custodia.
 | Zoom con la rueda hacia el puntero, arrastrar, Mayús+arrastrar para ampliar una zona; coordenadas del píxel | `video-zoom` / `video-pan` de mpv |
 | Brillo, contraste, gamma, saturación, nitidez, niveles, curvas, ecualización, desentrelazado, grises y giro, solo en pantalla y por archivo | sombreador GLSL en la tarjeta gráfica (filtros de mpv si no hay GPU) |
 | Recorte de tramos sin pérdida (con aviso del fotograma clave) | `ffmpeg -c copy` |
+| **Registro de errores** (Ayuda): lo que falla por dentro y los cierres de golpe, con versión y sistema, sin rutas ni nombres | `services/errlog.py` |
 | Cambio de contenedor sin recodificar (MP4, MKV, MOV, TS, AVI, M4V, WebM); frecuencia manual para flujos sin contenedor | `ffmpeg -map 0 -c copy` |
 | Recodificación con perfiles (H.264, H.264 sin pérdida, H.265, FFV1, ProRes, todo-intra, MPEG-4 AVI), tramo, escala, desentrelazado y opción de aplicar los ajustes de imagen | FFmpeg, `-fps_mode passthrough` para no alterar la cadencia |
 | Exportar el fotograma actual (PNG/TIFF/JPG) o todos los del tramo, con su número en el nombre, ficha `.txt` y huella | FFmpeg (fotograma original, sin ajustes) |
@@ -54,9 +55,11 @@ Al publicar una etiqueta `v0.1.0` se crea además una *Release* con los dos arch
 
 ## Desarrollo
 
+FFmpeg, libmpv, ExifTool y las bibliotecas de Python llevan versión fija: [docs/desarrollo/COMPONENTES.md](docs/desarrollo/COMPONENTES.md).
+
 ```bash
 python -m venv .venv && . .venv/bin/activate
-pip install -r requirements-dev.txt
+pip install -r requirements-dev.txt -c packaging/versiones.txt
 # Necesita ffmpeg/ffprobe y libmpv en el sistema (o en vendor/tools/)
 python run.py [archivo]
 python -m pytest -q tests

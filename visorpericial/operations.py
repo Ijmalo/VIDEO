@@ -500,8 +500,15 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
     th = threading.Thread(target=_read_err, daemon=True)
     th.start()
     assert proc.stdout is not None
+    # FFmpeg informa cada medio segundo aunque se haya quedado atascado: avanza si cambia alguno de estos datos
+    seen: dict[str, str] = {}
+    tools.beat()
     for raw in proc.stdout:
         line = raw.decode("utf-8", "replace").strip()
+        name, _, value = line.partition("=")
+        if name in ("frame", "out_time_us", "total_size") and seen.get(name) != value:
+            seen[name] = value
+            tools.beat()
         if line.startswith("out_time_us=") and total and progress:
             try:
                 progress(min(1.0, int(line.split("=")[1]) / 1e6 / total))
@@ -510,9 +517,11 @@ def _run_ffmpeg(args: list[str], total: float | None = None, progress: Progress 
         if cancelled and cancelled():
             proc.kill()
             proc.wait()
+            tools.beat(False)
             _discard()
             raise RuntimeError("Operación cancelada")
     proc.wait()
+    tools.beat(False)
     th.join(timeout=2)
     if stderr_tail is not None:
         stderr_tail[:] = err_lines
@@ -630,6 +639,132 @@ def _copy_in(src: str) -> list[str]:
     except Exception:  # noqa: BLE001
         return []
     return ["-fflags", "+genpts"] if name in ("avi", "mpeg") else []
+
+
+def _avi_reordered(src: str) -> bool:
+    try:
+        info = media.probe_cached(src)
+    except Exception:  # noqa: BLE001
+        return False
+    return media._avi_reordered(info, media.main_video_stream(info) or {})
+
+
+@dataclass
+class _Packets:
+    """Paquetes de vídeo de una copia, en el orden en que están guardados."""
+    dts: list[int] = field(default_factory=list)
+    pts: list[int | None] = field(default_factory=list)
+    data: list[tuple[str, str]] = field(default_factory=list)  # (tamaño, suma de control): identifica cada fotograma
+    tick: float = 0.0
+
+
+def _copied_packets(args: list[str], cancelled: Cancelled = None) -> _Packets:
+    """Los paquetes que saldrían de una copia, sin escribirla: solo se leen."""
+    from fractions import Fraction
+    lst = _private_dir() / "paquetes.txt"
+    got = _Packets()
+    try:
+        run_ffmpeg([*args, "-an", "-sn", "-dn", "-c", "copy", "-f", "framecrc", str(lst)], None, None, cancelled,
+                   internal=True)
+        with open(lst, encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#tb 0:"):
+                    got.tick = float(Fraction(line.split(":")[1].strip()))
+                elif not line.startswith("#"):
+                    c = [x.strip() for x in line.split(",")]
+                    pts = int(c[2]) if c[2].lstrip("-").isdigit() else None
+                    got.dts.append(int(c[1]))
+                    got.pts.append(None if pts is None or pts - int(c[1]) >= _NO_TIME else pts)
+                    got.data.append((c[4], c[5]))
+    finally:
+        _drop_private(lst)
+    return got
+
+
+_ORDER_NOTE = ("Este AVI no guarda en qué momento se ve cada fotograma y no se ha podido deducir: en la copia, algunos "
+               "programas pueden mostrar fotogramas en otro orden. Para una copia exacta, use «Recodificar» con un "
+               "perfil sin pérdida.")
+_NO_TIME = 10 ** 9
+_MAX_FIXES = 1000  # las que caben con holgura en la línea de comandos de Windows (32 767 letras)
+
+
+def _sum(terms: list[str]) -> str:
+    """Suma por mitades: FFmpeg solo admite fórmulas de hasta cien niveles, y una suma seguida gasta uno por término."""
+    if len(terms) < 3:
+        return "+".join(terms)
+    half = len(terms) // 2
+    return f"({_sum(terms[:half])})+({_sum(terms[half:])})"
+
+
+def _show_order(src: str, vmap: str, pre: list[str] = (), post: list[str] = (), limit: list[str] = (),
+                past: float | None = None, start: float = 0.0, bsf: str = "",
+                cancelled: Cancelled = None) -> tuple[str, _Packets | None]:
+    """AVI con fotogramas B: filtro que da a cada fotograma copiado el momento en que se ve ("" si no se puede).
+
+    AVI solo guarda los fotogramas en el orden en que se decodifican, y FFmpeg copiaba a MP4 o MKV ese orden como si
+    fuera el de verse: en otros programas la imagen iba adelante y atrás (0.16.3). «dts2pts» lee el orden del propio
+    H.264, pero se equivoca en unos pocos fotogramas del último grupo, al acabarse la lectura. Se compara con otra
+    lectura que sigue más allá del final (y vuelve a empezar el archivo si hace falta) y se corrigen esos.
+    `past`: segundos que hay que leer desde `start` (el principio de la copia) para pasar del fotograma clave
+    siguiente a su final."""
+    codec = (media.main_video_stream(media.probe_cached(src)) or {}).get("codec_name")
+    find = "dts2pts" if codec == "h264" else ""
+    chain = ",".join(x for x in (bsf, find) if x)
+    # un fotograma sin tiempo lo rellenaría FFmpeg a su manera, sin decirlo: se marca con uno imposible
+    mark = f"setts=pts='if(eq(PTS,NOPTS)+lt(PTS,DTS),DTS+{_NO_TIME},PTS)'"
+    use = ["-bsf:v", ",".join(x for x in (chain, mark) if x)]
+    head = [*_copy_in(src), *pre]
+    want = _copied_packets([*head, "-i", src, *post, *limit, "-map", vmap, *use], cancelled)
+    n = len(want.dts)
+    if not n:
+        return "", None
+    if past is None:
+        past = (max(want.dts) - min(want.dts)) * want.tick + 2.0
+
+    def real(at: float, opts: list[str], after: list[str]) -> list[int]:
+        got = _copied_packets(["-stream_loop", "1", *_copy_in(src), *opts, "-i", src, *after, "-t", fmt_t(at + past),
+                               "-map", vmap, *use], cancelled) if find else want
+        first = next((i for i in range(len(got.dts) - n + 1)
+                      if got.data[i] == want.data[0] and got.data[i:i + n] == want.data), None)
+        if first is None:
+            return []
+        # tras el final de la copia los tiempos se cuentan seguidos: al volver a empezar el archivo, FFmpeg deja un
+        # hueco si el sonido es más largo que la imagen
+        last = first + n - 1
+        gaps = [y - x for x, y in zip(got.dts, got.dts[1:last + 1])]
+        step = max(set(gaps), key=gaps.count) if gaps else 1
+        even = {d: got.dts[last] + (i + 1) * step for i, d in enumerate(got.dts[last + 1:])}
+        move = want.dts[0] - got.dts[first]
+        out = [even.get(p, p) + move if p is not None else None for p in got.pts[first:first + n]]
+        return [] if None in out or len(set(out)) != n or any(p < d for p, d in zip(out, want.dts)) else out
+    pts = real(0.0, list(pre), list(post))
+    if not pts and find and (pre or post):
+        # con grupos abiertos, el orden solo se sabe leyendo desde el principio del archivo
+        pts = real(start, [], [])
+    if not pts:
+        return "", None
+    # cuánto se adelanta la decodificación: el primero que se ve ha de coincidir con el principio de la copia
+    lags = [p - d for p, d in zip(sorted(pts), sorted(want.dts))]
+    lag = max(set(lags), key=lags.count)
+    wrong = [i for i in range(n) if want.pts[i] != pts[i]]
+    if len(wrong) > _MAX_FIXES:
+        return "", None
+    value, low = "PTS", min(pts) - 1
+    if wrong:
+        value = f"if(st(0,{_sum([f'eq(N,{i})*{pts[i] - low}' for i in wrong])}),ld(0){low:+d},PTS)"
+    want.pts = [p - lag for p in pts]
+    return ",".join(x for x in (chain, f"setts=pts='{value}-{lag}':dts='DTS-{lag}'") if x), want
+
+
+def _keep_order(src: str, out: Path, plan: CopyPlan, cancelled: Cancelled = None) -> None:
+    """Completa el plan de una copia entera para que cada fotograma de un AVI se vea en su momento."""
+    if not plan.video or Path(out).suffix.lower() == ".avi" or not _avi_reordered(src):
+        return
+    fix, _ = _show_order(src, vsel(src, None), cancelled=cancelled)
+    if fix:
+        plan.codecs += ["-bsf:v", fix]
+    else:
+        plan.notes = "\n".join(x for x in (plan.notes, _ORDER_NOTE) if x)
 
 
 def _copy_check(plan: CopyPlan, out: Path) -> Callable[[Path], None]:
@@ -753,6 +888,38 @@ def _copy_seek(src: str, start: float, video_only: bool = False) -> tuple[list[s
     return (["-ss", fmt_t(base)] if base else []), ["-ss", fmt_t(max(0.0, start - base - lead))], lead
 
 
+def _past_key(src: str, end: float) -> float:
+    """Un momento posterior al fotograma clave que sigue a `end` (o al final del archivo si no hay ninguno)."""
+    info = media.probe_cached(src)
+    index = media.packet_index(src, info)
+    key = next((index.times[k] for k in index.keyframes if index.times[k] > end + 1e-3), None)
+    return (key if key is not None else media.fnum((info.get("format") or {}).get("duration"), end) or end) + 2.0
+
+
+def _avi_cut(src: str, vmap: str, start: float, end: float, pre: list[str], post: list[str], lead: float,
+             cancelled: Cancelled = None) -> tuple[float, str]:
+    """Cuánto hay que copiar de un AVI con fotogramas B para que estén todos los pedidos, y el filtro que los pone en
+    su momento. Un fotograma B se guarda detrás del siguiente de referencia: al parar por tiempo se quedaba fuera el
+    último pedido y entraba en su lugar uno posterior, sin que el recuento lo notase (0.16.3)."""
+    info = media.probe_cached(src)
+    vs = media.main_video_stream(info) or {}
+    frame = 1.0 / (media.parse_rate(vs.get("avg_frame_rate")) or 25.0)
+    longest = end - start + lead + (int(vs.get("has_b_frames") or 0) + 1) * frame
+    past = _past_key(src, end) - start + lead
+    fix, got = _show_order(src, vmap, pre, post, ["-t", fmt_t(longest)], past, start, cancelled=cancelled)
+    if not fix or got is None:
+        return longest - frame, ""
+    first = got.pts[0]  # el clave; delante pueden verse otros que no están (grupos abiertos)
+    inside = [i for i, p in enumerate(got.pts) if (p - first) * got.tick < end - start - frame / 2]
+    need = max(inside, default=0) + 1
+    if need >= len(got.dts):
+        return longest, fix
+    # hasta la mitad entre el último que hace falta y el siguiente
+    length = longest - (got.dts[-1] - got.dts[need - 1]) * got.tick
+    fix, again = _show_order(src, vmap, pre, post, ["-t", fmt_t(length)], past, start, cancelled=cancelled)
+    return length, fix if again is not None and len(again.dts) >= need else ""
+
+
 def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: bool = True,
                  progress: Progress = None, cancelled: Cancelled = None, expected_frames: int | None = None,
                  streams: list[int] | None = None, on_key: bool = True) -> Result:
@@ -763,7 +930,16 @@ def cut_lossless(src: str, out: Path, start: float, end: float, all_streams: boo
     pre, post, lead = _copy_seek(src, start)
     if post and not on_key:
         post += ["-copyinkf"]
-    args = _copy_in(src) + pre + ["-i", src] + post + ["-t", fmt_t(dur + lead)] + plan.maps + ["-c", "copy"] + plan.codecs + [
+    length = dur + lead
+    if plan.video and _avi_reordered(src):
+        length, fix = _avi_cut(src, vsel(src, None), start, end, pre, post, lead, cancelled)
+        if Path(out).suffix.lower() == ".avi":
+            pass
+        elif fix:
+            plan.codecs += ["-bsf:v", fix]
+        else:
+            plan.notes = "\n".join(x for x in (plan.notes, _ORDER_NOTE) if x)
+    args = _copy_in(src) + pre + ["-i", src] + post + ["-t", fmt_t(length)] + plan.maps + ["-c", "copy"] + plan.codecs + [
         "-map_metadata", "0", "-avoid_negative_ts", "make_zero", "-ignore_unknown", str(out)]
     cmd = run_ffmpeg(args, dur, progress, cancelled, validate=_copy_check(plan, out))
     notes = ""
@@ -791,6 +967,8 @@ def remux(src: str, out: Path, all_streams: bool = True, input_fps: float | None
     else:
         pre = _copy_in(src) + pre
     plan = copy_plan(src, out, streams, kinds=None if all_streams or streams else ("video", "audio"))
+    if not input_fps and not fix_timestamps:
+        _keep_order(src, out, plan, cancelled)
     args = pre + ["-i", src] + plan.maps + ["-c", "copy"] + plan.codecs + [
         "-map_metadata", "0", "-ignore_unknown"] + _faststart(out) + [str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled, validate=_copy_check(plan, out))
@@ -2400,6 +2578,7 @@ def rotate_lossless(src: str, out: Path, ccw_degrees: int, progress: Progress = 
                     cancelled: Cancelled = None, duration: float | None = None) -> Result:
     """Gira sin recodificar escribiendo la matriz de visualización (MP4/MOV)."""
     plan = copy_plan(src, out)
+    _keep_order(src, out, plan, cancelled)
     args = _copy_in(src) + ["-display_rotation:v:0", str(ccw_degrees), "-i", src] + plan.maps + ["-c", "copy"] + plan.codecs + [
         "-map_metadata", "0", "-ignore_unknown", str(out)]
     cmd = run_ffmpeg(args, duration, progress, cancelled, validate=_copy_check(plan, out))
@@ -2866,6 +3045,7 @@ def replace_audio(video: str, audio: str, out: Path, mode: str = "replace", offs
     limit = ["-t", fmt_t(max(0.001, vdur - max(0.0, offset)))] if vdur else []
     off = ["-itsoffset", f"{offset:.6f}"] if offset > 0 else ["-ss", fmt_t(-offset)] if offset < 0 else []
     plan = copy_plan(video, out, kinds=("video", "subtitle") if mode == "replace" else None)
+    _keep_order(video, out, plan, cancelled)
     if vdur and offset >= vdur:
         raise RuntimeError("Con ese desfase el audio empezaría después de que acabe el vídeo.")
     ext = out.suffix.lower()
@@ -2927,6 +3107,7 @@ def normalize_audio(src: str, out: Path, target: float = -16.0, progress: Progre
     acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
     sr = ["-ar", "48000"]
     plan = copy_plan(src, out, kinds=("video", "subtitle"))
+    _keep_order(src, out, plan, cancelled)
     args = _copy_in(src) + ["-i", src] + plan.maps + ["-map", "0:a:0", "-c:v", "copy", "-c:s", "copy"] + plan.codecs + [
         "-af", af] + acodec + sr + ["-map_metadata", "0", str(out)]
     sub = (lambda v: progress(0.4 + 0.6 * v)) if progress else None
@@ -2945,6 +3126,7 @@ def apply_av_offset(src: str, out: Path, offset: float, progress: Progress = Non
                     duration: float | None = None) -> Result:
     """Copia sin recodificar desplazando el audio `offset` segundos (+ más tarde, − antes)."""
     plan = copy_plan(src, out, kinds=("video", "subtitle"))
+    _keep_order(src, out, plan, cancelled)
     args = _copy_in(src) + ["-i", src, "-itsoffset", f"{offset:.6f}", "-i", src] + plan.maps + [
         "-map", "1:a?", "-c", "copy"] + plan.codecs + [
         "-map_metadata", "0", "-ignore_unknown", str(out)]
@@ -3119,6 +3301,7 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
         fmt = ""
     bsf_args = [] if any(k in fmt for k in ("mpegts", "h264", "hevc")) else ["-bsf:v", bsf]
     vmap = vsel(src, video_index)
+    reordered = _avi_reordered(src)
     # Pistas que acompañan al vídeo: las elegidas en el diálogo (o todo el audio si no se eligió)
     main = int(vmap.split(":")[1]) if vmap.split(":")[1].isdigit() else video_index
     others = [i for i in streams if i != main] if streams is not None else None
@@ -3166,9 +3349,11 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
             # decodificación, los de un GOP cerrado van seguidos) el corte es exacto (0.13.0).
             pre, post, lead = _copy_seek(src, t_key, video_only=True)
             drop = [f"noise=drop='lt(n,{1 + len(lead_in)})*gt(n,0)'"] if lead_in else []
-            chain = ([bsf] if bsf_args else []) + drop
-            bsf_args = ["-bsf:v", ",".join(chain)] if chain else []
             limit = ["-frames:v", str(n_copy)] if n_copy else ["-t", fmt_t(copy_to - t_key + lead)]
+            order = _show_order(src, vmap, pre, post, limit, _past_key(src, copy_to) - t_key + lead, t_key,
+                                bsf if bsf_args else "", cancelled)[0] if reordered else ""
+            chain = ([order] if order else [bsf] if bsf_args else []) + drop
+            bsf_args = ["-bsf:v", ",".join(chain)] if chain else []
             cmds.append(run_ffmpeg([*_copy_in(src), *pre, "-i", src, *post, *limit, "-map", vmap,
                                     "-c:v", "copy", *bsf_args, "-f", "mpegts", str(tail)], None, None,
                                    cancelled, internal=True))
@@ -3186,7 +3371,8 @@ def smart_cut(src: str, out: Path, t_in: float, n_head: int, t_key: float, t_end
                 f.write(f"file '{_concat_escape(str(p_))}'\n")
         cmds.append(run_ffmpeg(["-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", "-f", "mpegts",
                                 str(video)], None, None, cancelled, internal=True))
-        _check_smart(src, video, n_head, n_copy, n_tail, t_key, video_index, bool(lead_in or lead_out), cancelled)
+        _check_smart(src, video, n_head, n_copy, n_tail, t_key, video_index, bool(lead_in or lead_out) or reordered,
+                     cancelled)
         if _seeks_exactly(src):
             ins, post = ["-i", str(video), "-ss", fmt_t(t_in), "-t", fmt_t(t_end - t_in), "-i", src], [
                 "-copypriorss:a", "0"]  # el sonido, desde la entrada y no desde el fotograma clave anterior
@@ -3237,6 +3423,7 @@ def add_chapters(src: str, out: Path, chapters: list[tuple[float, float, str]], 
             f.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={int(a * 1000)}\nEND={int(b * 1000)}\ntitle={esc(title)}\n")
     try:
         plan = copy_plan(src, out)
+        _keep_order(src, out, plan, cancelled)
         cmd = run_ffmpeg(_copy_in(src) + ["-i", src, "-i", str(meta)] + plan.maps + ["-map_metadata", "0", "-map_chapters", "1",
                           "-c", "copy"] + plan.codecs + ["-ignore_unknown", str(out)],
                          duration, progress, cancelled)

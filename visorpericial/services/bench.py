@@ -7,9 +7,11 @@ anota cuánto tarda y cuánto rato seguido deja de responder la ventana. Sin arc
 comparar una versión con otra en el mismo equipo. El resultado no lleva rutas ni nombres."""
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import platform
+import shutil
 import statistics
 import subprocess
 import sys
@@ -38,6 +40,8 @@ def prepare(argv: list[str]) -> list[str] | None:
     (work / "config").mkdir()
     (work / "config" / "settings.ini").write_text(f"[General]\ncase_dir={(work / 'caso').as_posix()}\n", encoding="utf-8")
     os.environ["VISOR_MEDIR"] = str(work)
+    # la configuración se escribe por última vez al cerrarse el programa: la carpeta se borra después (0.16.3)
+    atexit.register(shutil.rmtree, work, ignore_errors=True)
     del argv[argv.index("--medir"):]
     return rest
 
@@ -170,8 +174,8 @@ class Bench:
             self.res["error"] = traceback.format_exc()
         text = json.dumps(self.res, ensure_ascii=False, indent=1)
         Path(self.dest).write_text(text, encoding="utf-8")
-        import shutil
         self.w.close()
+        self.w.settings.sync()
         shutil.rmtree(self.work, ignore_errors=True)
         self.app.quit()
 

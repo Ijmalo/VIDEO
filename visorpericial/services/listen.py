@@ -181,6 +181,7 @@ def export(src: str, out: Path, settings: dict, stream: int | None = None, progr
         args = ["-i", src, "-map", f"0:{track['index']}", "-vn", "-sn", "-dn", "-af", af] + AUDIO_CODECS[ext]
     else:
         plan = ops.copy_plan(src, out, kinds=("video", "subtitle"))
+        ops._keep_order(src, out, plan, cancelled)
         acodec = ["-c:a", "aac", "-b:a", "192k"] if ext in (".mp4", ".m4v", ".mov") else ["-c:a", "flac"]
         args = ops._copy_in(src) + ["-i", src] + plan.maps + ["-map", f"0:{track['index']}", "-c:v", "copy", "-c:s", "copy"] + \
             plan.codecs + ["-af", af] + acodec
