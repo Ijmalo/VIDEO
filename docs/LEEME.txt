@@ -1,4 +1,4 @@
-VISOR PERICIAL 0.17.0 (prototipo)
+VISOR PERICIAL 0.17.1 (prototipo)
 ==============================
 
 Windows
@@ -20,6 +20,17 @@ macOS
 1. Descomprima el ZIP y mueva «Visor Pericial.app» a Aplicaciones (o donde prefiera).
 2. La primera vez: clic derecho sobre la app > Abrir. Si macOS lo impide, vaya a
    Ajustes del Sistema > Privacidad y seguridad y pulse «Abrir igualmente».
+
+Novedades de la 0.17.1
+----------------------
+- AYUDA REVISADA ENTERA (F1): comprobada con el programa, menú por menú, y corregida donde se había quedado antigua. Los
+  apartados van agrupados por temas, con enlaces de uno a otro, y empieza por una guía rápida: «¿Qué quiere hacer?».
+- APARTADOS NUEVOS: los datos del fotograma, comparar imágenes y cámaras, trabajar en lote, sonido y subtítulos, y qué
+  conviene repetir si se hizo con una versión antigua.
+- MEJOR BUSCADOR EN LA AYUDA: lo más parecido sale primero, da igual escribir «recorto», «recortar» o «recortes», y las
+  palabras encontradas aparecen marcadas. También busca en los atajos de teclado.
+- CORREGIDO: «Reparar vídeo o crear copia legible de una grabación…» (menú Archivo) no se podía pulsar justo cuando el
+  vídeo abierto no se podía ver, que es cuando hace falta.
 
 Novedades de la 0.17.0
 ----------------------

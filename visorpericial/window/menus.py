@@ -64,7 +64,7 @@ class MenusMixin:
         self.recent_menu2.aboutToShow.connect(lambda: self._fill_recent_menu(self.recent_menu2))
         m.addAction("Ficha técnica", self.toggle_info, "Ctrl+I")
         m.addAction("Verificar integridad del original", self.verify_hash)
-        m.addAction("Reparar vídeo o crear copia legible de una grabación…", self.ask_dvr)
+        self.repair_act = m.addAction("Reparar vídeo o crear copia legible de una grabación…", self.ask_dvr)
         m.addSeparator()
         m.addAction("Salir", self.close, QKeySequence.Quit)
         ed = mb.addMenu("&Edición")
@@ -380,7 +380,7 @@ class MenusMixin:
         for act in getattr(self, "_file_acts", []):
             act.setEnabled(has)
         for act in getattr(self, "_video_acts", []):
-            act.setEnabled(vid or (bad and act.text().startswith("Crear copia legible")))
+            act.setEnabled(vid or (bad and act is self.repair_act))
         if hasattr(self, "_audio_root"):
             self._audio_root.setEnabled(vid)
         if hasattr(self, "_tool_menus"):  # Editar vídeo y Exportar: el de vídeo o el de foto, y no en Ver

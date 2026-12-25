@@ -894,3 +894,22 @@ Medido en la nube (Linux, 4 procesadores, sin tarjeta gráfica; medianas de pasa
 
 - Para probar con ventana en la nube: `QT_QPA_PLATFORM=xcb` con Xvfb, o «offscreen» sin `DISPLAY`. Con «offscreen» y `DISPLAY` a la
   vez, libmpv no puede dibujar y las pruebas se cierran de golpe (también en la 0.16.4). A la aplicación no le afecta.
+
+## 0.17.1: la ayuda, revisada entera
+
+Petición de Lucas (25-12-2026): comprobar que la ayuda está al día y mejorarla.
+
+- ✓ **Comprobada con la ventana real**: las opciones de todos los menús en los tres modos frente a lo que decía la ayuda. Estaba
+  mal o faltaba: la rueda Jog no se ve de entrada; los marcadores con N son solo de Pericial; los segmentos exportados empiezan en
+  el fotograma clave anterior; el botón de los segmentos se llama «Exportar…»; y no se explicaban las cámaras sincronizadas, la
+  comparación con otro vídeo, el trabajo en lote, la carpeta vigilada, el sonido y los subtítulos, la cronología, la sensibilidad
+  de una medición, el gestor de casos, la sesión, el manifiesto ni los colores de la línea de tiempo.
+- ✓ **`help.py`**: apartados en grupos; `[[Título]]` enlaza con otro apartado y `{{Menú > Opción}}` escribe una ruta de menú. Las
+  novedades antiguas pasan a `help_history.py`. En el Mac los atajos se leen con Cmd.
+- ✓ **Buscador**: puntúa título, claves y texto; quita terminaciones («recorto», «recortes»); si ningún apartado tiene todas las
+  palabras, da los que tienen más; marca lo encontrado. Busca también en los atajos y en el glosario.
+- ✓ **Para que no se quede antigua**: una prueba falla si se añade una opción de menú sin explicarla en la ayuda, si la ayuda nombra
+  un menú que no existe o si un enlace no lleva a ningún sitio.
+- ✓ **Corregido** (venía de antes): «Reparar vídeo o crear copia legible» se quedaba desactivado con un vídeo que no se puede ver. La
+  opción cambió de nombre en la 0.16.0 y `_menu_state` la buscaba por el antiguo.
+- **[código]** `tests/test_v0171_ayuda.py`.
