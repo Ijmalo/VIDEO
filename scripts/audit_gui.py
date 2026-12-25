@@ -1018,6 +1018,31 @@ def run(W):
         d._markers(); d._segments(); d.close()
         W.segments.clear(); W._update_segments() if hasattr(W, "_update_segments") else None
     S("movimiento: sensibilidad, marcadores y segmentos", mot_chk)
+    def cla_open():
+        W.goto_frame(20)
+        W.clarify_plate()
+    S("aclarar matrícula: abrir", cla_open)
+    def cla_run():
+        d = getattr(W, "_clarify_dlg", None)
+        if d is None: problem("no se abrió «Aclarar matrícula»"); return
+        w, h = d.view.size_px
+        d.view.set_points([(w * .3, h * .3), (w * .6, h * .3), (w * .6, h * .6), (w * .3, h * .6)])
+        d.go.click()
+    S("aclarar matrícula: unir fotogramas", cla_run)
+    def cla_opts():
+        d = W._clarify_dlg
+        if d.result is None: problem(f"no se unieron los fotogramas: {d.status.text()}"); return
+        for c in (d.method, d.shape, d.scale):
+            for i in range(c.count()): c.setCurrentIndex(i)
+        d.sharpen.setValue(30); d.stretch.setChecked(True)
+        d.list.setCurrentRow(0)
+    S("aclarar matrícula: opciones", cla_opts)
+    S("aclarar matrícula: guardar", lambda: W._clarify_dlg.save_btn.click())
+    def cla_chk():
+        e = last_entry("Imagen aclarada")
+        if len(e.get("salidas") or []) != 3: problem("faltan archivos de la imagen aclarada")
+        W._clarify_dlg.close()
+    S("aclarar matrícula: comprobar", cla_chk, wait=False)
     def lis_open():
         W.show_listen()
         d = getattr(W, "_listen_dlg", None)

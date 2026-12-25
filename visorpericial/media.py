@@ -9,6 +9,7 @@ import os
 import re
 import statistics
 import subprocess
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
@@ -401,7 +402,14 @@ def key_before(path: str, info: dict, t: float, stream: int | None = None) -> fl
 # --------------------------------------------------------------------------- análisis completo
 
 SHOWINFO_RE = re.compile(
-    r"\[showinfo@(all|uniq)[^\]]*\]\s+n:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:(\S+).*?iskey:(\d)\s+type:(\S)\s+checksum:([0-9A-Fa-f]+)")
+    r"\[showinfo@(all|uniq)[^\]]*\]\s+n:\s*(\d+)\s+pts:\s*(-?\d+)\s+pts_time:(\S+).*?iskey:(\d)\s+type:(\S)"
+    r"(?:\s+checksum:([0-9A-Fa-f]+))?")
+# Formatos en los que «framecrc» da, fotograma a fotograma, la misma suma que «showinfo» (los dos hacen Adler-32 de las
+# mismas filas en el mismo orden). Comprobado uno a uno en tests/test_v0170_velocidad.py; con cualquier otro, como antes.
+SAME_SUM_FORMATS = {"yuv420p", "yuvj420p", "yuv422p", "yuvj422p", "yuv444p", "yuvj444p", "yuv420p10le", "yuv422p10le",
+                    "yuv444p10le", "yuv420p12le", "yuv410p", "yuv411p", "nv12", "gray", "bgr24", "rgb24", "bgr0",
+                    "gbrp", "yuyv422", "uyvy422"}
+_SHAPE_RE = re.compile(r"\bfmt:(\S+).*?\bs:(\d+x\d+)")
 
 
 @dataclass
@@ -610,8 +618,25 @@ def analyze_frames(path: str, info: dict, progress: Callable[[float], None] | No
     return _analyze_frames(path, info, progress, cancelled, [])
 
 
+class _SumsDiffer(Exception):
+    """Las sumas calculadas aparte no se pueden casar con los fotogramas: hay que repetir por el camino de siempre."""
+
+
 def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | None = None,
                     cancelled: Callable[[], bool] | None = None, hw: list[str] | None = None) -> FrameAnalysis:
+    """Las sumas de control se calculan aparte del filtro «showinfo» (0.17.0): este, además de la suma, calcula la media y
+    la desviación de cada fotograma, que no se usan y costaban más que decodificar. El resultado es idéntico; si algo no
+    cuadra (otro formato, cambio de tamaño a mitad, archivo dañado) se repite como se hacía antes."""
+    if (main_video_stream(info) or {}).get("pix_fmt") in SAME_SUM_FORMATS:
+        try:
+            return _read_frames(path, info, progress, cancelled, hw, True)
+        except _SumsDiffer:
+            pass
+    return _read_frames(path, info, progress, cancelled, hw, False)
+
+
+def _read_frames(path: str, info: dict, progress: Callable[[float], None] | None, cancelled: Callable[[], bool] | None,
+                 hw: list[str] | None, apart: bool) -> FrameAnalysis:
     """Decodifica todos los fotogramas del vídeo principal una vez y obtiene para cada uno
     su marca de tiempo, tipo (I/P/B), si es clave, su suma de control (duplicado exacto)
     y si es casi idéntico al anterior (filtro mpdecimate: fotograma congelado o repetido
@@ -627,13 +652,27 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
     # (7+, multihilo) avisa «non monotonically increasing dts» desde otro hilo, y ese aviso podía colarse en
     # medio de una línea de showinfo: ese fotograma no se leía y desaparecía del índice exacto (0.13.3; visto
     # con FFmpeg 8/9, hasta 3 de cada 20 análisis).
-    graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all,setpts=N/TB[o1];"
-             f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq,setpts=N/TB[o2]")
+    plain = "=checksum=0" if apart else ""
+    graph = (f"[0:{vi}]split=2[a][b];[a]showinfo@all{plain},setpts=N/TB[o1];"
+             f"[b]scale=w='min(320,iw)':h=-2:flags=area,mpdecimate,showinfo@uniq{plain},setpts=N/TB[o2]")
     cmd = [tools.ffmpeg(), "-hide_banner", "-nostats", "-nostdin", "-threads", "0"] + list(hw or []) + ["-copyts", "-i", path,
            "-filter_complex", graph,
-           "-map", "[o1]", "-fps_mode", "passthrough", "-f", "null", "-",
+           "-map", "[o1]", "-fps_mode", "passthrough"] + (
+               ["-c:v", "rawvideo", "-f", "framecrc", "pipe:1"] if apart else ["-f", "null", "-"]) + [
            "-map", "[o2]", "-fps_mode", "passthrough", "-f", "null", "-"]
-    proc = tools.popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    proc = tools.popen(cmd, stdout=subprocess.PIPE if apart else subprocess.DEVNULL, stderr=subprocess.PIPE,
+                       low=True)  # ahora aprovecha más el procesador: que no se lo quite a la reproducción
+    crcs: list[str] = []
+    shapes: set[tuple[str, str]] = set()
+    reader = None
+    if apart:
+        # en otro hilo: si nadie lee una de las dos salidas, FFmpeg se para al llenarse
+        def read_sums(out=proc.stdout):
+            for row in out:
+                if row.endswith(b"\n") and not row.startswith(b"#"):  # sin salto: cortada al cancelar
+                    crcs.append(row.rsplit(b",", 1)[-1].strip().decode("ascii", "replace")[2:].upper())
+        reader = threading.Thread(target=read_sums, name="sumas", daemon=True)
+        reader.start()
     all_frames: list[tuple[int, float, bool, str, str]] = []
     uniq_pts: set[int] = set()
     errors: list[str] = []
@@ -661,6 +700,10 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
             if last_pts is not None and int(pts) < last_pts:
                 backwards += 1
             last_pts = int(pts)
+            if apart:
+                shape = _SHAPE_RE.search(line)
+                shapes.add(shape.groups() if shape else ("", ""))
+                checksum = int(_n)  # de momento, su número de orden: la suma llega por la otra salida
             all_frames.append((int(pts), t_frame, iskey == "1", ftype, checksum))
             if progress and duration and len(all_frames) % 25 == 0:
                 progress(min(1.0, t_frame / duration))
@@ -671,6 +714,15 @@ def _analyze_frames(path: str, info: dict, progress: Callable[[float], None] | N
             was_cancelled = True
             break
     proc.wait()
+    if reader is not None:
+        reader.join()
+        proc.stdout.close()
+        if was_cancelled:  # lo que ya tenía su suma
+            all_frames = [f for f in all_frames if f[4] < len(crcs)]
+        elif (proc.returncode != 0 or len(shapes) > 1 or not {f for f, _s in shapes} <= SAME_SUM_FORMATS
+                or sorted(f[4] for f in all_frames) != list(range(len(crcs)))):
+            raise _SumsDiffer
+        all_frames = [(*f[:4], crcs[f[4]]) for f in all_frames]
     if not was_cancelled and proc.returncode != 0 and not all_frames:
         raise RuntimeError("FFmpeg no pudo decodificar el vídeo")
     partial = "" if was_cancelled or proc.returncode == 0 else f"código de salida {proc.returncode}"

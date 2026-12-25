@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.16.4**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.17.0**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -20,13 +20,14 @@ de custodia.
 | **Reparar** MP4 y MOV sin índice (cámara apagada de golpe, copia cortada) a partir de otro vídeo de la misma cámara | `services/repair.py` |
 | **Datos de la cámara**: velocidad, posición, hora GPS y acelerómetro de cámaras de coche y GoPro, sobre el vídeo, en gráficas, CSV y GPX | exiftool + `services/telemetry.py` |
 | **Buscar momentos con movimiento** en grabaciones de cámara fija, en toda la imagen o en una zona | `services/motion.py` |
+| **Aclarar matrículas** y otros detalles: une varios fotogramas alineados en una imagen con menos ruido y la endereza; copia derivada con ficha | `services/clarify.py` (NumPy + Pillow) |
 | **Mejorar la escucha**: ruido, zumbido, banda de la voz, ecualizador y nivel; lo que se oye es lo que se guarda | filtros de audio de FFmpeg (`services/listen.py`) |
 | **Informe del caso** en un solo PDF, con portada, imágenes con pie, mediciones, cronología y huellas comprobadas | `services/case_report.py` |
 | RAW de GoPro (`.GPR`): descompresión VC-5 propia, idéntica a la de las herramientas de GoPro | `services/vc5.py` + LibRaw |
 | Vídeos **HDR** (iPhone, HDR10, Dolby Vision): los fotogramas y las copias de 8 bits salen con sus colores correctos en BT.709 | filtros `zscale` y `tonemap` |
 | Contenido de las fotos: vídeo de Live Photos y fotos en movimiento, ráfagas, pares 3D y mapas de profundidad | `services/embedded.py` |
 | **Ficha técnica** (botón de la barra superior: se abre y se cierra con él, Ctrl/Cmd+I): contenedor, códecs, perfiles, resolución, aspecto, color, bitrate, pistas, etiquetas, EXIF/XMP/QuickTime/GPS (exiftool), huellas | ffprobe + exiftool |
-| Análisis de cadencia: frecuencia declarada frente a real, CFR/VFR, intervalos, fotogramas idénticos (suma de control) y sin cambios (mpdecimate), saltos/perdidos, tipos I/P/B y GOP, con semáforo y tabla por fotograma exportable | una pasada de FFmpeg (`showinfo` + `mpdecimate`) |
+| Análisis de cadencia: frecuencia declarada frente a real, CFR/VFR, intervalos, fotogramas idénticos (suma de control) y sin cambios (mpdecimate), saltos/perdidos, tipos I/P/B y GOP, con semáforo y tabla por fotograma exportable | una pasada de FFmpeg (`showinfo` + `mpdecimate`, y `framecrc` aparte para las sumas) |
 | Avance/retroceso fotograma a fotograma con nº de fotograma exacto, tiempo, PTS, duración y tipo; también en vídeos VFR | índice de tiempos reales de cada fotograma |
 | Zoom con la rueda hacia el puntero, arrastrar, Mayús+arrastrar para ampliar una zona; coordenadas del píxel | `video-zoom` / `video-pan` de mpv |
 | Brillo, contraste, gamma, saturación, nitidez, niveles, curvas, ecualización, desentrelazado, grises y giro, solo en pantalla y por archivo | sombreador GLSL en la tarjeta gráfica (filtros de mpv si no hay GPU) |

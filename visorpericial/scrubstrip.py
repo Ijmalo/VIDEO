@@ -7,9 +7,7 @@ tiene como máximo MAX_FRAMES miniaturas pequeñas y solo se guardan las de las 
 from __future__ import annotations
 
 import bisect
-import shutil
 import subprocess
-import sys
 import threading
 from collections import OrderedDict
 
@@ -20,8 +18,6 @@ MAX_FRAMES = 3000          # ~30-60 MB como mucho por tira
 HEIGHT = 288               # alto de las miniaturas (px)
 DENSE_LIMIT = 30000        # por encima de estos fotogramas se usan solo fotogramas clave (rápido)
 KEEP = 4                   # tiras guardadas a la vez (pestañas recientes)
-
-_BELOW_NORMAL = 0x00004000  # BELOW_NORMAL_PRIORITY_CLASS (Windows)
 
 
 class Strip:
@@ -108,15 +104,7 @@ class Strip:
             self.done = True
             return self
         kw = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
-        if sys.platform == "win32":
-            proc = subprocess.Popen(self.command(start), stdin=subprocess.DEVNULL,
-                                    creationflags=tools.NO_WINDOW | _BELOW_NORMAL, **kw)
-        else:
-            # prioridad baja con «nice» delante (no preexec_fn, que no es seguro con varios hilos)
-            nice = shutil.which("nice")
-            pre = [nice, "-n", "10"] if nice else []
-            proc = subprocess.Popen(pre + self.command(start), stdin=subprocess.DEVNULL, **kw)
-        tools._track(proc)  # se detiene al cancelar el trabajo (cambio de archivo)
+        proc = tools.popen(self.command(start), low=True, **kw)  # se detiene al cancelar el trabajo (cambio de archivo)
         buf = b""
         n = 0
         try:

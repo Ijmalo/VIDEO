@@ -850,3 +850,42 @@ Pendiente: `--medir` deja su carpeta temporal con `settings.ini` (hecho en la 0.
 - La prueba que busca botones conectados a métodos con opciones miraba clase por clase; ahora mira la ventana entera.
 - Para una función nueva: en el archivo de su tema; si no encaja en ninguno, uno nuevo.
 - **[código]** `tests/test_v0164_ventana.py`.
+
+## 0.17.0: aclarar matrículas; huella y análisis más rápidos
+
+Petición de Lucas (25-12-2026): las propuestas A y D, sin sacrificar el rendimiento ni el arranque.
+
+- ✓ **Aclarar matrícula o detalle** (Analizar y botón derecho en la imagen; `services/clarify.py`, `dialogs/clarify_dialog.py`,
+  `window/clarify.py`). Se marcan las cuatro esquinas en un fotograma; se busca la zona en los de alrededor y se unen.
+  - *Buscar*: correlación normalizada (FFT) cerca de donde se espera y, si no aparece, más lejos. *Afinar*: Lucas-Kanade
+    inverso, primero el sitio y luego tamaño e inclinación. Segunda vuelta contra la mediana de todos, que es mejor modelo que un
+    fotograma con ruido. La referencia no se mueve: las esquinas son las marcadas.
+  - *Apartar*: una matrícula distinta coincide 0,91–0,96, por el marco; la buena, 0,99. Por eso el límite no es fijo: se
+    compara con lo que coinciden las demás. Se apartan también las tapadas, las repetidas y las que se salen.
+  - *Unir*: media o mediana, luz igualada, enderezado con la medida real de la placa (Reglamento General de Vehículos, anexo XVIII).
+  - *Guardar*: copia derivada, fotograma suelto con el mismo encuadre y ficha; en el registro, qué fotogramas, dónde se ha colocado
+    cada uno y todos los ajustes. Con el mismo vídeo y las mismas opciones sale la misma imagen, bit a bit.
+  - Solo NumPy y Pillow, que ya iban en el programa. Se cargan al usarla: nada en el arranque (hay una prueba).
+  - Se parte del original: del visor solo se aplican el giro y el desentrelazado.
+- ✓ **Huella** (`hashing._digest`): una lectura y un hilo por huella. SHA-256 y MD5 salen iguales.
+- ✓ **Análisis de fotogramas** (`media._read_frames`): «showinfo» calculaba media y desviación de cada fotograma, que no se usan. Ahora
+  solo da tiempos y tipos, y las sumas las hace «framecrc». Es el mismo Adler-32 en 20 formatos de píxel, comprobados uno a uno; con
+  otro formato, o si algo no cuadra, se repite como antes. Al aprovechar más procesador, frenaba la reproducción de un 4K
+  mientras se analizaba (60 imágenes perdidas en 5 s, frente a unas 20): ahora va con prioridad baja (`tools.popen(low=True)`), como
+  la tira de miniaturas, y se pierden menos que en la 0.16.4.
+- ✓ Las listas con casillas llevan la misma casilla que el resto: en el tema oscuro no se distinguían las vacías.
+- **[código]** `tests/test_v0170_matriculas.py`, `test_v0170_velocidad.py`. **[simulada]** recorrido por todos los botones: 0 problemas.
+
+Medido en la nube (Linux, 4 procesadores, sin tarjeta gráfica; medianas de pasadas alternadas):
+
+| Medida | 0.16.4 | 0.17.0 |
+|---|---|---|
+| Huella de 2 GB (SHA-256 y MD5) | 4,3 s | 2,8 s |
+| Analizar 1080p / 4K con FFmpeg 9.1 | 4,4 / 4,5 s | 3,5 / 2,9 s |
+| Arranque hasta la ventana (21 pasadas) | 781 ms | 706 ms (la diferencia es ruido) |
+| Imágenes perdidas al reproducir 4K mientras se analiza (5 s; 12 y 6 pasadas) | 17 | 3 |
+| Aclarar una matrícula con 25 fotogramas de 960×540 | — | 0,6–1 s |
+
+
+- Para probar con ventana en la nube: `QT_QPA_PLATFORM=xcb` con Xvfb, o «offscreen» sin `DISPLAY`. Con «offscreen» y `DISPLAY` a la
+  vez, libmpv no puede dibujar y las pruebas se cierran de golpe (también en la 0.16.4). A la aplicación no le afecta.

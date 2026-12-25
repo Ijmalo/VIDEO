@@ -237,6 +237,7 @@ class MenusMixin:
         an.addAction("Medir velocidad o tiempo entre dos fotogramas", self.show_measure)
         an.addSeparator()
         an.addAction("Datos de la cámara: velocidad, GPS y hora…", self.show_telemetry)
+        an.addAction("Aclarar matrícula o detalle…", self.clarify_plate)
         an.addSeparator()
         an.addAction("Detectar cambios de escena", self.detect_scenes)
         an.addAction("Cambio de escena siguiente", lambda: self.goto_scene(1), "Alt+PgDown")
@@ -332,6 +333,7 @@ class MenusMixin:
                       "Ir a fotograma…", "Ir a un tiempo…", "Fotograma clave anterior", "Fotograma clave siguiente",
                       "Capítulo siguiente", "Capítulo anterior", "Repetir los últimos segundos (R)",
                       "Medir velocidad o tiempo entre dos fotogramas", "Datos de la cámara: velocidad, GPS y hora…",
+                      "Aclarar matrícula o detalle…",
                       "Detectar cambios de escena", "Cambio de escena siguiente", "Cambio de escena anterior",
                       "Detectar imagen negra", "Detectar imagen congelada", "Detectar silencios",
                       "Buscar momentos con movimiento…",
@@ -423,6 +425,7 @@ class MenusMixin:
             if self.ui_mode != "ver":  # en Ver no hay panel de medidas
                 m.addAction("Marcar punto A aquí", lambda: self.mark_measure("a")).setShortcut("A")
                 m.addAction("Marcar punto B aquí", lambda: self.mark_measure("b")).setShortcut("B")
+                m.addAction("Aclarar matrícula o detalle…", self.clarify_plate)
             m.addAction(theme.icon("gauge"), "Analizar archivo", self.analyze_act.trigger)
         lupa = m.addAction("Lupa")
         lupa.setCheckable(True)
