@@ -29,6 +29,11 @@ def _warm_up(progress=None, cancelled=None):
 
 
 class BuildMixin:
+    def _start_warm_up(self):
+        if getattr(self, "_closing", False):  # cerrada antes: nadie esperaría ya al hilo y el programa acabaría de golpe
+            return
+        jobs.start(_warm_up, on_done=lambda _r: self.case.note_opened())
+
     # ================================================================== zona central
     def _build_central(self):
         central = QWidget()
@@ -105,8 +110,7 @@ class BuildMixin:
         # perfiles por hardware salgan los primeros (y por defecto) al exportar.
         # Esperan a que la ventana ya se vea (0.13.5): son varios FFmpeg que competían con el arranque. Si antes se
         # abre un diálogo que los necesita, él mismo los busca.
-        QTimer.singleShot(1500, self, lambda: jobs.start(
-            _warm_up, on_done=lambda _r: self.case.note_opened()))
+        QTimer.singleShot(1500, self, self._start_warm_up)
         from ..services import perf as _perf
         self.strips = StripCache(budget=_perf.resolve(self.perf_key).cache_bytes)
         self._scrub_idle = QTimer(self)

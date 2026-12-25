@@ -5,6 +5,7 @@ import subprocess
 import threading
 
 import pytest
+from test_v0134_fallos import qtbot_app, win  # noqa: F401
 
 from visorpericial import hashing, media, tools
 
@@ -189,3 +190,12 @@ def test_analysis_gives_way_to_playback(monkeypatch):
     with pytest.raises(OSError):
         media.analyze_frames("x.mp4", {"streams": [{"codec_type": "video", "index": 0, "pix_fmt": "yuv420p"}]})
     assert asked == [True]
+
+
+def test_nothing_starts_in_a_closed_window(win):  # noqa: F811
+    """El trabajo de fondo del arranque espera 1,5 s: si para entonces se ha cerrado la ventana, ya no empieza."""
+    from visorpericial import jobs
+    before = set(jobs._RUNNING)
+    win.close()
+    win._start_warm_up()
+    assert set(jobs._RUNNING) <= before

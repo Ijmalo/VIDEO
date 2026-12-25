@@ -874,6 +874,8 @@ Petición de Lucas (25-12-2026): las propuestas A y D, sin sacrificar el rendimi
   mientras se analizaba (60 imágenes perdidas en 5 s, frente a unas 20): ahora va con prioridad baja (`tools.popen(low=True)`), como
   la tira de miniaturas, y se pierden menos que en la 0.16.4.
 - ✓ Las listas con casillas llevan la misma casilla que el resto: en el tema oscuro no se distinguían las vacías.
+- ✓ **Corregido** (venía de antes): si la ventana se cerraba en su primer segundo y medio, un trabajo de fondo podía empezar ya
+  cerrada y el proceso acababa de golpe. Salía en 4 de cada 60 repeticiones de una prueba, también con la 0.16.4.
 - **[código]** `tests/test_v0170_matriculas.py`, `test_v0170_velocidad.py`. **[simulada]** recorrido por todos los botones: 0 problemas.
 
 Medido en la nube (Linux, 4 procesadores, sin tarjeta gráfica; medianas de pasadas alternadas):
