@@ -833,3 +833,20 @@ Pendiente: `--medir` deja su carpeta temporal con `settings.ini` (hecho en la 0.
   y la comprobación exige que FFmpeg, ffprobe y ExifTool sean los de dentro. En Windows no pasaba.
 - ✓ `--medir` ya no deja su carpeta temporal.
 - **[código]** `tests/test_v0163_avi.py`, `test_v0163_registro.py`, `test_v0163_componentes.py`.
+
+## 0.16.4: la ventana principal, repartida por temas
+
+`mainwindow.py` tenía 7.868 líneas. Ahora tiene unas 400 y el resto está en `visorpericial/window/`, un archivo por tema
+(27, ninguno de más de 600 líneas). No cambia nada de lo que hace la aplicación.
+
+- Cada archivo es una clase `…Mixin` que `MainWindow` reúne, como ya se hacía con `f6_mixin`, `f7_mixin` y `f16_mixin`. Lo común va en
+  `window/common.py` (filtros, velocidades, atajos) y `window/widgets.py` (botones, barras y etiquetas).
+- **Los avisos de Qt (`keyPressEvent`, `closeEvent`, `resizeEvent`…) se quedan en `mainwindow.py`**: las partes van detrás de
+  `QMainWindow` y Qt llamaría a la suya, sin error. Por lo mismo, ninguna parte puede usar un nombre que ya tenga Qt ni
+  otra parte. Lo comprueba `tests/test_v0164_ventana.py`.
+- El reparto se hizo con un programa, sin reescribir a mano, y se comparó con la 0.16.3: las 389 piezas de la clase y las 16
+  sueltas son iguales (solo cambia desde dónde se importa), cada nombre que usan apunta a lo mismo y no falta ningún
+  comentario, salvo los títulos de sección.
+- La prueba que busca botones conectados a métodos con opciones miraba clase por clase; ahora mira la ventana entera.
+- Para una función nueva: en el archivo de su tema; si no encaja en ninguno, uno nuevo.
+- **[código]** `tests/test_v0164_ventana.py`.

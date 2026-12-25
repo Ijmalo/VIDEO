@@ -237,7 +237,7 @@ def audio_clips(tmp_path):
 @pytest.mark.parametrize("uncheck", [False, True])
 def test_wave_one_request_for_last_file(win, monkeypatch, audio_clips, uncheck):
     import time
-    from visorpericial import mainwindow as MW
+    from visorpericial.window import audio as MW
     from test_v0110_auditoria import _pump
     w, app, tmp = win
     w.set_ui_mode("pericial", quiet=True)

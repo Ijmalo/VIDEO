@@ -283,7 +283,7 @@ def test_status_readouts_have_fixed_width(win):
 
 
 def test_long_names_wrap_and_copy(win):
-    from visorpericial.mainwindow import WrapLabel
+    from visorpericial.window.widgets import WrapLabel
     lab = WrapLabel("CleanShot_2026-12-14_at_15.45.18@2x_anotado_muy_largo.png")
     assert lab.text() == "CleanShot_2026-12-14_at_15.45.18@2x_anotado_muy_largo.png"
     assert WrapLabel.ZWSP in QLabel_text(lab)

@@ -5,7 +5,7 @@ Une en una sola aplicación lo que hoy se hace con mpv, LosslessCut y Shutter En
 funciones forenses integradas: originales en solo lectura, huellas SHA-256/MD5 y registro de cadena
 de custodia.
 
-> Estado: **prototipo 0.16.3**. Interfaz en español. Windows (portable, sin instalar ni administrador)
+> Estado: **prototipo 0.16.4**. Interfaz en español. Windows (portable, sin instalar ni administrador)
 > y macOS (.app), compilados automáticamente con GitHub Actions.
 
 ## Funciones
@@ -72,7 +72,8 @@ Estructura:
 ```
 visorpericial/
   app.py          arranque, tema y --selftest
-  mainwindow.py   ventana principal, controles, atajos
+  mainwindow.py   ventana principal: la crea, reúne sus partes y atiende el teclado, el tamaño y el cierre
+  window/         las partes de la ventana principal, una por tema (panel derecho, reproducción, casos, exportar…)
   player.py       libmpv dentro de Qt (API de render OpenGL), zoom y desplazamiento
   timeline.py     línea de tiempo con entrada/salida, claves y repetidos
   media.py        ffprobe, índice de fotogramas, análisis de cadencia
